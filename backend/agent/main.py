@@ -588,6 +588,20 @@ class AgentState:
             workspace_root=WORKSPACE_ROOT if ENABLE_TOOLS else "",
         )
         self._task: asyncio.Task | None = None
+        self._refresh_task: asyncio.Task | None = None
+
+    def schedule_poll(self) -> None:
+        """Schedule an out-of-band telemetry refresh when the agent lifespan is active."""
+        if (
+            self.client is None
+            or self.client.is_closed
+            or self._task is None
+            or self._task.done()
+        ):
+            return
+        if self._refresh_task is not None and not self._refresh_task.done():
+            return
+        self._refresh_task = asyncio.create_task(self.poll_once())
 
     async def poll_once(self) -> None:
         assert self.client is not None
@@ -718,12 +732,19 @@ async def lifespan(_app: FastAPI):
         state.jev_proc.terminate()
         with contextlib.suppress(TimeoutError, ProcessLookupError):
             await asyncio.wait_for(state.jev_proc.wait(), timeout=3.0)
+    if state._refresh_task:
+        state._refresh_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await state._refresh_task
+        state._refresh_task = None
     if state._task:
         state._task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await state._task
+        state._task = None
     if state.client:
         await state.client.aclose()
+        state.client = None
 
 
 app = FastAPI(title="Splitch Node Agent", version=VERSION, lifespan=lifespan)
@@ -1277,7 +1298,7 @@ async def get_engine_runtime_config() -> EngineRuntimeConfig:
 async def set_engine_runtime_config(cfg: EngineRuntimeConfig) -> EngineRuntimeConfig:
     updated = await asyncio.to_thread(_apply_engine_runtime_config, cfg)
     if cfg.apply_restart:
-        asyncio.create_task(state.poll_once())
+        state.schedule_poll()
     return updated
 
 
@@ -1289,7 +1310,7 @@ async def get_storage_usage() -> StorageUsageResponse:
 @app.post("/files/storage/clean-cache", response_model=StorageCleanResponse)
 async def clean_storage_cache() -> StorageCleanResponse:
     res = await asyncio.to_thread(_clean_storage_cache)
-    asyncio.create_task(state.poll_once())
+    state.schedule_poll()
     return res
 
 

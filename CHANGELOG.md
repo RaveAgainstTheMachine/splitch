@@ -3,6 +3,12 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.27.2] - 2026-12-01
+
+### Bug Fix & CI Hardening
+- **Agent Poll Lifecycle Guard (`backend/agent/main.py`):** Added `AgentState.schedule_poll()` and cleared `state._refresh_task`, `state._task`, and `state.client` on lifespan shutdown so `POST /files/storage/clean-cache` and `POST /engine/runtime-config` do not spawn orphaned `poll_once()` tasks when lifespan is inactive (fixing a `faulthandler` teardown hang on `macos-latest`).
+- **CI Security Hardening (`.github/workflows/ci.yml`):** Removed the self-hosted macOS runner in favor of GitHub-hosted `macos-latest` (`timeout-minutes: 30`) and pinned third-party GitHub Actions (`checkout`, `setup-uv`, `setup-node`, `setup-chrome`) by commit SHA.
+
 ## [0.27.1] - 2026-12-01
 
 ### Bug Fix & CI Gate
