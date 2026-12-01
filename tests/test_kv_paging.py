@@ -731,13 +731,12 @@ def test_router_kv_endpoints_and_error_handling(
 
 
 @pytest.mark.asyncio
-async def test_pre_eviction_save_called_before_unload_in_strata_and_telemetry(
+async def test_pre_eviction_save_called_before_unload_in_strata(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     cache_dir = tmp_path / ".splitch_kv_cache"
     llama = _FakeLlamaServer(cache_dir)
     try:
-        # Part A: agent strata_routes.evict_primary_engine_models
         with _configured_agent_state(
             tmp_path,
             monkeypatch,
@@ -753,47 +752,71 @@ async def test_pre_eviction_save_called_before_unload_in_strata_and_telemetry(
             assert llama.calls[0]["model"] == "Qwen3/Coder:Q4"
             assert llama.calls[1]["endpoint"] == "/models/unload"
             assert llama.calls[1]["body"] == {"model": "Qwen3/Coder:Q4"}
+    finally:
+        llama.close()
 
-            # Part B: router telemetry._auto_evict_loaded_models
-            llama.calls.clear()
-            agent_main.state.snapshot.models = [LoadedModel(id="Qwen3-8B.gguf", status="loaded")]
-            agent_tc = TestClient(agent_main.app)
-            with _agent_bridge_server(agent_tc) as agent_url:
-                cluster = ClusterState(SplitchConfig(), data_dir=tmp_path)
-                cluster.agent_token = "kv-tok"
-                cluster._poll_client = httpx.AsyncClient(timeout=httpx.Timeout(5.0, connect=2.0))
-                try:
-                    telemetry = NodeTelemetry(
-                        node_id="gpu-1",
-                        role="gpu",
-                        platform="linux",
-                        timestamp=time.time(),
-                        engine="llama-server",
-                        engine_healthy=True,
-                        models=[LoadedModel(id="Qwen3-8B.gguf", status="loaded")],
-                    )
-                    node = NodeStatus(
-                        node_id="gpu-1",
-                        display_name="GPU 1",
-                        role="gpu",
-                        agent_url=agent_url,
-                        engine_url=llama.url,
-                        online=True,
-                        in_flight=0,
-                        telemetry=telemetry,
-                    )
-                    await cluster._auto_evict_loaded_models(node, telemetry)
-                finally:
-                    await cluster._poll_client.aclose()
 
-                assert len(llama.calls) >= 2
-                assert llama.calls[0]["endpoint"] == "/slots/0"
-                assert llama.calls[0]["action"] == "save"
-                assert llama.calls[0]["filename"] == "evict_Qwen3-8B.gguf_slot0.kv"
-                assert llama.calls[0]["model"] == "Qwen3-8B.gguf"
-                assert llama.calls[1]["endpoint"] == "/models/unload"
-                assert llama.calls[1]["body"] == {"model": "Qwen3-8B.gguf"}
-                assert telemetry.models[0].status == "unloaded"
+def test_pre_eviction_save_called_before_unload_in_telemetry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache_dir = tmp_path / ".splitch_kv_cache"
+    llama = _FakeLlamaServer(cache_dir)
+    try:
+        with _configured_agent_state(
+            tmp_path,
+            monkeypatch,
+            llama.url,
+            token="kv-tok",
+            models=[LoadedModel(id="Qwen3-8B.gguf", status="loaded")],
+        ):
+            with TestClient(agent_main.app) as agent_tc:
+                agent_main.state.snapshot.engine = "llama-server"
+                agent_main.state.snapshot.engine_healthy = True
+                agent_main.state.snapshot.models = [
+                    LoadedModel(id="Qwen3-8B.gguf", status="loaded")
+                ]
+                with _agent_bridge_server(agent_tc) as agent_url:
+
+                    async def _run() -> None:
+                        cluster = ClusterState(SplitchConfig(), data_dir=tmp_path)
+                        cluster.agent_token = "kv-tok"
+                        cluster._poll_client = httpx.AsyncClient(
+                            timeout=httpx.Timeout(5.0, connect=2.0)
+                        )
+                        try:
+                            telemetry = NodeTelemetry(
+                                node_id="gpu-1",
+                                role="gpu",
+                                platform="linux",
+                                timestamp=time.time(),
+                                engine="llama-server",
+                                engine_healthy=True,
+                                models=[LoadedModel(id="Qwen3-8B.gguf", status="loaded")],
+                            )
+                            node = NodeStatus(
+                                node_id="gpu-1",
+                                display_name="GPU 1",
+                                role="gpu",
+                                agent_url=agent_url,
+                                engine_url=llama.url,
+                                online=True,
+                                in_flight=0,
+                                telemetry=telemetry,
+                            )
+                            await cluster._auto_evict_loaded_models(node, telemetry)
+                            assert telemetry.models[0].status == "unloaded"
+                        finally:
+                            await cluster._poll_client.aclose()
+
+                    asyncio.run(_run())
+
+            assert len(llama.calls) >= 2
+            assert llama.calls[0]["endpoint"] == "/slots/0"
+            assert llama.calls[0]["action"] == "save"
+            assert llama.calls[0]["filename"] == "evict_Qwen3-8B.gguf_slot0.kv"
+            assert llama.calls[0]["model"] == "Qwen3-8B.gguf"
+            assert llama.calls[1]["endpoint"] == "/models/unload"
+            assert llama.calls[1]["body"] == {"model": "Qwen3-8B.gguf"}
     finally:
         llama.close()
 
