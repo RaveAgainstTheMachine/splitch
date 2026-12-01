@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shlex
 import subprocess
 import sys
 import threading
@@ -862,7 +863,7 @@ def test_strip_llama_managed_flags_and_apply_runtime_config(
     assert applied.slot_save_path == expected_kv_dir
     assert Path(expected_kv_dir).is_dir()
     assert "--cache-ram 4096" in override_txt
-    assert f"--slot-save-path {expected_kv_dir}" in override_txt
+    assert f"--slot-save-path {shlex.quote(expected_kv_dir)}" in override_txt
     assert "/stale" not in override_txt
 
     # Disable KV paging -> --slot-save-path omitted, --cache-ram 0 preserved

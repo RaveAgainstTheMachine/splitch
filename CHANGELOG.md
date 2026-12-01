@@ -3,6 +3,12 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.27.1] - 2026-12-01
+
+### Bug Fix & CI Gate
+- **Windows `shlex.quote` Assertion Fix (`tests/test_kv_paging.py`):** Used `shlex.quote(expected_kv_dir)` in `test_strip_llama_managed_flags_and_apply_runtime_config` so backslash paths on `windows-latest` match `_apply_engine_runtime_config()`'s `shlex.quote` output.
+- **`dev`-First Cross-Platform CI Gate (`.github/workflows/ci.yml`, `AGENTS.md`):** Triggered `Splitch CI` on `push` to `dev` in addition to `main` and codified the `dev`-first CI verification gate in `AGENTS.md` §1 so all 4 runners (`Linux`, `Headless Chromium`, `macos-latest`, `windows-latest`) must pass on `dev` before fast-forwarding `main` or tagging `vX.Y.Z`.
+
 ## [0.27.0] - 2026-12-01
 
 ### Features
