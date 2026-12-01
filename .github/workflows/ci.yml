@@ -96,12 +96,16 @@ jobs:
 
   cross-platform:
     name: Cross-Platform Tests (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        include:
+          - os: macos-arm64-self-hosted
+            runner: [self-hosted, macOS, ARM64]
+          - os: windows-latest
+            runner: windows-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
