@@ -3,6 +3,15 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.27.0] - 2026-12-01
+
+### Features
+- **Tiered KV-Prefix Paging & Instant Post-Eviction Resume (`backend/agent/kv_routes.py`, `backend/router/kv_api.py`, `backend/router/chat_api.py`, `backend/router/telemetry.py`, `backend/agent/strata_routes.py`, `dashboard/src/components/settings/NodesProvisionPane.tsx`):**
+  - Added `/kv/status`, `/kv/save`, `/kv/restore`, `DELETE /kv/entries/{key}`, and `/kv/clear` on `splitch-agent` (plus router `/api/kv/*` control-plane endpoints) wrapping `llama-server`'s `/slots/{id}?action=save|restore` (`--slot-save-path`) with strict key validation, model-affinity guards, and bounded LRU disk eviction (`SPLITCH_KV_BUDGET_BYTES`, default `16 GiB`).
+  - Added automatic pre-eviction slot snapshotting (`evict_<model>_slot0.kv`) before VRAM unload in both `evict_primary_engine_models` (Jeveration/Strata/Media Studio) and `ClusterState._auto_evict_loaded_models` (`yield_on_gaming`).
+  - Wired automatic conversation-switch save/restore and post-eviction KV restore into `chat_api.py` (pinning `cache_prompt=True`, `id_slot=0`, emitting `kv_cache` metadata, and background-saving long conversations `>= 2048` prompt tokens).
+  - Exposed `--slot-save-path` (`kv_paging_enabled`) and `--cache-ram` (`cache_ram_mib`) controls plus live KV prefix count, size, restore timings, and Clear KV Snapshots button in **Settings → Nodes & Provisioning**.
+
 ## [0.26.6] - 2026-11-27
 
 ### Bug Fix & CI

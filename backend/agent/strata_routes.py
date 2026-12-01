@@ -40,12 +40,17 @@ STRATA_PROXY_ALLOWLIST = frozenset(
 
 
 async def evict_primary_engine_models(m: Any) -> None:
-    """Unload any resident models on primary `ENGINE_URL` before Strata claims GPU VRAM."""
+    """Unload any resident models on primary `ENGINE_URL` before Strata/Jeveration claims GPU VRAM."""
     st = m.state
     if not st.client or not st.snapshot.engine_healthy:
         return
     loaded = [mod.id for mod in st.snapshot.models if mod.status == "loaded"]
     for mid in loaded:
+        if st.snapshot.engine == "llama-server":
+            from backend.agent.kv_routes import save_active_slots_before_eviction
+
+            with contextlib.suppress(Exception):
+                await save_active_slots_before_eviction(m, mid)
         with contextlib.suppress(httpx.HTTPError):
             if st.snapshot.engine == "ollama":
                 await st.client.post(

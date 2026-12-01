@@ -93,6 +93,7 @@ class NodeTelemetry(BaseModel):
     strata_active_model: str = ""
     strata_models: list[LoadedModel] = Field(default_factory=list)
     jeveration_healthy: bool = False
+    kv_cache_keys: list[str] = Field(default_factory=list)
 
 
 class NodeStatus(BaseModel):
@@ -973,10 +974,61 @@ class EngineRuntimeConfig(BaseModel):
     models_max: int = Field(default=1, ge=1, le=16)
     sleep_idle_seconds: int = Field(default=600, ge=0, le=86400)
     parallel: int = Field(default=1, ge=1, le=32)
+    kv_paging_enabled: bool = True
+    cache_ram_mib: int = Field(default=8192, ge=0, le=262144)
+    slot_save_path: str = ""
     apply_restart: bool = False
     supported: bool = True
     unit_name: str = ""
     override_path: str = ""
+
+
+class KvCacheEntry(BaseModel):
+    key: str
+    model: str = ""
+    filename: str
+    size_bytes: int = 0
+    n_tokens: int = 0
+    updated_at: float = 0.0
+
+
+class NodeKvCacheStatus(BaseModel):
+    node_id: str
+    enabled: bool = True
+    cache_dir: str = ""
+    budget_bytes: int = 16 * 1024 * 1024 * 1024
+    total_bytes: int = 0
+    total_files: int = 0
+    hits: int = 0
+    saves: int = 0
+    restores: int = 0
+    last_save_ms: float | None = None
+    last_restore_ms: float | None = None
+    entries: list[KvCacheEntry] = Field(default_factory=list)
+
+
+class KvSlotSaveRequest(BaseModel):
+    key: str = Field(min_length=1, max_length=128)
+    model: str = ""
+    slot_id: int = Field(default=0, ge=0, le=64)
+
+
+class KvSlotRestoreRequest(BaseModel):
+    key: str = Field(min_length=1, max_length=128)
+    model: str = ""
+    slot_id: int = Field(default=0, ge=0, le=64)
+
+
+class KvSlotActionResponse(BaseModel):
+    ok: bool
+    action: Literal["save", "restore", "delete", "clear"]
+    key: str = ""
+    model: str = ""
+    filename: str = ""
+    size_bytes: int = 0
+    n_tokens: int = 0
+    elapsed_ms: float = 0.0
+    detail: str = ""
 
 
 class StorageUsageResponse(BaseModel):

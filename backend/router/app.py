@@ -35,6 +35,7 @@ from backend.router.anthropic_api import (
 )
 from backend.router.chat_api import build_chat_router
 from backend.router.config import default_data_root, load_config
+from backend.router.kv_api import build_kv_router
 from backend.router.mcp_api import build_mcp_router
 from backend.router.media_api import build_media_router
 from backend.router.models_api import build_models_router
@@ -407,6 +408,7 @@ app.include_router(_media_router)
 app.include_router(build_chat_router(cluster, DATA_DIR, SKILLS_DIR, media_service=_media_service))
 app.include_router(build_models_router(cluster, DATA_DIR))
 app.include_router(build_strata_router(cluster))
+app.include_router(build_kv_router(cluster))
 app.include_router(build_skills_router(cluster, SKILLS_DIR))
 app.include_router(build_mcp_router(cluster, DATA_DIR, MCP_SCRIPTS_DIR))
 app.include_router(

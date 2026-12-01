@@ -88,6 +88,7 @@ export interface NodeTelemetry {
   strata_active_model?: string;
   strata_models?: LoadedModel[];
   jeveration_healthy?: boolean;
+  kv_cache_keys?: string[];
 }
 
 export interface NodeStatus {
@@ -666,10 +667,37 @@ export interface EngineRuntimeConfig {
   models_max: number;
   sleep_idle_seconds: number;
   parallel: number;
+  kv_paging_enabled?: boolean;
+  cache_ram_mib?: number;
+  slot_save_path?: string;
   apply_restart?: boolean;
   supported?: boolean;
   unit_name?: string;
   override_path?: string;
+}
+
+export interface KvCacheEntry {
+  key: string;
+  model: string;
+  filename: string;
+  size_bytes: number;
+  n_tokens: number;
+  updated_at: number;
+}
+
+export interface NodeKvCacheStatus {
+  node_id: string;
+  enabled: boolean;
+  cache_dir: string;
+  budget_bytes: number;
+  total_bytes: number;
+  total_files: number;
+  hits: number;
+  saves: number;
+  restores: number;
+  last_save_ms: number | null;
+  last_restore_ms: number | null;
+  entries: KvCacheEntry[];
 }
 
 export interface StorageUsageResponse {

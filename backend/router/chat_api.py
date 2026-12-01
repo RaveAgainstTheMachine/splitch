@@ -10,6 +10,7 @@ Splitch Agent Chat Backend:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import secrets
 import time
@@ -375,16 +376,84 @@ def build_chat_router(
                             return
 
                         req_body["model"] = decision.target_model
-                        yield _sse(
-                            "meta",
-                            {
-                                "node": decision.node.node_id,
-                                "model": decision.target_model,
-                                "fallback_reason": decision.fallback_reason,
-                                "round": _round + 1,
-                                "max_rounds": max_rounds,
-                            },
+                        is_llama_primary = (
+                            decision.node.telemetry is not None
+                            and decision.node.telemetry.engine == "llama-server"
+                            and not decision.use_strata_proxy
                         )
+                        kv_restored_info: dict[str, Any] | None = None
+                        if is_llama_primary and _round == 0:
+                            req_body["cache_prompt"] = True
+                            req_body["id_slot"] = 0
+                            kv_map: dict[str, tuple[str, str]] = getattr(
+                                cluster, "_last_kv_conv_by_node", None
+                            ) or {}
+                            cluster._last_kv_conv_by_node = kv_map
+                            prev_entry = kv_map.get(decision.node.node_id)
+                            if (
+                                prev_entry is not None
+                                and prev_entry[0] != conv_id
+                                and prev_entry[1] == decision.target_model
+                            ):
+                                with contextlib.suppress(httpx.HTTPError, OSError):
+                                    await cluster.proxy_client.post(
+                                        f"{decision.node.agent_url}/kv/save",
+                                        json={
+                                            "key": f"conv_{prev_entry[0]}",
+                                            "model": prev_entry[1],
+                                            "slot_id": 0,
+                                        },
+                                        auth=cluster.agent_auth(),
+                                        timeout=8.0,
+                                    )
+                            if prev_entry is None or prev_entry[0] != conv_id:
+                                known_keys = set(decision.node.telemetry.kv_cache_keys or ())
+                                safe_slug = (
+                                    "".join(
+                                        c if c.isalnum() or c in "._-" else "_"
+                                        for c in decision.target_model
+                                    ).strip("._")[:64]
+                                    or "default"
+                                )
+                                for cand_key in (
+                                    f"conv_{conv_id}",
+                                    f"evict_{safe_slug}_slot0",
+                                ):
+                                    if cand_key not in known_keys:
+                                        continue
+                                    with contextlib.suppress(httpx.HTTPError, OSError, ValueError):
+                                        r_kv = await cluster.proxy_client.post(
+                                            f"{decision.node.agent_url}/kv/restore",
+                                            json={
+                                                "key": cand_key,
+                                                "model": decision.target_model,
+                                                "slot_id": 0,
+                                            },
+                                            auth=cluster.agent_auth(),
+                                            timeout=10.0,
+                                        )
+                                        if r_kv.status_code == 200:
+                                            kv_body = r_kv.json()
+                                            if kv_body.get("ok"):
+                                                kv_restored_info = {
+                                                    "restored": True,
+                                                    "key": cand_key,
+                                                    "n_tokens": kv_body.get("n_tokens", 0),
+                                                    "elapsed_ms": kv_body.get("elapsed_ms", 0.0),
+                                                }
+                                                break
+                            kv_map[decision.node.node_id] = (conv_id, decision.target_model)
+
+                        meta_payload: dict[str, Any] = {
+                            "node": decision.node.node_id,
+                            "model": decision.target_model,
+                            "fallback_reason": decision.fallback_reason,
+                            "round": _round + 1,
+                            "max_rounds": max_rounds,
+                        }
+                        if kv_restored_info:
+                            meta_payload["kv_cache"] = kv_restored_info
+                        yield _sse("meta", meta_payload)
 
                         started = time.perf_counter()
                         ttft_ms: float | None = None
@@ -607,6 +676,35 @@ def build_chat_router(
                         "total_tokens": final_total_tokens,
                         "context_window": ctx_window,
                     }
+                    if kv_restored_info:
+                        assistant_meta["kv_cache"] = kv_restored_info
+                    if (
+                        is_llama_primary
+                        and final_prompt_tokens >= 2048
+                        and not assembled_tools
+                    ):
+                        _kv_node_url = decision.node.agent_url
+                        _kv_model = decision.target_model
+                        _kv_conv_id = conv_id
+
+                        async def _bg_save_kv(
+                            node_url: str = _kv_node_url,
+                            model_id: str = _kv_model,
+                            cid: str = _kv_conv_id,
+                        ) -> None:
+                            with contextlib.suppress(httpx.HTTPError, OSError):
+                                await cluster.proxy_client.post(
+                                    f"{node_url}/kv/save",
+                                    json={
+                                        "key": f"conv_{cid}",
+                                        "model": model_id,
+                                        "slot_id": 0,
+                                    },
+                                    auth=cluster.agent_auth(),
+                                    timeout=10.0,
+                                )
+
+                        asyncio.create_task(_bg_save_kv())
                     if assembled_tools and _round == max_rounds - 1:
                         assistant_meta["max_rounds_reached"] = True
                         assistant_meta["steps_used"] = max_rounds

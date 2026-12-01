@@ -57,6 +57,10 @@ from backend.agent.jeveration_routes import (
     build_jeveration_agent_router,
     probe_jeveration_health,
 )
+from backend.agent.kv_routes import (
+    build_kv_agent_router,
+    kv_cache_dir,
+)
 from backend.agent.media_routes import (
     build_media_agent_router,
 )
@@ -567,6 +571,11 @@ class AgentState:
         self.jev_last_error: str | None = None
         self.jev_install_in_progress: bool = False
         self.jev_install_step: str = ""
+        self.kv_hits: int = 0
+        self.kv_saves: int = 0
+        self.kv_restores: int = 0
+        self.kv_last_save_ms: float | None = None
+        self.kv_last_restore_ms: float | None = None
         self.snapshot: NodeTelemetry = NodeTelemetry(
             node_id=NODE_ID,
             role=NODE_ROLE,
@@ -618,6 +627,14 @@ class AgentState:
         jev_healthy, jev_vram_mb = await probe_jeveration_health(self.client, self.jev_port)
         self.jev_healthy = jev_healthy
         self.jev_vram_mb = jev_vram_mb
+
+        def _list_kv_keys() -> list[str]:
+            cdir = kv_cache_dir(Path(STORAGE_PATH))
+            if not cdir.is_dir():
+                return []
+            return sorted(p.stem for p in cdir.iterdir() if p.is_file() and p.suffix == ".kv")
+
+        kv_keys = await asyncio.to_thread(_list_kv_keys)
 
         effective_sandbox = (
             await asyncio.to_thread(
@@ -671,6 +688,7 @@ class AgentState:
             strata_active_model=strata_active_model,
             strata_models=strata_models,
             jeveration_healthy=jev_healthy,
+            kv_cache_keys=kv_keys,
         )
 
     async def _loop(self) -> None:
@@ -1023,6 +1041,9 @@ def _strip_llama_managed_flags(args: list[str]) -> list[str]:
         "--sleep-idle-seconds",
         "--parallel",
         "-np",
+        "--slot-save-path",
+        "--cache-ram",
+        "-cram",
     }
     out: list[str] = []
     i = 0
@@ -1066,7 +1087,15 @@ def _apply_engine_runtime_config(cfg: EngineRuntimeConfig) -> EngineRuntimeConfi
         str(cfg.sleep_idle_seconds),
         "--parallel",
         str(cfg.parallel),
+        "--cache-ram",
+        str(cfg.cache_ram_mib),
     ]
+    if cfg.kv_paging_enabled:
+        kv_dir = Path(cfg.slot_save_path).expanduser() if cfg.slot_save_path.strip() else kv_cache_dir(Path(STORAGE_PATH))
+        kv_dir.mkdir(parents=True, exist_ok=True)
+        managed_flags.extend(["--slot-save-path", str(kv_dir)])
+        saved["slot_save_path"] = str(kv_dir)
+        state_file.write_text(json.dumps(saved, indent=2) + "\n", encoding="utf-8")
 
     if kind == "systemd" and target_path is not None:
         unit_file = target_path.parent.parent / name
@@ -1285,6 +1314,7 @@ def _build_strata_status() -> NodeStrataStatus:
 app.include_router(build_media_agent_router(lambda: sys.modules[__name__]))
 app.include_router(build_strata_agent_router(lambda: sys.modules[__name__]))
 app.include_router(build_jeveration_agent_router(lambda: sys.modules[__name__]))
+app.include_router(build_kv_agent_router(lambda: sys.modules[__name__]))
 
 
 @app.delete("/files/models/{filename}")

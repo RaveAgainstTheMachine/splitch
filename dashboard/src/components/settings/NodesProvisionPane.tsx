@@ -17,6 +17,7 @@ import type {
   EngineRuntimeConfig,
   JoinTokenInfo,
   JoinTokenResponse,
+  NodeKvCacheStatus,
   NodeRole,
   NodeSshTestResponse,
   NodeStatus,
@@ -110,6 +111,7 @@ export function NodesProvisionPane({
   const [engineCfg, setEngineCfg] = useState<EngineRuntimeConfig | null>(null);
   const [engineBusy, setEngineBusy] = useState(false);
   const [storageMap, setStorageMap] = useState<Record<string, StorageUsageResponse>>({});
+  const [kvMap, setKvMap] = useState<Record<string, NodeKvCacheStatus>>({});
   const [storageBusyNode, setStorageBusyNode] = useState<string | null>(null);
 
   const startEditNode = (n: NodeStatus) => {
@@ -173,14 +175,21 @@ export function NodesProvisionPane({
     setEngineBusy(true);
     onLocalError(null);
     try {
-      const [cfgRes, storRes] = await Promise.all([
+      const [cfgRes, storRes, kvRes] = await Promise.all([
         fetch(`/api/nodes/${encodeURIComponent(nodeId)}/engine-config`),
-        fetch(`/api/nodes/${encodeURIComponent(nodeId)}/storage/usage`)
+        fetch(`/api/nodes/${encodeURIComponent(nodeId)}/storage/usage`),
+        fetch("/api/kv/status")
       ]);
       if (cfgRes.ok) setEngineCfg((await cfgRes.json()) as EngineRuntimeConfig);
       if (storRes.ok) {
         const usage = (await storRes.json()) as StorageUsageResponse;
         setStorageMap((prev) => ({ ...prev, [nodeId]: usage }));
+      }
+      if (kvRes.ok) {
+        const list = (await kvRes.json()) as NodeKvCacheStatus[];
+        const next: Record<string, NodeKvCacheStatus> = {};
+        for (const item of list) next[item.node_id] = item;
+        setKvMap((prev) => ({ ...prev, ...next }));
       }
     } catch (err) {
       onLocalError(err instanceof Error ? err.message : "Failed to inspect node engine config");
@@ -671,6 +680,22 @@ export function NodesProvisionPane({
                           }
                         />
                       </label>
+                      <label className="media-field">
+                        <span>RAM KV Cache MiB (--cache-ram)</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={262144}
+                          step={512}
+                          value={engineCfg.cache_ram_mib ?? 8192}
+                          onChange={(e) =>
+                            setEngineCfg({
+                              ...engineCfg,
+                              cache_ram_mib: Number(e.target.value)
+                            })
+                          }
+                        />
+                      </label>
                     </div>
 
                     <div className="row-actions" style={{ flexWrap: "wrap" }}>
@@ -684,6 +709,17 @@ export function NodesProvisionPane({
                           }
                         />
                         <span>Flash Attention (--flash-attn)</span>
+                      </label>
+                      <label className="gaming-toggle">
+                        <input
+                          type="checkbox"
+                          {...({ switch: "" } as Record<string, string>)}
+                          checked={engineCfg.kv_paging_enabled ?? true}
+                          onChange={(e) =>
+                            setEngineCfg({ ...engineCfg, kv_paging_enabled: e.target.checked })
+                          }
+                        />
+                        <span>NVMe KV-Prefix Paging (--slot-save-path)</span>
                       </label>
                       <button
                         type="button"
@@ -729,6 +765,57 @@ export function NodesProvisionPane({
                         >
                           <Trash2 size={11} aria-hidden="true" />{" "}
                           {storageBusyNode === n.node_id ? "Cleaning…" : "Clean Cache & Partials"}
+                        </button>
+                      </div>
+                    )}
+
+                    {kvMap[n.node_id] && (
+                      <div className="panel-head" style={{ flexWrap: "wrap", gap: "0.45rem" }}>
+                        <div className="row-actions" style={{ flexWrap: "wrap" }}>
+                          <span className="pill pill--accent">
+                            KV Prefixes: {kvMap[n.node_id].total_files}
+                          </span>
+                          <span className="pill">
+                            {(kvMap[n.node_id].total_bytes / (1024 * 1024)).toFixed(1)} MB /{" "}
+                            {(kvMap[n.node_id].budget_bytes / 1024 ** 3).toFixed(0)} GB
+                          </span>
+                          <span className="pill">
+                            Restores: {kvMap[n.node_id].restores}
+                            {kvMap[n.node_id].last_restore_ms !== null
+                              ? ` (${kvMap[n.node_id].last_restore_ms} ms)`
+                              : ""}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn btn--sm"
+                          disabled={storageBusyNode === n.node_id || kvMap[n.node_id].total_files === 0}
+                          onClick={async () => {
+                            setStorageBusyNode(n.node_id);
+                            try {
+                              const r = await fetch(
+                                `/api/kv/nodes/${encodeURIComponent(n.node_id)}/clear`,
+                                { method: "POST" }
+                              );
+                              if (!r.ok) throw new Error(`HTTP ${r.status}`);
+                              const kvRes = await fetch("/api/kv/status");
+                              if (kvRes.ok) {
+                                const list = (await kvRes.json()) as NodeKvCacheStatus[];
+                                const next: Record<string, NodeKvCacheStatus> = {};
+                                for (const item of list) next[item.node_id] = item;
+                                setKvMap((prev) => ({ ...prev, ...next }));
+                              }
+                              onSavedNotice(`Cleared KV prefix snapshots on ${n.node_id}`);
+                            } catch (err) {
+                              onLocalError(
+                                err instanceof Error ? err.message : "Failed to clear KV cache"
+                              );
+                            } finally {
+                              setStorageBusyNode(null);
+                            }
+                          }}
+                        >
+                          <Trash2 size={11} aria-hidden="true" /> Clear KV Snapshots
                         </button>
                       </div>
                     )}

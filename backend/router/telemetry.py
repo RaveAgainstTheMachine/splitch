@@ -386,6 +386,15 @@ class ClusterState:
             return
         loaded = [m for m in telemetry.models if m.status == "loaded"]
         for m in loaded:
+            if telemetry.engine == "llama-server":
+                safe_slug = "".join(c if c.isalnum() or c in "._-" else "_" for c in m.id).strip("._")[:64] or "default"
+                with contextlib.suppress(httpx.HTTPError, OSError):
+                    await self._poll_client.post(
+                        f"{node.agent_url}/kv/save",
+                        json={"key": f"evict_{safe_slug}_slot0", "model": m.id, "slot_id": 0},
+                        auth=self.agent_auth(),
+                        timeout=8.0,
+                    )
             with contextlib.suppress(httpx.HTTPError, OSError):
                 resp = await self._poll_client.post(
                     f"{node.agent_url}/models/unload",
