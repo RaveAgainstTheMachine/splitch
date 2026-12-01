@@ -96,6 +96,7 @@ jobs:
 
   cross-platform:
     name: Cross-Platform Tests (${{ matrix.os }})
+    if: ${{ matrix.os != 'macos-arm64-self-hosted' || (github.event_name == 'push' && github.repository == 'RaveAgainstTheMachine/splitch') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     strategy:
