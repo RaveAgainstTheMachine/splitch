@@ -645,36 +645,36 @@ def test_agent_models_pull_strata_accept_and_reject(
             super().__init__(**kwargs)
 
     monkeypatch.setattr(agent_mod.httpx, "AsyncClient", _MockAsyncClient)
-    tc = TestClient(agent_mod.app)
+    with TestClient(agent_mod.app) as tc:
+        ok_resp = tc.post(
+            "/files/models/pull",
+            json={"repo_id": "strata-org/Hy4-Flash", "filename": "Hy4-Flash-SQ64.strata"},
+        )
+        assert ok_resp.status_code == 200
+        assert ok_resp.json()["filename"] == "Hy4-Flash-SQ64.strata"
+        assert ok_resp.json()["status"] == "downloading"
 
-    ok_resp = tc.post(
-        "/files/models/pull",
-        json={"repo_id": "strata-org/Hy4-Flash", "filename": "Hy4-Flash-SQ64.strata"},
-    )
-    assert ok_resp.status_code == 200
-    assert ok_resp.json()["filename"] == "Hy4-Flash-SQ64.strata"
-    assert ok_resp.json()["status"] == "downloading"
+        ok_upper = tc.post(
+            "/files/models/pull",
+            json={"repo_id": "strata-org/Hy4-Flash", "filename": "Hy4-Flash-SQ64.STRATA"},
+        )
+        assert ok_upper.status_code == 200
 
-    ok_upper = tc.post(
-        "/files/models/pull",
-        json={"repo_id": "strata-org/Hy4-Flash", "filename": "Hy4-Flash-SQ64.STRATA"},
-    )
-    assert ok_upper.status_code == 200
+        bad_ext = tc.post(
+            "/files/models/pull",
+            json={"repo_id": "strata-org/Hy4-Flash", "filename": "weights.bin"},
+        )
+        assert bad_ext.status_code == 400
 
-    bad_ext = tc.post(
-        "/files/models/pull",
-        json={"repo_id": "strata-org/Hy4-Flash", "filename": "weights.bin"},
-    )
-    assert bad_ext.status_code == 400
+        bad_traversal = tc.post(
+            "/files/models/pull",
+            json={"repo_id": "strata-org/Hy4-Flash", "filename": "../Hy4-Flash-SQ64.strata"},
+        )
+        assert bad_traversal.status_code == 400
 
-    bad_traversal = tc.post(
-        "/files/models/pull",
-        json={"repo_id": "strata-org/Hy4-Flash", "filename": "../Hy4-Flash-SQ64.strata"},
-    )
-    assert bad_traversal.status_code == 400
-
-    bad_mid_traversal = tc.post(
-        "/files/models/pull",
-        json={"repo_id": "strata-org/Hy4-Flash", "filename": "sub/../Hy4-Flash-SQ64.strata"},
-    )
-    assert bad_mid_traversal.status_code == 400
+        bad_mid_traversal = tc.post(
+            "/files/models/pull",
+            json={"repo_id": "strata-org/Hy4-Flash", "filename": "sub/../Hy4-Flash-SQ64.strata"},
+        )
+        assert bad_mid_traversal.status_code == 400
+    agent_mod.state.downloads.clear()
