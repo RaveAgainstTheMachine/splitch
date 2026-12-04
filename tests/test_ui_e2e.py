@@ -99,6 +99,33 @@ def _build_test_spa_app(tmp_path: Path) -> tuple[FastAPI, dict]:
     )
     app = FastAPI()
     jtm = JoinTokenManager()
+
+    @app.get("/api/models/inventory")
+    async def models_inventory():
+        return [
+            {
+                "node_id": "dual-rig",
+                "storage_path": "/tmp/models",
+                "files": [
+                    {
+                        "filename": "Qwen3.8-Flash-Next-UD-Q3_K_XL-00001-of-00004.gguf",
+                        "path": "/tmp/models/Qwen3.8-Flash-Next-UD-Q3_K_XL-00001-of-00004.gguf",
+                        "size_gb": 22.5,
+                        "managed": True,
+                        "format": "gguf",
+                        "shard_count": 4,
+                        "shards_present": 2,
+                        "incomplete_shards": True,
+                        "shard_files": [
+                            "Qwen3.8-Flash-Next-UD-Q3_K_XL-00001-of-00004.gguf",
+                            "Qwen3.8-Flash-Next-UD-Q3_K_XL-00003-of-00004.gguf",
+                        ],
+                    }
+                ],
+                "downloads": [],
+            }
+        ]
+
     app.include_router(build_chat_router(cluster, data_dir, skills_dir))
     app.include_router(build_models_router(cluster, data_dir))
     app.include_router(build_skills_router(cluster, skills_dir))
@@ -653,6 +680,19 @@ async def test_ui_confirm_delete_trash_bulk_and_pin_e2e(tmp_path: Path) -> None:
                 assert "Negative Prompt" not in form_text
                 assert "ComfyUI Workflow JSON" not in form_text
                 assert "CFG Scale" not in form_text
+
+                # Switch to Models & Aliases tab and verify incomplete sharded GGUF badge renders
+                await eval_js(
+                    "Array.from(document.querySelectorAll('[role=\"tab\"]'))"
+                    ".find(t => (t.textContent || '').includes('Models & Aliases')).click()"
+                )
+                try:
+                    await wait_until(
+                        "(document.querySelector('.inventory-table')?.textContent || '').includes('Incomplete (2/4 shards)')"
+                    )
+                except AssertionError as exc:
+                    actual = await eval_js("document.querySelector('.inventory-table')?.textContent || ''")
+                    raise AssertionError(f"{exc} (actual inventory={actual[:300]!r})") from exc
         finally:
             chrome.terminate()
             try:

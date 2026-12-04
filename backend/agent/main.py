@@ -128,7 +128,14 @@ from backend.shared.gpu_probe import (
 from backend.shared.gpu_probe import (
     parse_nvidia_pmon as _parse_pmon,  # noqa: F401
 )
+from backend.shared.mcp_stdio import (
+    build_stdio_mcp_env,
+    run_stdio_mcp_call,
+    run_stdio_mcp_list_tools,
+)
 from backend.shared.models import (
+    AgentMcpExecRequest,
+    AgentMcpExecResponse,
     AgentRollbackRequest,
     AgentsMdPayload,
     AgentsMdWriteRequest,
@@ -502,8 +509,51 @@ async def _collect_media_engine(
     return False, "none", MEDIA_URL, []
 
 
-def _scan_local_ggufs() -> list[LocalModelFile]:
+_GGUF_SHARD_RE = re.compile(
+    r"^(?P<prefix>.+)-(?P<idx>\d{5})-of-(?P<total>\d{5})\.gguf$", re.IGNORECASE
+)
+
+
+def _collapse_gguf_shards(raw_entries: list[tuple[Path, float, bool]]) -> list[LocalModelFile]:
     files: list[LocalModelFile] = []
+    shard_groups: dict[tuple[str, str, int, bool], list[tuple[int, Path, float]]] = {}
+    for entry, size_gb, managed in raw_entries:
+        m = _GGUF_SHARD_RE.match(entry.name)
+        if m:
+            total_shards = int(m.group("total"))
+            idx = int(m.group("idx"))
+            if total_shards > 1 and 1 <= idx <= total_shards:
+                key = (str(entry.parent), m.group("prefix").lower(), total_shards, managed)
+                shard_groups.setdefault(key, []).append((idx, entry, size_gb))
+                continue
+        files.append(
+            LocalModelFile(
+                filename=entry.name, path=str(entry), size_gb=size_gb, managed=managed
+            )
+        )
+    for (_parent, _prefix_lo, total_shards, managed), parts in shard_groups.items():
+        parts.sort(key=lambda item: item[0])
+        primary = parts[0][1]
+        has_first = parts[0][0] == 1
+        present = len(parts)
+        files.append(
+            LocalModelFile(
+                filename=primary.name,
+                path=str(primary),
+                size_gb=round(sum(sz for _, _, sz in parts), 2),
+                managed=managed,
+                shard_count=total_shards,
+                shards_present=present,
+                incomplete_shards=(present != total_shards or not has_first),
+                shard_files=[p.name for _, p, _ in parts],
+            )
+        )
+    files.sort(key=lambda f: f.filename.lower())
+    return files
+
+
+def _scan_local_ggufs() -> list[LocalModelFile]:
+    raw_entries: list[tuple[Path, float, bool]] = []
     seen_paths: set[str] = set()
     primary_root = Path(STORAGE_PATH)
     if primary_root.exists():
@@ -517,11 +567,7 @@ def _scan_local_ggufs() -> list[LocalModelFile]:
                     continue
                 resolved = str(entry.resolve())
                 seen_paths.add(resolved)
-                files.append(
-                    LocalModelFile(
-                        filename=entry.name, path=str(entry), size_gb=size_gb, managed=True
-                    )
-                )
+                raw_entries.append((entry, size_gb, True))
 
     for extra in EXTRA_MODEL_DIRS:
         root = Path(extra)
@@ -539,17 +585,10 @@ def _scan_local_ggufs() -> list[LocalModelFile]:
                     if size_bytes < 50 * 1024 * 1024:
                         continue
                     seen_paths.add(resolved)
-                    files.append(
-                        LocalModelFile(
-                            filename=entry.name,
-                            path=str(entry),
-                            size_gb=round(size_bytes / (1024**3), 2),
-                            managed=False,
-                        )
-                    )
+                    raw_entries.append((entry, round(size_bytes / (1024**3), 2), False))
                 except OSError:
                     continue
-    return files
+    return _collapse_gguf_shards(raw_entries)
 
 
 class AgentState:
@@ -949,7 +988,12 @@ async def _refresh_engine_model_index(expected_stem: str | None = None) -> None:
             break
 
 
-async def _run_hf_download(job: DownloadJob, *, hf_token_override: str = "") -> None:
+async def _run_hf_download(
+    job: DownloadJob,
+    *,
+    hf_token_override: str = "",
+    shard_files: list[str] | None = None,
+) -> None:
     await _run_hf_download_impl(
         job,
         storage_path=STORAGE_PATH,
@@ -957,6 +1001,7 @@ async def _run_hf_download(job: DownloadJob, *, hf_token_override: str = "") -> 
         poll_once_cb=state.poll_once,
         async_client_cls=httpx.AsyncClient,
         hf_token_override=hf_token_override,
+        shard_files=shard_files,
     )
 
 
@@ -995,6 +1040,11 @@ async def pull_model_file(req: PullModelRequest, request: Request) -> DownloadJo
         raise HTTPException(
             status_code=400, detail="Only safe .gguf, .safetensors, or .strata filenames are allowed"
         )
+    for sf in req.shard_files:
+        if ".." in sf or not sf.lower().endswith(".gguf"):
+            raise HTTPException(
+                status_code=400, detail="Only safe .gguf shard filenames are allowed"
+            )
     mounted, _, _ = await asyncio.to_thread(_collect_storage, STORAGE_PATH)
     if not mounted:
         raise HTTPException(status_code=503, detail=f"Storage not mounted: {STORAGE_PATH}")
@@ -1007,7 +1057,13 @@ async def pull_model_file(req: PullModelRequest, request: Request) -> DownloadJo
         status="downloading",
     )
     state.downloads[job.id] = job
-    asyncio.create_task(_run_hf_download(job, hf_token_override=hf_token_hdr))
+    asyncio.create_task(
+        _run_hf_download(
+            job,
+            hf_token_override=hf_token_hdr,
+            shard_files=req.shard_files or None,
+        )
+    )
     return job
 
 
@@ -1347,6 +1403,26 @@ async def delete_model_file(filename: str) -> dict:
         target = (root / filename).resolve()
         if not target.is_relative_to(root):
             raise HTTPException(status_code=403, detail="Path traversal blocked")
+        m = _GGUF_SHARD_RE.match(filename)
+        if m:
+            total_shards = int(m.group("total"))
+            prefix_lo = m.group("prefix").lower()
+            siblings = [
+                p
+                for p in root.glob("*.gguf")
+                if p.is_file()
+                and (sm := _GGUF_SHARD_RE.match(p.name)) is not None
+                and sm.group("prefix").lower() == prefix_lo
+                and int(sm.group("total")) == total_shards
+            ]
+            if not siblings and not target.exists():
+                raise HTTPException(status_code=404, detail="Model file not found")
+            deleted_names: list[str] = []
+            for p in siblings or [target]:
+                await asyncio.to_thread(p.unlink)
+                deleted_names.append(p.name)
+            asyncio.create_task(_refresh_engine_model_index())
+            return {"ok": True, "deleted": filename, "deleted_shards": deleted_names}
         if not target.exists():
             raise HTTPException(status_code=404, detail="Model file not found")
         await asyncio.to_thread(target.unlink)
@@ -1590,6 +1666,40 @@ async def execute_workspace_tool(req: ToolExecRequest, request: Request) -> Tool
         sandbox_mode=CMD_SANDBOX,
         allow_net=CMD_SANDBOX_ALLOW_NET,
     )
+
+
+@app.post("/mcp/execute", response_model=AgentMcpExecResponse)
+async def execute_agent_mcp(req: AgentMcpExecRequest) -> AgentMcpExecResponse:
+    if not ENABLE_TOOLS:
+        raise HTTPException(
+            status_code=403,
+            detail="Workspace tools are disabled on this node (start with --enable-tools or SPLITCH_ENABLE_TOOLS=1)",
+        )
+    if not req.command.strip():
+        raise HTTPException(status_code=400, detail="MCP server missing command")
+    # Ensure workspace_subpath is confined to WORKSPACE_ROOT before spawning
+    _resolve_workspace_path(req.workspace_subpath, ".")
+    env, cwd = build_stdio_mcp_env(req.env, WORKSPACE_ROOT, req.workspace_subpath)
+    if req.action == "list_tools":
+        tools = await run_stdio_mcp_list_tools(
+            req.command,
+            req.args,
+            env,
+            req.server_id,
+            client_version=VERSION,
+            cwd=cwd,
+        )
+        return AgentMcpExecResponse(ok=True, tools=tools)
+    output = await run_stdio_mcp_call(
+        req.command,
+        req.args,
+        env,
+        req.tool_name,
+        req.arguments,
+        client_version=VERSION,
+        cwd=cwd,
+    )
+    return AgentMcpExecResponse(ok=not output.startswith("MCP error:"), output=output)
 
 
 # ── Signed Remote Self-Update & Rollback (Protected by Agent Auth Middleware) ─

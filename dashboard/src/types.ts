@@ -175,6 +175,10 @@ export interface LocalModelFile {
   size_gb: number;
   managed: boolean;
   format?: "gguf" | "mlx";
+  shard_count?: number;
+  shards_present?: number;
+  incomplete_shards?: boolean;
+  shard_files?: string[];
 }
 
 export interface DownloadJob {
@@ -227,6 +231,8 @@ export interface HfGgufFile {
   fits_nodes: string[];
   fits_single_gpu_nodes?: string[];
   fits_multi_gpu_nodes?: string[];
+  shard_count?: number;
+  shard_files?: string[];
 }
 
 export interface HfRepoDetails {

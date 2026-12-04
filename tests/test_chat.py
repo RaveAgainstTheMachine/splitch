@@ -1530,6 +1530,393 @@ def test_open_web_search_includes_github_and_handles_errors(
     assert "HN Unique Story" in body_no_gh
 
 
+def test_exec_node_mcp_proxy_uses_agent_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sys
+
+    from backend.router.chat_mcp import call_mcp_tool, fetch_mcp_tools
+    from backend.shared.models import McpServerConfig
+
+    agent_ws = tmp_path / "pc_workspace"
+    sub = agent_ws / "ai_orchestrator"
+    sub.mkdir(parents=True)
+
+    monkeypatch.setattr(agent_main, "WORKSPACE_ROOT", str(agent_ws))
+    monkeypatch.setattr(agent_main, "ENABLE_TOOLS", True)
+    monkeypatch.setattr(agent_main, "AGENT_TOKEN", "")
+    monkeypatch.setattr(agent_main, "ROUTER_PUBLIC_KEY", None)
+    monkeypatch.setenv("SPLITCH_WORKSPACE_ROOT", str(tmp_path / "wrong_router_home"))
+
+    mcp_script = (
+        "import json, os, sys\n"
+        "for line in sys.stdin:\n"
+        "    msg = json.loads(line)\n"
+        "    m = msg.get('method')\n"
+        "    if m == 'initialize':\n"
+        "        print(json.dumps({'jsonrpc':'2.0','id':msg['id'],'result':{'capabilities':{}}}), flush=True)\n"
+        "    elif m == 'tools/list':\n"
+        "        print(json.dumps({'jsonrpc':'2.0','id':msg['id'],'result':{'tools':[{'name':'where','description':'ws','inputSchema':{'type':'object','properties':{}}}]}}), flush=True)\n"
+        "    elif m == 'tools/call':\n"
+        "        print(json.dumps({'jsonrpc':'2.0','id':msg['id'],'result':{'content':[{'type':'text','text':os.environ.get('GRAPHIFY_WORKSPACE','')}]}}), flush=True)\n"
+    )
+    srv = McpServerConfig(
+        id="graphify",
+        name="Graphify",
+        transport="stdio",
+        egress="local",
+        command=sys.executable,
+        args=["-u", "-c", mcp_script],
+    )
+    cluster = ClusterState(SplitchConfig())
+    cluster._proxy_client = httpx.AsyncClient(transport=httpx.ASGITransport(app=agent_main.app))
+    exec_node = NodeStatus(
+        node_id="pc",
+        display_name="PC",
+        role="gpu",
+        agent_url="http://127.0.0.1:8090",
+        engine_url="http://127.0.0.1:8081",
+        online=True,
+        telemetry=NodeTelemetry(
+            node_id="pc",
+            role="gpu",
+            platform="linux",
+            timestamp=1.0,
+            tools_enabled=True,
+            workspace_root=str(agent_ws),
+            cmd_sandbox="bwrap",
+        ),
+    )
+
+    tools = asyncio.run(
+        fetch_mcp_tools(srv, "ai_orchestrator", exec_node=exec_node, cluster=cluster)
+    )
+    assert len(tools) == 1
+    assert tools[0]["function"]["name"] == "mcp__graphify__where"
+
+    out = asyncio.run(
+        call_mcp_tool(srv, "where", {}, "ai_orchestrator", exec_node=exec_node, cluster=cluster)
+    )
+    assert out.strip() == str(sub.resolve())
+    asyncio.run(cluster.proxy_client.aclose())
+
+
+def test_tool_loop_circuit_breaker_stops_repeated_calls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen_tool_counts: list[int] = []
+    seen_loop_guard = False
+
+    class _LoopingLlmHandler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            nonlocal seen_loop_guard
+            length = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            seen_tool_counts.append(len(body.get("tools") or []))
+            msgs = body.get("messages") or []
+            if any("[LOOP GUARD]" in str(m.get("content") or "") for m in msgs):
+                seen_loop_guard = True
+
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+
+            if body.get("tools"):
+                chunk = {
+                    "choices": [
+                        {
+                            "index": 0,
+                            "delta": {
+                                "tool_calls": [
+                                    {
+                                        "index": 0,
+                                        "id": f"call_{len(seen_tool_counts)}",
+                                        "type": "function",
+                                        "function": {
+                                            "name": "list_dir",
+                                            "arguments": '{"path": "."}',
+                                        },
+                                    }
+                                ]
+                            },
+                            "finish_reason": "tool_calls",
+                        }
+                    ]
+                }
+            else:
+                chunk = {
+                    "choices": [
+                        {
+                            "index": 0,
+                            "delta": {"content": "Stopped looping and answered."},
+                            "finish_reason": "stop",
+                        }
+                    ]
+                }
+            self.wfile.write(f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n".encode())
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    ws_dir = tmp_path / "ws"
+    ws_dir.mkdir()
+    monkeypatch.setattr(agent_main, "WORKSPACE_ROOT", str(ws_dir))
+    monkeypatch.setattr(agent_main, "ENABLE_TOOLS", True)
+    monkeypatch.setattr(agent_main, "AGENT_TOKEN", "")
+    monkeypatch.setattr(agent_main, "ROUTER_PUBLIC_KEY", None)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _LoopingLlmHandler)
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    try:
+        host, port = srv.server_address
+        cfg = SplitchConfig()
+        cfg.router.max_agent_steps = 8
+        cluster = ClusterState(cfg)
+        cluster._proxy_client = httpx.AsyncClient()
+        cluster.nodes["pc"] = NodeStatus(
+            node_id="pc",
+            display_name="PC",
+            role="gpu",
+            agent_url="http://127.0.0.1:8090",
+            engine_url=f"http://{host}:{port}",
+            online=True,
+            telemetry=NodeTelemetry(
+                node_id="pc",
+                role="gpu",
+                platform="linux",
+                timestamp=1.0,
+                engine="llama-server",
+                engine_healthy=True,
+                tools_enabled=True,
+                models=[LoadedModel(id="qwen3.8", status="loaded")],
+            ),
+        )
+        cluster.aliases["heavy"] = AliasConfig(
+            alias="heavy", primary_node="pc", primary_model="qwen3.8"
+        )
+        app = FastAPI()
+        app.include_router(build_chat_router(cluster, tmp_path, tmp_path / "skills"))
+
+        # Proxy /tools/execute to agent_main.app in-process while keeping LLM over real loopback HTTP
+        orig_async_client = httpx.AsyncClient
+
+        class _RoutingClient(orig_async_client):
+            def __init__(self, *args: Any, **kwargs: Any) -> None:
+                super().__init__(*args, **kwargs)
+                self._agent_client = orig_async_client(
+                    transport=httpx.ASGITransport(app=agent_main.app),
+                    base_url="http://127.0.0.1:8090",
+                )
+
+            async def post(self, url: Any, *args: Any, **kwargs: Any) -> httpx.Response:
+                if str(url).startswith("http://127.0.0.1:8090"):
+                    path = str(url).removeprefix("http://127.0.0.1:8090")
+                    return await self._agent_client.post(path, *args, **kwargs)
+                return await super().post(url, *args, **kwargs)
+
+        monkeypatch.setattr(httpx, "AsyncClient", _RoutingClient)
+
+        with TestClient(app) as tc:
+            conv = tc.post(
+                "/api/chat/conversations",
+                json={"model": "heavy", "tools_enabled": True, "auto_approve": True},
+            ).json()
+            res = tc.post(
+                f"/api/chat/conversations/{conv['id']}/send",
+                json={"content": "Inspect workspace"},
+            )
+            assert res.status_code == 200
+            assert "[LOOP GUARD]" in res.text
+            assert "Stopped looping and answered." in res.text
+            assert seen_loop_guard is True
+            # Round 4 must have tools stripped (0) after 2 consecutive loop-guard rounds
+            assert seen_tool_counts[-1] == 0
+            assert len(seen_tool_counts) < 8
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        th.join(timeout=2.0)
+
+
+def test_sticky_auto_routing_preserves_heavy_on_short_followup(tmp_path: Path) -> None:
+    hits: dict[str, int] = {"pc": 0, "mac": 0}
+
+    def _make_handler(node_key: str) -> type[BaseHTTPRequestHandler]:
+        class _H(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                hits[node_key] += 1
+                length = int(self.headers.get("Content-Length") or 0)
+                self.rfile.read(length)
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                chunk = {
+                    "choices": [{"index": 0, "delta": {"content": f"from-{node_key}"}, "finish_reason": "stop"}]
+                }
+                self.wfile.write(f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n".encode())
+
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+        return _H
+
+    pc_srv = ThreadingHTTPServer(("127.0.0.1", 0), _make_handler("pc"))
+    mac_srv = ThreadingHTTPServer(("127.0.0.1", 0), _make_handler("mac"))
+    t1 = threading.Thread(target=pc_srv.serve_forever, daemon=True)
+    t2 = threading.Thread(target=mac_srv.serve_forever, daemon=True)
+    t1.start()
+    t2.start()
+    try:
+        cfg = SplitchConfig()
+        cluster = ClusterState(cfg)
+        cluster._proxy_client = httpx.AsyncClient()
+        cluster.nodes["pc"] = NodeStatus(
+            node_id="pc",
+            display_name="PC",
+            role="gpu",
+            agent_url="http://127.0.0.1:8090",
+            engine_url=f"http://{pc_srv.server_address[0]}:{pc_srv.server_address[1]}",
+            online=True,
+            telemetry=NodeTelemetry(
+                node_id="pc",
+                role="gpu",
+                platform="linux",
+                timestamp=1.0,
+                engine="llama-server",
+                engine_healthy=True,
+                models=[LoadedModel(id="qwen3.8-heavy", status="loaded")],
+            ),
+        )
+        cluster.nodes["mac"] = NodeStatus(
+            node_id="mac",
+            display_name="Mac",
+            role="unified",
+            agent_url="http://127.0.0.1:8091",
+            engine_url=f"http://{mac_srv.server_address[0]}:{mac_srv.server_address[1]}",
+            online=True,
+            telemetry=NodeTelemetry(
+                node_id="mac",
+                role="unified",
+                platform="darwin",
+                timestamp=1.0,
+                engine="mlx-lm",
+                engine_healthy=True,
+                models=[LoadedModel(id="fast-9b", status="loaded")],
+            ),
+        )
+        cluster.aliases["heavy"] = AliasConfig(
+            alias="heavy", primary_node="pc", primary_model="qwen3.8-heavy"
+        )
+        cluster.aliases["fast"] = AliasConfig(
+            alias="fast", primary_node="mac", primary_model="fast-9b"
+        )
+
+        app = FastAPI()
+        app.include_router(build_chat_router(cluster, tmp_path, tmp_path / "skills"))
+        with TestClient(app) as tc:
+            conv = tc.post("/api/chat/conversations", json={"model": "auto"}).json()
+            # Simulate prior turn having escalated to `heavy`
+            store = ChatStore(tmp_path / "chats.db")
+            store.add_message(
+                ChatMessageRecord(
+                    id="prev-asst",
+                    conversation_id=conv["id"],
+                    role="assistant",
+                    content="Initial deep analysis.",
+                    meta={"resolved_model": "qwen3.8-heavy", "resolved_alias": "heavy"},
+                    created_at=100.0,
+                )
+            )
+            res = tc.post(
+                f"/api/chat/conversations/{conv['id']}/send",
+                json={"content": "Continue"},
+            )
+            assert res.status_code == 200
+            assert "from-pc" in res.text
+            assert hits["pc"] == 1
+            assert hits["mac"] == 0
+    finally:
+        pc_srv.shutdown()
+        mac_srv.shutdown()
+        pc_srv.server_close()
+        mac_srv.server_close()
+        t1.join(timeout=2.0)
+        t2.join(timeout=2.0)
+
+
+def test_bwrap_sandbox_hint_in_system_prompt(tmp_path: Path) -> None:
+    from backend.router.chat_context import prepare_chat_turn
+
+    cluster = ClusterState(SplitchConfig())
+    cluster.nodes["pc"] = NodeStatus(
+        node_id="pc",
+        display_name="PC",
+        role="gpu",
+        agent_url="http://127.0.0.1:8090",
+        engine_url="http://127.0.0.1:8081",
+        online=True,
+        telemetry=NodeTelemetry(
+            node_id="pc",
+            role="gpu",
+            platform="linux",
+            timestamp=1.0,
+            tools_enabled=True,
+            workspace_root="/tmp/ws",
+            cmd_sandbox="bwrap",
+        ),
+    )
+    store = ChatStore(tmp_path / "chats.db")
+    conv = store.create_conversation(
+        ConversationCreate(model="auto", tools_enabled=True, exec_node="pc")
+    )
+    _, turn = asyncio.run(
+        prepare_chat_turn(
+            conv=conv,
+            cluster=cluster,
+            store=store,
+            data_dir=tmp_path,
+            skills_dir=tmp_path / "skills",
+            scopes_file=tmp_path / "scopes.json",
+            media_service=None,
+        )
+    )
+    sys_prompt = turn.openai_msgs[0]["content"]
+    assert "bwrap" in sys_prompt
+    assert "$HOME" in sys_prompt
+
+
+def test_agent_mcp_execute_rejects_disabled_tools_and_traversal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sys
+
+    monkeypatch.setattr(agent_main, "WORKSPACE_ROOT", str(tmp_path))
+    monkeypatch.setattr(agent_main, "AGENT_TOKEN", "")
+    monkeypatch.setattr(agent_main, "ROUTER_PUBLIC_KEY", None)
+
+    payload = {
+        "server_id": "graphify",
+        "command": sys.executable,
+        "args": ["-c", "pass"],
+        "workspace_subpath": ".",
+        "action": "list_tools",
+    }
+
+    with TestClient(agent_main.app) as tc:
+        monkeypatch.setattr(agent_main, "ENABLE_TOOLS", False)
+        resp_disabled = tc.post("/mcp/execute", json=payload)
+        assert resp_disabled.status_code == 403
+
+        monkeypatch.setattr(agent_main, "ENABLE_TOOLS", True)
+        resp_traversal = tc.post(
+            "/mcp/execute",
+            json={**payload, "workspace_subpath": "../outside"},
+        )
+        assert resp_traversal.status_code == 403
+
+
+
 
 
 

@@ -684,6 +684,18 @@ async def run_sandboxed_shell_command(
         elif truncated:
             text += "\n... (output truncated)"
         code = proc.returncode if proc.returncode is not None else -1
+        if (
+            sandbox_label == "bwrap"
+            and not allow_net
+            and (
+                "network is unreachable" in text.lower()
+                or "temporary failure in name resolution" in text.lower()
+            )
+        ):
+            text += (
+                "\n[sandbox note: run_command runs inside bwrap with --unshare-net "
+                "and $HOME masked; outbound network access is disabled]"
+            )
         return ToolExecResponse(
             ok=(code == 0 and not flood_killed),
             output=text or "(no output)",

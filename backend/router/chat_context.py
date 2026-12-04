@@ -16,7 +16,7 @@ from typing import Any
 import httpx
 from fastapi import HTTPException
 
-from backend.router.chat_mcp import fetch_mcp_tools
+from backend.router.chat_mcp import fetch_mcp_tools, resolve_exec_node
 from backend.router.chat_store import (
     APPROVAL_REQUIRED_TOOLS,
     MCP_DISCOVERY_TOOLS_SCHEMA,
@@ -540,13 +540,28 @@ async def prepare_chat_turn(
     tools_payload: list[dict[str, Any]] = []
     mcp_tools_only: list[dict[str, Any]] = []
     active_mcp_lines: list[str] = []
+    exec_node = resolve_exec_node(cluster, active_conv.exec_node)
     if active_conv.tools_enabled:
         tools_payload.extend(WORKSPACE_TOOLS_SCHEMA)
         tools_payload.extend(MCP_DISCOVERY_TOOLS_SCHEMA)
         tools_payload.extend(SKILL_DISCOVERY_TOOLS_SCHEMA)
+        if exec_node is not None and exec_node.telemetry is not None:
+            sb = exec_node.telemetry.cmd_sandbox
+            ws = exec_node.telemetry.workspace_root
+            if sb in ("bwrap", "seatbelt"):
+                sys_parts.append(
+                    f"Workspace Execution Environment (`{exec_node.node_id}`): "
+                    f"root=`{ws or '.'}`, `run_command` sandbox=`{sb}` "
+                    "(outbound network disabled and `$HOME` masked — do not run `uvx`/`pip`/`curl` "
+                    "or probe `~/.local/bin` inside `run_command`)."
+                )
         for srv in mcp_map.values():
             srv_tools = await fetch_mcp_tools(
-                srv, active_conv.workspace_subpath, vault=cluster.vault
+                srv,
+                active_conv.workspace_subpath,
+                vault=cluster.vault,
+                exec_node=exec_node,
+                cluster=cluster,
             )
             mcp_tools_only.extend(srv_tools)
             tools_payload.extend(srv_tools)

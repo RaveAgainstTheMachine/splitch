@@ -63,7 +63,13 @@ def resolve_hf_protocol() -> str:
     return "auto"
 
 
-def make_job_tqdm(job: DownloadJob, tracker: DownloadSpeedTracker, *, cap_99: bool = False):
+def make_job_tqdm(
+    job: DownloadJob,
+    tracker: DownloadSpeedTracker,
+    *,
+    cap_99: bool = False,
+    accumulate_total: bool = False,
+):
     from tqdm import tqdm as _BaseTqdm
 
     lock = threading.Lock()
@@ -75,7 +81,9 @@ def make_job_tqdm(job: DownloadJob, tracker: DownloadSpeedTracker, *, cap_99: bo
             tot = int(getattr(self, "total", 0) or 0)
             if tot > 0:
                 with lock:
-                    if cap_99:
+                    if accumulate_total:
+                        job.total_bytes += tot
+                    elif cap_99:
                         if tot > job.total_bytes and job.total_bytes == 0:
                             job.total_bytes = tot
                     else:
@@ -101,17 +109,22 @@ def download_xet_single(
     staging_dir: Path,
     hf_token: str,
     tracker: DownloadSpeedTracker,
+    *,
+    repo_filename: str | None = None,
+    multi_shard: bool = False,
 ) -> None:
     from huggingface_hub import hf_hub_download
 
     if staging_dir.exists():
         shutil.rmtree(staging_dir)
     staging_dir.mkdir(parents=True, exist_ok=True)
-    tqdm_cls = make_job_tqdm(job, tracker, cap_99=False)
+    tqdm_cls = make_job_tqdm(
+        job, tracker, cap_99=multi_shard, accumulate_total=multi_shard
+    )
     try:
         downloaded = hf_hub_download(
             repo_id=job.repo_id,
-            filename=job.filename,
+            filename=repo_filename or job.filename,
             local_dir=str(staging_dir),
             token=hf_token or None,
             tqdm_class=tqdm_cls,
@@ -175,16 +188,16 @@ async def run_hf_download(
     poll_once_cb: Callable[[], Awaitable[None]],
     async_client_cls: type[httpx.AsyncClient] | None = None,
     hf_token_override: str = "",
+    shard_files: list[str] | None = None,
 ) -> None:
-    """Download a single GGUF/safetensors/Strata model via Xet with HTTP fallback."""
+    """Download a single or sharded GGUF/safetensors/Strata model via Xet with HTTP fallback."""
     root = Path(storage_path)
     root.mkdir(parents=True, exist_ok=True)
-    safe_name = Path(job.filename).name
-    dest = root / safe_name
-    part = root / f"{safe_name}.part"
-    staging_dir = root / f".{safe_name}.xet"
+    targets = [t for t in (shard_files or []) if t] or [job.filename]
+    is_multi = len(targets) > 1
+    first_safe_name = Path(targets[0]).name
+    first_dest = root / first_safe_name
     hf_base = os.getenv("HF_ENDPOINT", "").strip().rstrip("/") or "https://huggingface.co"
-    url = f"{hf_base}/{job.repo_id}/resolve/main/{job.filename}"
     headers: dict[str, str] = {}
     hf_token = hf_token_override.strip() or os.getenv("HF_TOKEN", "").strip()
     if hf_token:
@@ -195,14 +208,25 @@ async def run_hf_download(
         xet_tracker = DownloadSpeedTracker()
         job.protocol = "xet"
         try:
-            await asyncio.to_thread(
-                download_xet_single, job, dest, staging_dir, hf_token, xet_tracker
-            )
+            for rel_target in targets:
+                safe_name = Path(rel_target).name
+                dest = root / safe_name
+                staging_dir = root / f".{safe_name}.xet"
+                await asyncio.to_thread(
+                    download_xet_single,
+                    job,
+                    dest,
+                    staging_dir,
+                    hf_token,
+                    xet_tracker,
+                    repo_filename=rel_target,
+                    multi_shard=is_multi,
+                )
             job.percent = 100.0
             job.speed_bytes_per_sec = 0.0
             job.status = "completed"
-            if safe_name.lower().endswith(".gguf"):
-                asyncio.create_task(refresh_engine_cb(dest.stem))
+            if first_safe_name.lower().endswith(".gguf"):
+                asyncio.create_task(refresh_engine_cb(first_dest.stem))
             else:
                 asyncio.create_task(poll_once_cb())
             return
@@ -212,46 +236,72 @@ async def run_hf_download(
                 job.status = "failed"
                 job.error = str(exc)
                 return
-            logger.debug("hf_xet single download failed (%s); falling back to HTTP", exc)
+            logger.debug("hf_xet download failed (%s); falling back to HTTP", exc)
             _reset_for_http_fallback(job)
 
     client_factory = async_client_cls or httpx.AsyncClient
     job.protocol = "http"
     tracker = DownloadSpeedTracker()
+    part_paths: list[Path] = []
     try:
-        async with (
-            client_factory(
-                follow_redirects=True,
-                timeout=httpx.Timeout(connect=15.0, read=120.0, write=30.0, pool=15.0),
-            ) as dl_client,
-            dl_client.stream("GET", url, headers=headers) as resp,
-        ):
-            resp.raise_for_status()
-            job.total_bytes = int(resp.headers.get("content-length") or 0)
-            with part.open("wb") as f:
-                async for chunk in resp.aiter_bytes(chunk_size=1024 * 1024):
-                    if not chunk:
-                        continue
-                    await asyncio.to_thread(f.write, chunk)
-                    job.downloaded_bytes += len(chunk)
-                    tracker.record(job, len(chunk))
-                    if job.total_bytes > 0:
-                        job.percent = round((job.downloaded_bytes / job.total_bytes) * 100.0, 1)
-        part.replace(dest)
+        async with client_factory(
+            follow_redirects=True,
+            timeout=httpx.Timeout(connect=15.0, read=120.0, write=30.0, pool=15.0),
+        ) as dl_client:
+            known_totals = False
+            if is_multi:
+                total_sum = 0
+                for rel_target in targets:
+                    with contextlib.suppress(httpx.HTTPError, ValueError):
+                        head_resp = await dl_client.head(
+                            f"{hf_base}/{job.repo_id}/resolve/main/{rel_target}",
+                            headers=headers,
+                        )
+                        if head_resp.status_code < 400:
+                            total_sum += int(head_resp.headers.get("content-length") or 0)
+                if total_sum > 0:
+                    job.total_bytes = total_sum
+                    known_totals = True
+
+            for rel_target in targets:
+                safe_name = Path(rel_target).name
+                dest = root / safe_name
+                part = root / f"{safe_name}.part"
+                part_paths.append(part)
+                url = f"{hf_base}/{job.repo_id}/resolve/main/{rel_target}"
+                async with dl_client.stream("GET", url, headers=headers) as resp:
+                    resp.raise_for_status()
+                    shard_len = int(resp.headers.get("content-length") or 0)
+                    if not known_totals and shard_len > 0:
+                        job.total_bytes = (
+                            (job.total_bytes + shard_len) if is_multi else shard_len
+                        )
+                    with part.open("wb") as f:
+                        async for chunk in resp.aiter_bytes(chunk_size=1024 * 1024):
+                            if not chunk:
+                                continue
+                            await asyncio.to_thread(f.write, chunk)
+                            job.downloaded_bytes += len(chunk)
+                            tracker.record(job, len(chunk))
+                            if job.total_bytes > 0:
+                                pct = round((job.downloaded_bytes / job.total_bytes) * 100.0, 1)
+                                job.percent = min(99.9, pct) if is_multi else min(100.0, pct)
+                part.replace(dest)
         job.percent = 100.0
         job.speed_bytes_per_sec = 0.0
         job.status = "completed"
-        if safe_name.lower().endswith(".gguf"):
-            asyncio.create_task(refresh_engine_cb(dest.stem))
+        if first_safe_name.lower().endswith(".gguf"):
+            asyncio.create_task(refresh_engine_cb(first_dest.stem))
         else:
             asyncio.create_task(poll_once_cb())
     except (httpx.HTTPError, OSError) as exc:
         job.speed_bytes_per_sec = 0.0
         job.status = "failed"
         job.error = str(exc)
-        with contextlib.suppress(OSError):
-            if part.exists():
-                part.unlink()
+        for part in part_paths:
+            with contextlib.suppress(OSError):
+                if part.exists():
+                    part.unlink()
 
 
 async def run_hf_mlx_download(

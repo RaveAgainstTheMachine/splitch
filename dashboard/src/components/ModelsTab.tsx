@@ -480,7 +480,8 @@ export function ModelsTab({
     repoId: string,
     filename: string,
     nodeId: string,
-    format: "gguf" | "mlx" = "gguf"
+    format: "gguf" | "mlx" = "gguf",
+    shardFiles?: string[]
   ) => {
     const pullKey = `${nodeId}:${filename}`;
     setStartingPulls((prev) => ({ ...prev, [pullKey]: true }));
@@ -489,7 +490,13 @@ export function ModelsTab({
       const res = await fetch("/api/models/pull", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ node_id: nodeId, repo_id: repoId, filename, format })
+        body: JSON.stringify({
+          node_id: nodeId,
+          repo_id: repoId,
+          filename,
+          format,
+          ...(shardFiles && shardFiles.length > 1 ? { shard_files: shardFiles } : {})
+        })
       });
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
@@ -802,6 +809,21 @@ export function ModelsTab({
                       </th>
                       <td>
                         <code>{f.filename}</code>
+                        {(f.shard_count ?? 1) > 1 && (
+                          <span
+                            className={`pill ${f.incomplete_shards ? "pill--warn" : ""}`}
+                            style={{ marginLeft: "0.45rem" }}
+                            title={
+                              f.incomplete_shards
+                                ? `Missing shards: ${f.shards_present ?? 0}/${f.shard_count} present`
+                                : `${f.shard_count} GGUF shards`
+                            }
+                          >
+                            {f.incomplete_shards
+                              ? `Incomplete (${f.shards_present ?? 0}/${f.shard_count} shards)`
+                              : `${f.shard_count} shards`}
+                          </span>
+                        )}
                       </td>
                       <td>
                         <span className="pill">{engineTag}</span>
@@ -835,7 +857,12 @@ export function ModelsTab({
                               <button
                                 type="button"
                                 className={`btn btn--sm ${isLoaded ? "" : "btn--accent"}`}
-                                disabled={isLoading || isUnloading}
+                                disabled={isLoading || isUnloading || Boolean(f.incomplete_shards)}
+                                title={
+                                  f.incomplete_shards
+                                    ? "Cannot load incomplete sharded GGUF — delete and re-pull"
+                                    : undefined
+                                }
                                 onClick={() =>
                                   void onModelAction(
                                     inv.node_id,
@@ -1335,6 +1362,14 @@ export function ModelsTab({
                                         <li key={f.filename} className="gguf-slice">
                                           <div className="gguf-slice__main">
                                             <span className="pill gguf-slice__quant">{f.quant}</span>
+                                            {(f.shard_count ?? 1) > 1 && (
+                                              <span
+                                                className="pill"
+                                                title="Multi-part GGUF — all shards will be pulled together"
+                                              >
+                                                {f.shard_count} shards
+                                              </span>
+                                            )}
                                             <code className="filename-ellipsis" title={f.filename}>
                                               <span>{stem}</span>
                                               {ext}
@@ -1504,7 +1539,8 @@ export function ModelsTab({
                                                       targetNode,
                                                       f.quant === "MLX" || searchFormat === "mlx"
                                                         ? "mlx"
-                                                        : "gguf"
+                                                        : "gguf",
+                                                      f.shard_files
                                                     )
                                                   }
                                                 >

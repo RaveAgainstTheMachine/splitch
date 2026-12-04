@@ -3,6 +3,19 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.28.0] - 2026-12-04
+
+### Features & Reliability
+- **Multi-Part (Sharded) GGUF Support (`backend/router/models_api.py`, `backend/agent/downloads.py`, `backend/agent/main.py`, `backend/shared/models.py`, `dashboard/src/components/ModelsTab.tsx`, `dashboard/src/types.ts`):**
+  - Grouped `*-00001-of-0000N.gguf` split GGUFs into single logical entries in HF search and local node inventory with summed total sizes for accurate VRAM/RAM/Strata fit checks.
+  - Pulling any shard now downloads the complete `00001..N` shard set atomically with combined progress tracking, flags incomplete shard sets (`Incomplete (X/N shards)`), disables loading incomplete sets, and deletes all sibling shards together.
+- **Exec-Node MCP Proxying (`backend/shared/mcp_stdio.py`, `backend/agent/main.py`, `backend/router/chat_mcp.py`, `backend/router/chat_context.py`, `backend/router/chat_api.py`):**
+  - Added authenticated `POST /mcp/execute` on `splitch-agent` and routed local `stdio` MCP servers (such as `graphify`) through `conv.exec_node` so `GRAPHIFY_WORKSPACE` and working directory resolve on the execution node's filesystem rather than the router host.
+- **Agent Loop Guard, Sandbox Visibility & Sticky `auto` Routing (`backend/router/chat_api.py`, `backend/router/chat_context.py`, `backend/agent/tools.py`):**
+  - Added a per-turn `(tool_name, args)` repetition circuit breaker (`[LOOP GUARD]`) that short-circuits identical repeated calls and strips `tools` after 2 consecutive guard triggers to force a clean text response.
+  - Surfaced active `bwrap`/`seatbelt` sandbox constraints (`--unshare-net`, masked `$HOME`) in the Agent Chat system prompt and network-failure shell diagnostics.
+  - Added sticky `auto` routing so conversations that escalated to `heavy` stay on `heavy` (with normal failover) across short follow-ups like `"Continue"`.
+
 ## [0.27.2] - 2026-12-01
 
 ### Bug Fix & CI Hardening

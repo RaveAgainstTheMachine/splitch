@@ -27,6 +27,9 @@ from backend.shared.secrets import resolve_secret_value
 QUANT_RE = re.compile(
     r"(IQ\d_[A-Z0-9]+|Q\d_[A-Z0-9_]+|F16|BF16|F32|MXFP4|UD-Q\d_[A-Z0-9_]+)", re.IGNORECASE
 )
+GGUF_SHARD_RE = re.compile(
+    r"^(?P<prefix>.+)-(?P<idx>\d{5})-of-(?P<total>\d{5})\.gguf$", re.IGNORECASE
+)
 PARAM_RE = re.compile(
     r"(?<![A-Za-z0-9])(\d+(?:\.\d+)?[BM](?:-A\d+(?:\.\d+)?[BM])?)(?![A-Za-z0-9])", re.IGNORECASE
 )
@@ -383,6 +386,7 @@ def _build_gguf_file_list(
     }
 
     files: list[HfGgufFile] = []
+    shard_groups: dict[tuple[str, int], list[tuple[int, str, int]]] = {}
     for entry in entries:
         if not isinstance(entry, dict) or entry.get("type") != "file":
             continue
@@ -390,6 +394,15 @@ def _build_gguf_file_list(
         if not path.lower().endswith((".gguf", ".strata")):
             continue
         size_bytes = int(entry.get("size") or (entry.get("lfs") or {}).get("size") or 0)
+        m = GGUF_SHARD_RE.match(path)
+        if m:
+            total_shards = int(m.group("total"))
+            idx = int(m.group("idx"))
+            if total_shards > 1 and 1 <= idx <= total_shards:
+                shard_groups.setdefault((m.group("prefix").lower(), total_shards), []).append(
+                    (idx, path, size_bytes)
+                )
+                continue
         size_gb = round(size_bytes / (1024**3), 2)
         fits = [nid for nid, budget in node_budgets.items() if budget > 0 and size_gb <= budget]
         fits_single = [nid for nid in fits if single_gpu_budgets.get(nid, 0.0) >= size_gb]
@@ -405,6 +418,29 @@ def _build_gguf_file_list(
                 fits_multi_gpu_nodes=fits_multi,
             )
         )
+
+    for (_prefix_lo, total_shards), parts in shard_groups.items():
+        parts.sort(key=lambda item: item[0])
+        primary_path = parts[0][1]
+        total_bytes = sum(sz for _, _, sz in parts)
+        size_gb = round(total_bytes / (1024**3), 2)
+        fits = [nid for nid, budget in node_budgets.items() if budget > 0 and size_gb <= budget]
+        fits_single = [nid for nid in fits if single_gpu_budgets.get(nid, 0.0) >= size_gb]
+        fits_multi = [nid for nid in fits if nid in multi_gpu_ids and nid not in fits_single]
+        files.append(
+            HfGgufFile(
+                filename=primary_path,
+                size_bytes=total_bytes,
+                size_gb=size_gb,
+                quant=_extract_quant(primary_path),
+                fits_nodes=fits,
+                fits_single_gpu_nodes=fits_single,
+                fits_multi_gpu_nodes=fits_multi,
+                shard_count=total_shards,
+                shard_files=[p for _, p, _ in parts],
+            )
+        )
+
     files.sort(key=lambda f: f.size_bytes)
     return files
 
@@ -642,6 +678,21 @@ def build_models_router(cluster: ClusterState, data_dir: Path) -> APIRouter:
         node = cluster.nodes.get(req.node_id)
         if not node or not node.online:
             raise HTTPException(status_code=503, detail=f"Node '{req.node_id}' is offline")
+        if req.format == "gguf" and not req.shard_files and req.filename:
+            m = GGUF_SHARD_RE.match(req.filename)
+            if m:
+                total_shards = int(m.group("total"))
+                if 1 < total_shards <= 64:
+                    prefix = m.group("prefix")
+                    req = req.model_copy(
+                        update={
+                            "filename": f"{prefix}-00001-of-{total_shards:05d}.gguf",
+                            "shard_files": [
+                                f"{prefix}-{i:05d}-of-{total_shards:05d}.gguf"
+                                for i in range(1, total_shards + 1)
+                            ],
+                        }
+                    )
         headers: dict[str, str] = {}
         try:
             hf_tok = resolve_secret_value(os.getenv("HF_TOKEN", ""), vault=cluster.vault) or (

@@ -479,3 +479,251 @@ async def test_run_hf_mlx_download_xet_auto_fallback_and_forced_fail(
         assert forced_job.speed_bytes_per_sec == 0.0
         assert "simulated xet snapshot failure" in (forced_job.error or "")
         assert http_hits["count"] == 3
+
+
+def test_multipart_gguf_grouping_and_fit() -> None:
+    from backend.router.config import SplitchConfig
+    from backend.router.models_api import _build_gguf_file_list
+    from backend.router.telemetry import ClusterState
+    from backend.shared.models import GpuDevice, NodeStatus, NodeTelemetry
+
+    cluster = ClusterState(SplitchConfig())
+    cluster.nodes["pc"] = NodeStatus(
+        node_id="pc",
+        display_name="PC",
+        role="gpu",
+        agent_url="http://127.0.0.1:8090",
+        engine_url="http://127.0.0.1:8081",
+        online=True,
+        telemetry=NodeTelemetry(
+            node_id="pc",
+            role="gpu",
+            platform="linux",
+            timestamp=1.0,
+            vram_total_mb=24576.0,
+            gpus=[GpuDevice(index=0, vendor="nvidia", name="RTX 4090", vram_total_mb=24576.0)],
+        ),
+    )
+
+    gb = 1024**3
+    entries = [
+        {"type": "file", "path": "Qwen3.8-Flash-Next-UD-Q3_K_XL-00003-of-00003.gguf", "size": 10 * gb},
+        {"type": "file", "path": "Qwen3.8-Flash-Next-UD-Q3_K_XL-00001-of-00003.gguf", "size": 10 * gb},
+        {"type": "file", "path": "Qwen3.8-Flash-Next-UD-Q3_K_XL-00002-of-00003.gguf", "size": 10 * gb},
+        {"type": "file", "path": "Qwen3.8-Small-Q4_K_M.gguf", "size": 12 * gb},
+    ]
+    files = _build_gguf_file_list(entries, cluster)
+    assert len(files) == 2
+
+    small, sharded = files[0], files[1]
+    assert small.filename == "Qwen3.8-Small-Q4_K_M.gguf"
+    assert small.shard_count == 1
+    assert small.fits_nodes == ["pc"]
+
+    assert sharded.filename == "Qwen3.8-Flash-Next-UD-Q3_K_XL-00001-of-00003.gguf"
+    assert sharded.shard_count == 3
+    assert len(sharded.shard_files) == 3
+    assert sharded.size_gb == 30.0
+    # 30 GB total must NOT fit on a 24 GB GPU even though each 10 GB shard < 24 GB
+    assert sharded.fits_nodes == []
+
+
+def test_multipart_gguf_pull_scan_and_delete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setattr(agent_mod, "STORAGE_PATH", str(tmp_path))
+    monkeypatch.setattr(agent_mod, "AGENT_TOKEN", "")
+    monkeypatch.setattr(agent_mod, "ROUTER_PUBLIC_KEY", None)
+    monkeypatch.setenv("SPLITCH_HF_PROTOCOL", "http")
+
+    shard_payloads = {
+        "/org/repo/resolve/main/Qwen3.8-Next-00001-of-00003.gguf": b"SHARD1" * 100,
+        "/org/repo/resolve/main/Qwen3.8-Next-00002-of-00003.gguf": b"SHARD2" * 100,
+        "/org/repo/resolve/main/Qwen3.8-Next-00003-of-00003.gguf": b"SHARD3" * 100,
+    }
+
+    class _ShardHandler(BaseHTTPRequestHandler):
+        def do_HEAD(self) -> None:
+            data = shard_payloads.get(self.path)
+            if data is None:
+                self.send_response(404)
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+
+        def do_GET(self) -> None:
+            data = shard_payloads.get(self.path)
+            if data is None:
+                self.send_response(404)
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    with _loopback_hf_server(_ShardHandler) as base_url:
+        _patch_hf_redirect(monkeypatch, base_url)
+        with TestClient(agent_mod.app) as tc:
+            resp = tc.post(
+                "/files/models/pull",
+                json={
+                    "node_id": "pc",
+                    "repo_id": "org/repo",
+                    "filename": "Qwen3.8-Next-00001-of-00003.gguf",
+                    "shard_files": [
+                        "Qwen3.8-Next-00001-of-00003.gguf",
+                        "Qwen3.8-Next-00002-of-00003.gguf",
+                        "Qwen3.8-Next-00003-of-00003.gguf",
+                    ],
+                },
+            )
+            assert resp.status_code == 200
+            job_id = resp.json()["id"]
+
+            deadline = time.monotonic() + 5.0
+            status = "downloading"
+            while time.monotonic() < deadline:
+                inv = tc.get("/files/models").json()
+                match = next((d for d in inv["downloads"] if d["id"] == job_id), None)
+                if match and match["status"] != "downloading":
+                    status = match["status"]
+                    break
+                time.sleep(0.05)
+            assert status == "completed"
+
+            inv = tc.get("/files/models").json()
+            assert len(inv["files"]) == 1
+            f0 = inv["files"][0]
+            assert f0["filename"] == "Qwen3.8-Next-00001-of-00003.gguf"
+            assert f0["shard_count"] == 3
+            assert f0["shards_present"] == 3
+            assert f0["incomplete_shards"] is False
+
+            # Simulate missing shard 2 -> must flag incomplete_shards=True
+            (tmp_path / "Qwen3.8-Next-00002-of-00003.gguf").unlink()
+            inv2 = tc.get("/files/models").json()
+            assert inv2["files"][0]["shards_present"] == 2
+            assert inv2["files"][0]["incomplete_shards"] is True
+
+            # Deleting via primary filename removes all remaining shards
+            del_resp = tc.delete("/files/models/Qwen3.8-Next-00001-of-00003.gguf")
+            assert del_resp.status_code == 200
+            assert not list(tmp_path.glob("*.gguf"))
+
+
+def test_router_pull_model_auto_expands_arbitrary_shard(tmp_path: Path) -> None:
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from backend.router.config import SplitchConfig
+    from backend.router.models_api import build_models_router
+    from backend.router.telemetry import ClusterState
+    from backend.shared.models import NodeStatus
+
+    captured_payloads: list[dict[str, Any]] = []
+
+    class _AgentPullCaptureHandler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length") or 0)
+            payload = json.loads(self.rfile.read(length).decode("utf-8"))
+            captured_payloads.append(payload)
+            job = DownloadJob(
+                id="job-expand",
+                node_id=payload["node_id"],
+                repo_id=payload["repo_id"],
+                filename=payload["filename"],
+                status="downloading",
+            )
+            body = job.model_dump_json().encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    with _loopback_hf_server(_AgentPullCaptureHandler) as agent_url:
+        cluster = ClusterState(SplitchConfig())
+        cluster.nodes["pc"] = NodeStatus(
+            node_id="pc",
+            display_name="PC",
+            role="gpu",
+            agent_url=agent_url,
+            engine_url="http://127.0.0.1:8081",
+            online=True,
+        )
+        app = FastAPI()
+        app.include_router(build_models_router(cluster, tmp_path))
+        with TestClient(app) as tc:
+            resp = tc.post(
+                "/api/models/pull",
+                json={
+                    "node_id": "pc",
+                    "repo_id": "org/repo",
+                    "filename": "Qwen3.8-Next-00003-of-00004.gguf",
+                    "format": "gguf",
+                },
+            )
+            assert resp.status_code == 200
+            assert len(captured_payloads) == 1
+            sent = captured_payloads[0]
+            assert sent["filename"] == "Qwen3.8-Next-00001-of-00004.gguf"
+            assert sent["shard_files"] == [
+                "Qwen3.8-Next-00001-of-00004.gguf",
+                "Qwen3.8-Next-00002-of-00004.gguf",
+                "Qwen3.8-Next-00003-of-00004.gguf",
+                "Qwen3.8-Next-00004-of-00004.gguf",
+            ]
+
+
+def test_agent_pull_rejects_shard_traversal_and_missing_shard1(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setattr(agent_mod, "STORAGE_PATH", str(tmp_path))
+    monkeypatch.setattr(agent_mod, "AGENT_TOKEN", "")
+    monkeypatch.setattr(agent_mod, "ROUTER_PUBLIC_KEY", None)
+
+    with TestClient(agent_mod.app) as tc:
+        bad_traversal = tc.post(
+            "/files/models/pull",
+            json={
+                "node_id": "pc",
+                "repo_id": "org/repo",
+                "filename": "Model-00001-of-00002.gguf",
+                "shard_files": ["Model-00001-of-00002.gguf", "../evil.gguf"],
+            },
+        )
+        assert bad_traversal.status_code == 400
+
+        bad_ext = tc.post(
+            "/files/models/pull",
+            json={
+                "node_id": "pc",
+                "repo_id": "org/repo",
+                "filename": "Model-00001-of-00002.gguf",
+                "shard_files": ["Model-00001-of-00002.gguf", "weights.bin"],
+            },
+        )
+        assert bad_ext.status_code == 400
+
+        # Missing shard 1 must still flag incomplete_shards=True
+        (tmp_path / "Orphan-00002-of-00003.gguf").write_bytes(b"s2")
+        (tmp_path / "Orphan-00003-of-00003.gguf").write_bytes(b"s3")
+        inv = tc.get("/files/models").json()
+        assert len(inv["files"]) == 1
+        assert inv["files"][0]["shard_count"] == 3
+        assert inv["files"][0]["shards_present"] == 2
+        assert inv["files"][0]["incomplete_shards"] is True
+

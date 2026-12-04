@@ -48,6 +48,9 @@ from backend.router.chat_context import (
 from backend.router.chat_mcp import (
     call_mcp_tool as _call_mcp_tool,
 )
+from backend.router.chat_mcp import (
+    resolve_exec_node,
+)
 from backend.router.chat_store import ChatStore
 from backend.router.media_api import MediaService
 from backend.router.policy import resolve_route
@@ -314,6 +317,30 @@ def build_chat_router(
                 return out
 
             max_rounds = max(1, min(32, int(cluster.config.router.max_agent_steps)))
+            exec_node = resolve_exec_node(cluster, active_conv.exec_node)
+
+            # Sticky auto-routing: avoid downgrading to `fast` mid-conversation on short
+            # follow-ups ("Continue", "enabled") once a session has escalated to `heavy`.
+            effective_requested_model = conv.model
+            if conv.model.strip() in ("auto", "splitch/auto", "") and "heavy" in cluster.aliases:
+                heavy_alias = cluster.aliases["heavy"]
+                prior_msgs = await asyncio.to_thread(store.list_messages, conv_id)
+                prior_used_heavy = bool(active_conv.compacted_summary.strip()) or any(
+                    m.role == "assistant"
+                    and isinstance(m.meta, dict)
+                    and (
+                        m.meta.get("resolved_model") == heavy_alias.primary_model
+                        or m.meta.get("resolved_alias") == "heavy"
+                    )
+                    for m in prior_msgs[-12:]
+                )
+                if prior_used_heavy:
+                    effective_requested_model = "heavy"
+
+            seen_tool_calls: dict[str, int] = {}
+            consecutive_loop_guards = 0
+            disable_tools_next_round = False
+
             try:
                 for _round in range(max_rounds):
                     req_body: dict[str, Any] = {
@@ -344,7 +371,7 @@ def build_chat_router(
                         )
                     if req.enable_thinking is not None:
                         req_body["chat_template_kwargs"] = {"enable_thinking": req.enable_thinking}
-                    if tools_payload:
+                    if tools_payload and not disable_tools_next_round:
                         req_body["tools"] = tools_payload
 
                     exclude_nodes: set[str] = set()
@@ -356,7 +383,7 @@ def build_chat_router(
                     for _failover_idx in range(max_failovers):
                         decision, skip_reasons = resolve_route(
                             endpoint="/v1/chat/completions",
-                            requested_model=conv.model,
+                            requested_model=effective_requested_model,
                             body=req_body,
                             nodes=cluster.nodes,
                             aliases=cluster.aliases,
@@ -739,6 +766,7 @@ def build_chat_router(
                         }
                     )
 
+                    round_hit_loop_guard = False
                     for tc in assembled_tools:
                         t_id = tc["id"]
                         t_name = tc["function"]["name"]
@@ -749,6 +777,45 @@ def build_chat_router(
                             parsed_args = {}
 
                         yield _sse("tool_call", {"id": t_id, "name": t_name, "arguments": parsed_args})
+
+                        sig_key = f"{t_name}:{json.dumps(parsed_args, sort_keys=True, ensure_ascii=False)}"
+                        call_count = seen_tool_calls.get(sig_key, 0) + 1
+                        seen_tool_calls[sig_key] = call_count
+                        if call_count >= 2:
+                            round_hit_loop_guard = True
+                            tool_msg = ChatMessageRecord(
+                                id=uuid.uuid4().hex[:12],
+                                conversation_id=conv_id,
+                                role="tool",
+                                content=(
+                                    f"[LOOP GUARD] Identical tool call '{t_name}' with the same "
+                                    "arguments already ran in this turn. Do NOT repeat it; pivot "
+                                    "to a different approach or summarize your findings now."
+                                ),
+                                tool_call_id=t_id,
+                                tool_name=t_name,
+                                meta={"ok": False, "loop_guard": True},
+                                created_at=time.time(),
+                            )
+                            await asyncio.to_thread(store.add_message, tool_msg)
+                            openai_msgs.append(
+                                {
+                                    "role": "tool",
+                                    "tool_call_id": t_id,
+                                    "name": t_name,
+                                    "content": tool_msg.content,
+                                }
+                            )
+                            yield _sse(
+                                "tool_result",
+                                {
+                                    "id": t_id,
+                                    "name": t_name,
+                                    "ok": False,
+                                    "output": tool_msg.content,
+                                },
+                            )
+                            continue
 
                         is_external_mcp = False
                         external_mcp_target: str | None = None
@@ -1001,19 +1068,12 @@ def build_chat_router(
                                     parsed_args,
                                     active_conv.workspace_subpath,
                                     vault=cluster.vault,
+                                    exec_node=exec_node,
+                                    cluster=cluster,
                                 )
                                 tool_ok = not tool_output.startswith("MCP error:")
                         else:
-                            exec_node = cluster.nodes.get(conv.exec_node) if conv.exec_node else None
-                            if exec_node is None or not exec_node.online:
-                                exec_node = next(
-                                    (
-                                        n
-                                        for n in cluster.nodes.values()
-                                        if n.online and n.telemetry and n.telemetry.tools_enabled
-                                    ),
-                                    next((n for n in cluster.nodes.values() if n.online), None),
-                                )
+                            exec_node = resolve_exec_node(cluster, active_conv.exec_node)
                             if not exec_node or not exec_node.online:
                                 tool_output = f"Execution node '{conv.exec_node or 'auto'}' is offline."
                                 tool_ok = False
@@ -1112,6 +1172,13 @@ def build_chat_router(
                                 "media_kind": tool_media_kind,
                             },
                         )
+
+                    if round_hit_loop_guard:
+                        consecutive_loop_guards += 1
+                        if consecutive_loop_guards >= 2:
+                            disable_tools_next_round = True
+                    else:
+                        consecutive_loop_guards = 0
 
                 if active_swarm_run is not None:
                     await swarm_mgr.finish_run(active_swarm_run.id, "done")

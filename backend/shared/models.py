@@ -222,6 +222,10 @@ class LocalModelFile(BaseModel):
     size_gb: float
     managed: bool = True
     format: Literal["gguf", "mlx"] = "gguf"
+    shard_count: int = 1
+    shards_present: int = 1
+    incomplete_shards: bool = False
+    shard_files: list[str] = Field(default_factory=list)
 
 
 class DownloadJob(BaseModel):
@@ -250,6 +254,7 @@ class PullModelRequest(BaseModel):
     repo_id: str
     filename: str = ""
     format: Literal["gguf", "mlx", "strata"] = "gguf"
+    shard_files: list[str] = Field(default_factory=list)
 
 
 class HfRepoResult(BaseModel):
@@ -281,6 +286,8 @@ class HfGgufFile(BaseModel):
     fits_nodes: list[str] = Field(default_factory=list)
     fits_single_gpu_nodes: list[str] = Field(default_factory=list)
     fits_multi_gpu_nodes: list[str] = Field(default_factory=list)
+    shard_count: int = 1
+    shard_files: list[str] = Field(default_factory=list)
 
 
 class HfRepoDetails(BaseModel):
@@ -482,6 +489,23 @@ class ToolExecResponse(BaseModel):
     exit_code: int | None = None
     verification: dict | None = None
     sandbox: str | None = None
+
+
+class AgentMcpExecRequest(BaseModel):
+    server_id: str
+    command: str
+    args: list[str] = Field(default_factory=list)
+    env: dict[str, str] = Field(default_factory=dict)
+    workspace_subpath: str = ""
+    action: Literal["list_tools", "call_tool"] = "call_tool"
+    tool_name: str = ""
+    arguments: dict = Field(default_factory=dict)
+
+
+class AgentMcpExecResponse(BaseModel):
+    ok: bool = True
+    output: str = ""
+    tools: list[dict] = Field(default_factory=list)
 
 
 class ConversationSummary(BaseModel):
