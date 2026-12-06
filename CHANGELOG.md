@@ -3,6 +3,11 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.32.1] - 2026-12-06
+
+### Bug Fix
+- **Swarm `wait_agents` / `steer_agent` Race Fix (`backend/router/swarm.py`):** Transition `waiting` workers to `running` immediately in `steer_agent()` before enqueuing the wake message, and loop `wait_agents()` until all target workers reach a settled state so peer `@mention` wakes are never missed on Linux/macOS CI runners.
+
 ## [0.32.0] - 2026-12-06
 
 ### Features (Multi-Agent Swarm Sync & Tiled UI Phase A)

@@ -308,26 +308,27 @@ class SwarmManager:
         timeout_s: float = 180.0,
     ) -> list[SwarmAgentRecord]:
         target_ids = agent_ids or list(self._run_agents.get(run_id, []))
-        events = [self._ready_events[aid] for aid in target_ids if aid in self._ready_events]
-        if events:
+        target_set = set(target_ids)
+        deadline = time.monotonic() + max(5.0, min(600.0, float(timeout_s)))
+        settled_states = ("done", "waiting", "error", "cancelled")
+        while True:
+            all_agents = await asyncio.to_thread(self.store.list_swarm_agents, run_id)
+            subset = [a for a in all_agents if a.id in target_set] if agent_ids else all_agents
+            pending_evs = [
+                self._ready_events[a.id]
+                for a in subset
+                if a.status not in settled_states and a.id in self._ready_events
+            ]
+            if not pending_evs:
+                return subset
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return subset
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(
-                    asyncio.gather(*(ev.wait() for ev in events)),
-                    timeout=max(5.0, min(600.0, float(timeout_s))),
+                    asyncio.gather(*(ev.wait() for ev in pending_evs)),
+                    timeout=remaining,
                 )
-        else:
-            tasks = [self._tasks[aid] for aid in target_ids if aid in self._tasks and not self._tasks[aid].done()]
-            if tasks:
-                with contextlib.suppress(TimeoutError):
-                    await asyncio.wait_for(
-                        asyncio.gather(*tasks, return_exceptions=True),
-                        timeout=max(5.0, min(600.0, float(timeout_s))),
-                    )
-        all_agents = await asyncio.to_thread(self.store.list_swarm_agents, run_id)
-        if agent_ids:
-            wanted = set(agent_ids)
-            return [a for a in all_agents if a.id in wanted]
-        return all_agents
 
     async def post_to_board(
         self,
@@ -375,8 +376,11 @@ class SwarmManager:
         inbox = self._worker_inboxes.get(agent_id)
         task = self._tasks.get(agent_id)
         if inbox is not None and task is not None and not task.done():
+            updated = await self._update_and_emit(
+                agent_id, rec.run_id, status="running", phase="steered", active_tool=None
+            )
             inbox.put_nowait(content.strip())
-            return rec
+            return updated or rec
         conv = self._run_convs.get(rec.run_id) or await asyncio.to_thread(
             self.store.get_conversation, rec.conversation_id
         )
