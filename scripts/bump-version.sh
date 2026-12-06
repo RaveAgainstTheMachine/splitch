@@ -63,5 +63,17 @@ if ap.is_file():
         encoding="utf-8",
     )
 
+# 5. README.md pinned install URLs & SPLITCH_REF
+rp = Path("README.md")
+if rp.is_file():
+    r_txt = rp.read_text(encoding="utf-8")
+    r_txt = re.sub(
+        r"(raw\.githubusercontent\.com/RaveAgainstTheMachine/splitch/)v[0-9]+\.[0-9]+\.[0-9]+",
+        rf"\g<1>v{new_ver}",
+        r_txt,
+    )
+    r_txt = re.sub(r"(SPLITCH_REF=)v[0-9]+\.[0-9]+\.[0-9]+", rf"\g<1>v{new_ver}", r_txt)
+    rp.write_text(r_txt, encoding="utf-8")
+
 print(f"Bumped Splitch version: v{cur_ver} -> v{new_ver}")
 PY

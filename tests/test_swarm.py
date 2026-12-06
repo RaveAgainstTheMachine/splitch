@@ -1417,3 +1417,71 @@ def test_swarm_worktree_aggregation_merge_and_discard_routes(tmp_path: Path) -> 
         srv.shutdown()
         srv.server_close()
         th.join(timeout=2.0)
+
+
+def test_swarm_lock_path_canonicalization(tmp_path: Path) -> None:
+    from backend.router.swarm import SwarmManager
+
+    assert SwarmManager._norm_lock_path("README.md") == "README.md"
+    assert SwarmManager._norm_lock_path("src/../README.md") == "README.md"
+    assert SwarmManager._norm_lock_path("./src//app.py") == "src/app.py"
+    assert SwarmManager._norm_lock_path("src\\sub\\..\\app.py") == "src/app.py"
+    assert SwarmManager._norm_lock_path(".") == ""
+
+    real_file = tmp_path / "real.py"
+    real_file.write_text("x = 1\n", encoding="utf-8")
+    link_file = tmp_path / "alias.py"
+    try:
+        link_file.symlink_to(real_file)
+    except OSError:
+        return  # Windows without symlink privilege
+    assert SwarmManager._norm_lock_path("alias.py", workspace_root=tmp_path) == "real.py"
+
+
+def test_acquire_file_lock_blocks_aliased_path(tmp_path: Path) -> None:
+    from backend.shared.models import ConversationCreate
+
+    cluster = ClusterState(SplitchConfig(), data_dir=tmp_path)
+    store = ChatStore(tmp_path / "lock.db")
+    mgr = SwarmManager(
+        cluster=cluster,
+        store=store,
+        pending_approvals={},
+        approval_checker=lambda *a, **kw: False,
+        adjust_reasoning_fn=lambda *a, **kw: None,
+        mcp_caller=lambda *a, **kw: None,
+    )
+    conv = store.create_conversation(
+        ConversationCreate(title="Lock Conv", model="pc-model", swarm_enabled=True)
+    )
+    run = store.create_swarm_run(conv.id)
+    a1 = store.create_swarm_agent(
+        run_id=run.id,
+        conversation_id=conv.id,
+        role="CoderA",
+        task="Write README",
+        model="pc-model",
+        node_id="pc",
+        readonly=False,
+    )
+    a2 = store.create_swarm_agent(
+        run_id=run.id,
+        conversation_id=conv.id,
+        role="CoderB",
+        task="Write README also",
+        model="pc-model",
+        node_id="pc",
+        readonly=False,
+    )
+
+    async def _run_test() -> None:
+        ok1, owner1 = await mgr.acquire_file_lock(run.id, a1.id, "README.md")
+        assert ok1 is True
+        assert owner1 is None
+
+        ok2, owner2 = await mgr.acquire_file_lock(run.id, a2.id, "src/../README.md")
+        assert ok2 is False
+        assert owner2 is not None
+        assert owner2.id == a1.id
+
+    asyncio.run(_run_test())

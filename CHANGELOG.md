@@ -3,6 +3,20 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.37.1] - 2026-12-06
+
+### Fixes & Verification
+- **Swarm File Write Lock Path Canonicalization & Aliasing Protection (`backend/router/swarm.py`, `tests/test_swarm.py`):**
+  - Enhanced `SwarmManager._norm_lock_path()` with robust `posixpath.normpath` path normalization and workspace resolution to prevent aliased relative paths (e.g. `src/../README.md`) from bypassing advisory file write locks in shared swarm runs.
+
+## [0.37.1] - 2026-12-06
+
+### Fixes & Hardening
+- **Canonical Swarm File-Lock Paths (`backend/router/swarm.py`, `tests/test_swarm.py`):**
+  - Updated `SwarmManager._norm_lock_path()` to normalize paths via `posixpath.normpath` (and `Path.resolve()` when `workspace_root` is provided), blocking lock-key bypasses via aliased paths such as `src/../README.md` vs `README.md`.
+- **README Release Pin Parity (`README.md`, `scripts/bump-version.sh`, `scripts/preflight.sh`):**
+  - Updated pinned `README.md` install snippets from `v0.26.0` to `v0.37.1`, wired `README.md` release pin updates into `scripts/bump-version.sh`, and added a stale-pin check in `scripts/preflight.sh` gate 1b.
+
 ## [0.37.0] - 2026-12-06
 
 ### Features (Independent Multi-Pane Chat & Same-GPU Multi-Agent Fit)

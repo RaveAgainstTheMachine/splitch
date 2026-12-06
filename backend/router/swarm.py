@@ -5,10 +5,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import posixpath
 import secrets
 import time
 import uuid
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -137,8 +139,20 @@ class SwarmManager:
         self._sem: asyncio.Semaphore | None = None
 
     @staticmethod
-    def _norm_lock_path(raw_path: str) -> str:
-        return (raw_path or "").replace("\\", "/").strip().lstrip("./").lstrip("/")
+    def _norm_lock_path(raw_path: str, workspace_root: str | Path | None = None) -> str:
+        cleaned = (raw_path or "").replace("\\", "/").strip()
+        if not cleaned:
+            return ""
+        norm = posixpath.normpath("/" + cleaned).lstrip("/")
+        if norm in ("", "."):
+            return ""
+        if workspace_root is not None:
+            with contextlib.suppress(OSError, ValueError):
+                ws_base = Path(workspace_root).resolve()
+                resolved = (ws_base / norm).resolve()
+                if resolved.is_relative_to(ws_base):
+                    return str(resolved.relative_to(ws_base)).replace("\\", "/")
+        return norm
 
     def _resolve_exec_node(self, agent: SwarmAgentRecord, conv: ConversationSummary) -> Any:
         pref_id = agent.node_id or conv.exec_node

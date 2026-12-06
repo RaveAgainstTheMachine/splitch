@@ -154,6 +154,20 @@ if f"## [{ver}]" not in changelog_txt:
     print(f"[preflight] ERROR: CHANGELOG.md missing release heading '## [{ver}]'", file=sys.stderr)
     sys.exit(1)
 
+readme_txt = Path("README.md").read_text(encoding="utf-8")
+stale_pins = [
+    m.group(0)
+    for pat in (
+        r"raw\.githubusercontent\.com/RaveAgainstTheMachine/splitch/v([0-9]+\.[0-9]+\.[0-9]+)",
+        r"SPLITCH_REF=v([0-9]+\.[0-9]+\.[0-9]+)",
+    )
+    for m in re.finditer(pat, readme_txt)
+    if m.group(1) != ver
+]
+if stale_pins:
+    print(f"[preflight] ERROR: README.md has stale release pin(s) (expected v{ver}): {stale_pins}", file=sys.stderr)
+    sys.exit(1)
+
 broken: list[str] = []
 doc_files = [Path("README.md"), Path("AGENTS.md"), *sorted(Path("docs/wiki").glob("*.md"))]
 link_re = re.compile(r"\[[^\]]+\]\(([^)#]+)(?:#[^)]*)?\)")
