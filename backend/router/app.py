@@ -325,7 +325,11 @@ def _verify_session_token(candidate: str) -> bool:
     if hmac.compare_digest(cleaned, _INTERNAL_SESSION_TOKEN):
         return True
     exp = _SESSION_TOKENS.get(cleaned)
-    return not (exp is None or exp <= now)
+    if exp is None or exp <= now:
+        _SESSION_TOKENS.pop(cleaned, None)
+        return False
+    _SESSION_TOKENS[cleaned] = now + _SESSION_TTL_S
+    return True
 
 
 def _revoke_session_token(candidate: str) -> None:

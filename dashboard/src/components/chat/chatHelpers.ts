@@ -112,6 +112,6 @@ export const ROLE_PRESETS: RolePreset[] = [
 export function inferRolePresetId(systemPrompt: string | undefined): string {
   const trimmed = (systemPrompt || "").trim();
   if (!trimmed) return "default";
-  const matched = ROLE_PRESETS.find((r) => r.id !== "default" && trimmed.startsWith(`[Role: ${r.label.replace("Role: ", "")}]`));
+  const matched = ROLE_PRESETS.find((r) => r.id !== "default" && r.systemPrompt === trimmed);
   return matched ? matched.id : "custom";
 }

@@ -1765,6 +1765,7 @@ async def execute_agent_mcp(req: AgentMcpExecRequest, request: Request) -> Agent
             "server_id": req.server_id,
             "command": req.command,
             "args": req.args,
+            "env": req.env,
             "action": req.action,
             "tool_name": req.tool_name,
             "arguments": req.arguments,

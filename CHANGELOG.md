@@ -3,6 +3,17 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.37.4] - 2026-12-06
+
+### Security & Polish
+- **MCP `env` Signing & Dangerous Env Denylist (`backend/router/chat_mcp.py`, `backend/agent/main.py`, `backend/shared/mcp_stdio.py`):**
+  - Included `env` in the signed `/mcp/execute` approval payload and filtered dangerous loader/runtime variables (`LD_*`, `DYLD_*`, `PYTHON*`, `BASH_FUNC_*`, `PATH`, `NODE_OPTIONS`, `ENV`, `BASH_ENV`, `SPLITCH_AGENT_TOKEN`, `SPLITCH_API_KEY`) in `build_stdio_mcp_env()`.
+- **Oldest-Only `NonceReplayCache` Eviction & Sliding Session TTL (`backend/shared/security.py`, `backend/router/app.py`):**
+  - Fixed `NonceReplayCache.seen_or_record()` to check existing keys first and evict only the oldest entry at capacity instead of `.clear()`, preventing burst approvals from wiping active nonces.
+  - Added sliding 24h TTL refresh on valid UI session reads in `_verify_session_token()`.
+- **Role Detection & Container Zombie Check (`dashboard/src/components/chat/chatHelpers.ts`, `tests/test_security.py`):**
+  - Updated `inferRolePresetId()` to match exact `systemPrompt` strings instead of label prefix slicing, and added `/proc/<pid>/status` `State: Z` zombie handling in `test_run_command_process_group_kill_and_output_cap`.
+
 ## [0.37.3] - 2026-12-06
 
 ### Security & Hardening

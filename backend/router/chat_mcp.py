@@ -43,6 +43,7 @@ def _mcp_approval_headers(
         "server_id": payload.server_id,
         "command": payload.command,
         "args": payload.args,
+        "env": payload.env,
         "action": payload.action,
         "tool_name": payload.tool_name,
         "arguments": payload.arguments,

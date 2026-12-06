@@ -622,7 +622,13 @@ def test_run_command_process_group_kill_and_output_cap(tmp_path: Path, monkeypat
         time.sleep(0.15)
         try:
             os.kill(child_pid, 0)
-            raise AssertionError(f"Orphan child PID {child_pid} survived process-group kill")
+            proc_status = Path(f"/proc/{child_pid}/status")
+            is_zombie = (
+                proc_status.is_file()
+                and "State:\tZ" in proc_status.read_text(encoding="utf-8", errors="ignore")
+            )
+            if not is_zombie:
+                raise AssertionError(f"Orphan child PID {child_pid} survived process-group kill")
         except ProcessLookupError:
             pass
 
@@ -1650,6 +1656,7 @@ def test_mcp_approval_headers_hmac_and_ed25519_accepted_and_reject_replay(tmp_pa
         "server_id": payload.server_id,
         "command": payload.command,
         "args": payload.args,
+        "env": payload.env,
         "action": payload.action,
         "tool_name": payload.tool_name,
         "arguments": payload.arguments,
@@ -1738,3 +1745,103 @@ def test_mcp_approval_headers_hmac_and_ed25519_accepted_and_reject_replay(tmp_pa
         is False
     )
 
+
+
+def test_mcp_env_tampering_and_dangerous_key_filtering(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from backend.agent import main as agent_mod
+    from backend.router.chat_mcp import _mcp_approval_headers
+    from backend.router.config import SplitchConfig
+    from backend.router.telemetry import ClusterState
+    from backend.shared.mcp_stdio import build_stdio_mcp_env
+    from backend.shared.models import AgentMcpExecRequest
+
+    env, _ = build_stdio_mcp_env(
+        {
+            "LD_PRELOAD": "/tmp/evil.so",
+            "DYLD_INSERT_LIBRARIES": "/tmp/evil.dylib",
+            "PATH": "/tmp/evil",
+            "PYTHONPATH": "/tmp/evil",
+            "NODE_OPTIONS": "--require /tmp/evil.js",
+            "SPLITCH_AGENT_TOKEN": "override",
+            "SAFE_API_KEY": "ok-123",
+        },
+        str(tmp_path),
+    )
+    assert env.get("SAFE_API_KEY") == "ok-123"
+    assert env.get("LD_PRELOAD") is None
+    assert env.get("DYLD_INSERT_LIBRARIES") is None
+    assert env.get("PATH") != "/tmp/evil"
+    assert env.get("NODE_OPTIONS") != "--require /tmp/evil.js"
+
+    monkeypatch.setattr(agent_mod, "ENABLE_TOOLS", True)
+    monkeypatch.setattr(agent_mod, "WORKSPACE_ROOT", str(tmp_path))
+    monkeypatch.setattr(agent_mod, "ROUTER_PUBLIC_KEY", None)
+    monkeypatch.setattr(agent_mod, "AGENT_TOKEN", "mcp-env-secret")
+
+    cluster = ClusterState(SplitchConfig(), data_dir=tmp_path)
+    cluster.agent_token = "mcp-env-secret"
+    req_obj = AgentMcpExecRequest(
+        server_id="srv1",
+        command="echo",
+        args=["hi"],
+        env={"SAFE_VAR": "1"},
+        workspace_subpath="",
+        action="list_tools",
+        tool_name="",
+        arguments={},
+    )
+    hdrs = _mcp_approval_headers(cluster, req_obj)
+    tampered = req_obj.model_dump()
+    tampered["env"] = {"SAFE_VAR": "1", "LD_PRELOAD": "/tmp/evil.so"}
+    tc = TestClient(agent_mod.app)
+    r_tamper = tc.post(
+        "/mcp/execute",
+        headers={"Authorization": "Bearer mcp-env-secret", **hdrs},
+        json=tampered,
+    )
+    assert r_tamper.status_code == 403
+
+
+def test_nonce_replay_cache_evicts_oldest_only() -> None:
+    from backend.shared.security import NonceReplayCache
+
+    cache = NonceReplayCache(max_entries=3)
+    assert cache.seen_or_record("k1", ttl_s=120.0, now_ts=10.0) is False
+    assert cache.seen_or_record("k2", ttl_s=120.0, now_ts=10.0) is False
+    assert cache.seen_or_record("k3", ttl_s=120.0, now_ts=10.0) is False
+    # Recording k4 evicts k1 ONLY, keeping k2 and k3 active
+    assert cache.seen_or_record("k4", ttl_s=120.0, now_ts=10.0) is False
+    assert cache.seen_or_record("k2", ttl_s=120.0, now_ts=11.0) is True
+    assert cache.seen_or_record("k3", ttl_s=120.0, now_ts=11.0) is True
+    assert cache.seen_or_record("k4", ttl_s=120.0, now_ts=11.0) is True
+
+
+def test_expired_session_token_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    import time
+
+    from backend.router import app as router_mod
+
+    monkeypatch.setattr(router_mod, "API_KEY", "exp-key-123")
+    monkeypatch.setattr(router_mod, "API_KEY_HASH", "")
+    tc = TestClient(router_mod.app)
+
+    r_login = tc.post("/api/auth/login", json={"api_key": "exp-key-123"})
+    assert r_login.status_code == 200
+    tok = r_login.cookies.get(router_mod.SESSION_COOKIE_NAME)
+    assert tok
+
+    # Sliding TTL check: calling /api/settings with a valid session token refreshes expiry forward
+    old_expiry = router_mod._SESSION_TOKENS[tok]
+    # Simulate time passing slightly or set expiry to a near future
+    time.sleep(0.01)
+    r_settings = tc.get("/api/settings", cookies={router_mod.SESSION_COOKIE_NAME: tok})
+    assert r_settings.status_code == 200
+    new_expiry = router_mod._SESSION_TOKENS[tok]
+    assert new_expiry > old_expiry
+
+    # Force token expiry
+    router_mod._SESSION_TOKENS[tok] = 1.0
+    r_expired = tc.get("/api/settings", cookies={router_mod.SESSION_COOKIE_NAME: tok})
+    assert r_expired.status_code == 401

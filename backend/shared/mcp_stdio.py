@@ -9,6 +9,29 @@ import os
 from pathlib import Path
 from typing import Any
 
+_DANGEROUS_MCP_ENV_PREFIXES = ("LD_", "DYLD_", "PYTHON", "BASH_FUNC_")
+_DANGEROUS_MCP_ENV_KEYS = {
+    "PATH",
+    "NODE_OPTIONS",
+    "ENV",
+    "BASH_ENV",
+    "CDPATH",
+    "IFS",
+    "SHELLOPTS",
+    "BASHOPTS",
+    "PERL5OPT",
+    "RUBYOPT",
+    "SPLITCH_AGENT_TOKEN",
+    "SPLITCH_API_KEY",
+}
+
+
+def _is_safe_mcp_env_key(key: str) -> bool:
+    upper = key.strip().upper()
+    if not upper or upper in _DANGEROUS_MCP_ENV_KEYS:
+        return False
+    return not upper.startswith(_DANGEROUS_MCP_ENV_PREFIXES)
+
 
 def build_stdio_mcp_env(
     extra_env: dict[str, str] | None,
@@ -29,7 +52,9 @@ def build_stdio_mcp_env(
     elif resolved_ws is not None:
         env["GRAPHIFY_WORKSPACE"] = str(resolved_ws)
     if extra_env:
-        env.update(extra_env)
+        for k, v in extra_env.items():
+            if _is_safe_mcp_env_key(k):
+                env[k] = v
     return env, resolved_ws
 
 

@@ -32,15 +32,15 @@ class NonceReplayCache:
     def seen_or_record(self, key: str, *, ttl_s: float = 120.0, now_ts: float | None = None) -> bool:
         now = time.monotonic() if now_ts is None else now_ts
         with self._lock:
-            if len(self._seen) >= self._max_entries:
-                expired = [k for k, exp in self._seen.items() if now >= exp]
-                for k in expired:
-                    del self._seen[k]
-                if len(self._seen) >= self._max_entries:
-                    self._seen.clear()
             exp = self._seen.get(key)
             if exp is not None and now < exp:
                 return True
+            if len(self._seen) >= self._max_entries:
+                expired = [k for k, e in self._seen.items() if now >= e]
+                for k in expired:
+                    del self._seen[k]
+                while len(self._seen) >= self._max_entries:
+                    self._seen.pop(next(iter(self._seen)), None)
             self._seen[key] = now + max(1.0, ttl_s)
             return False
 
