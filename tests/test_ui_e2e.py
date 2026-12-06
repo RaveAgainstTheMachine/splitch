@@ -901,7 +901,9 @@ async def test_ui_confirm_delete_trash_bulk_and_pin_e2e(tmp_path: Path) -> None:
                     ".find(b => (b.textContent || '').includes('Agent & Chat')).click()"
                 )
                 await wait_until(
-                    "(document.querySelector('.settings-pane')?.textContent || '').includes('Memory Extract Model Alias')"
+                    "Array.from(document.querySelectorAll('.settings-pane label'))"
+                    ".find(l => l.textContent.includes('Memory Extract Model Alias'))"
+                    "?.querySelector('input')?.value === 'fast'"
                 )
                 await eval_js(
                     "(() => {"
