@@ -323,6 +323,7 @@ Authenticated with `SPLITCH_AGENT_TOKEN` when configured:
 | `GET` | `/api/nodes/{node_id}/storage/usage` | Inspect node model, cache, partial download, and free disk usage. |
 | `POST` | `/api/nodes/{node_id}/storage/clean-cache` | Safely delete incomplete `.part` pulls and HF/llama cache blobs without touching completed models. |
 | `GET` / `PUT` | `/api/chat/rules` | Read or save `global_rules` (injected into all chat turns) and reusable `PromptPersona` presets. |
+| `GET` | `/api/chat/rules/audit` | Inspect deterministic prompt rule sources (tokens, short SHA-256) and enforced runtime guardrails (`Workspace Sandbox`, `Plan Mode Read-Only`, `HITL Approvals`, `Shell Guard`, `Post-Edit Verification`). |
 | `GET` / `PUT` | `/api/nodes/{node_id}/workspace/agents-md` | Read or write sandboxed `AGENTS.md` inside the target node's workspace. |
 
 ---

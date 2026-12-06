@@ -7,9 +7,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import re
 import shlex
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -41,8 +43,11 @@ from backend.shared.models import (
     ChatRulesConfig,
     CompactResponse,
     ConversationSummary,
+    GuardrailCheckInfo,
     McpServerConfig,
     MemoryCreateRequest,
+    RulesAuditSnapshot,
+    RuleSourceInfo,
     ScopedExtensionsConfig,
     ScopeRule,
 )
@@ -555,6 +560,141 @@ class PreparedChatTurn:
     mcp_tools_only: list[dict[str, Any]]
     tools_payload: list[dict[str, Any]]
     openai_msgs: list[dict[str, Any]]
+    rules_audit: RulesAuditSnapshot
+
+
+async def fetch_workspace_rules_text(
+    cluster: Any,
+    exec_node: Any,
+    subpath: str,
+) -> tuple[str, str]:
+    """Fetch `AGENTS.md` or `.splitch/rules.md` from an online workspace node."""
+    if exec_node is None or not getattr(exec_node, "online", False):
+        return "", ""
+    tel = getattr(exec_node, "telemetry", None)
+    if tel is not None and not getattr(tel, "tools_enabled", False):
+        return "", ""
+    client = getattr(cluster, "_proxy_client", None)
+    if client is None:
+        return "", ""
+    for candidate in ("AGENTS.md", ".splitch/rules.md"):
+        try:
+            r = await client.get(
+                f"{exec_node.agent_url}/workspace/file",
+                params={"subpath": subpath, "path": candidate},
+                auth=cluster.agent_auth(),
+                timeout=2.0,
+            )
+            if r.status_code == 200:
+                data = r.json()
+                if not data.get("is_binary"):
+                    txt = str(data.get("content") or "").strip()
+                    if txt:
+                        return candidate, txt[:12_000]
+        except (httpx.HTTPError, ValueError, OSError):
+            continue
+    return "", ""
+
+
+def build_rules_audit(
+    *,
+    rules_cfg: ChatRulesConfig,
+    system_prompt: str,
+    workspace_rules_label: str = "",
+    workspace_rules_text: str = "",
+    cluster: Any = None,
+    exec_node: Any = None,
+    agent_mode: str = "build",
+    tools_enabled: bool = True,
+    auto_approve: bool = False,
+) -> RulesAuditSnapshot:
+    """Build deterministic rule-injection and runtime-guardrail proof."""
+    sources: list[RuleSourceInfo] = []
+
+    def _add_source(sid: str, label: str, scope: str, text: str) -> None:
+        clean = text.strip()
+        if not clean:
+            return
+        digest = hashlib.sha256(clean.encode("utf-8", errors="replace")).hexdigest()[:8]
+        preview = " ".join(clean.splitlines())[:180]
+        sources.append(
+            RuleSourceInfo(
+                id=sid,
+                label=label,
+                scope=scope,  # type: ignore[arg-type]
+                tokens=max(1, len(clean) // 4),
+                sha256_short=digest,
+                preview=preview,
+            )
+        )
+
+    _add_source("global_rules", "Global User Rules", "global", rules_cfg.global_rules)
+    if workspace_rules_text.strip():
+        _add_source(
+            "workspace_rules",
+            workspace_rules_label or "AGENTS.md",
+            "workspace",
+            workspace_rules_text,
+        )
+    _add_source("session_prompt", "Session System Prompt", "session", system_prompt)
+
+    tel = getattr(exec_node, "telemetry", None) if exec_node is not None else None
+    cmd_sb = (getattr(tel, "cmd_sandbox", None) or "unknown") if tel is not None else "offline"
+    router_cfg = getattr(getattr(cluster, "config", None), "router", None)
+    policy = str(getattr(router_cfg, "approval_policy", "ask") or "ask")
+    denylist = list(getattr(router_cfg, "shell_denylist", []) or [])
+
+    guardrails = [
+        GuardrailCheckInfo(
+            id="workspace_sandbox",
+            label="Workspace Sandbox",
+            enforced=bool(tools_enabled and cmd_sb not in ("host", "none", "off", "disabled")),
+            detail=(
+                f"OS sandbox: {cmd_sb}; .git & sensitive files protected"
+                if tools_enabled
+                else "Workspace tools disabled"
+            ),
+        ),
+        GuardrailCheckInfo(
+            id="plan_readonly",
+            label="Plan Mode Read-Only",
+            enforced=agent_mode == "plan",
+            detail=(
+                "Write/edit/shell tools blocked"
+                if agent_mode == "plan"
+                else "Build mode (writes gated by HITL)"
+            ),
+        ),
+        GuardrailCheckInfo(
+            id="hitl_approvals",
+            label="HITL Approvals",
+            enforced=not (auto_approve or policy == "full_auto"),
+            detail=(
+                "Auto-approve enabled"
+                if (auto_approve or policy == "full_auto")
+                else f"Policy: {policy}"
+            ),
+        ),
+        GuardrailCheckInfo(
+            id="shell_guard",
+            label="Shell Guard",
+            enforced=True,
+            detail=f"{len(denylist)} denylist patterns + shlex metacharacter guard",
+        ),
+        GuardrailCheckInfo(
+            id="post_edit_verify",
+            label="Post-Edit Verification",
+            enforced=bool(tools_enabled),
+            detail="Automatic syntax/lint check on write_file & edit_file",
+        ),
+    ]
+
+    return RulesAuditSnapshot(
+        sources=sources,
+        guardrails=guardrails,
+        total_rule_tokens=sum(s.tokens for s in sources),
+        checked_at=time.time(),
+    )
 
 
 def _records_to_openai_messages(
@@ -780,8 +920,25 @@ async def prepare_chat_turn(
     rules_cfg = await asyncio.to_thread(load_chat_rules, data_dir)
     if rules_cfg.global_rules.strip():
         sys_parts.append(f"Global User Rules:\n{rules_cfg.global_rules.strip()}")
+    exec_node = resolve_exec_node(cluster, conv.exec_node)
+    ws_rule_label, ws_rule_text = await fetch_workspace_rules_text(
+        cluster, exec_node, conv.workspace_subpath
+    )
+    if ws_rule_text:
+        sys_parts.append(f"Workspace Rules ({ws_rule_label}):\n{ws_rule_text}")
     if conv.system_prompt.strip():
         sys_parts.append(conv.system_prompt.strip())
+    rules_audit = build_rules_audit(
+        rules_cfg=rules_cfg,
+        system_prompt=conv.system_prompt,
+        workspace_rules_label=ws_rule_label,
+        workspace_rules_text=ws_rule_text,
+        cluster=cluster,
+        exec_node=exec_node,
+        agent_mode=conv.agent_mode,
+        tools_enabled=conv.tools_enabled,
+        auto_approve=conv.auto_approve,
+    )
 
     eff_skills, eff_mcps = await asyncio.to_thread(
         resolve_effective_extensions,
@@ -1066,6 +1223,7 @@ async def prepare_chat_turn(
         mcp_tools_only=mcp_tools_only,
         tools_payload=tools_payload,
         openai_msgs=openai_msgs,
+        rules_audit=rules_audit,
     )
 
 

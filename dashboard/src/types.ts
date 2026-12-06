@@ -491,8 +491,34 @@ export interface ChatMessageRecord {
     stopped?: boolean;
     media_url?: string | null;
     media_kind?: MediaKind | null;
+    rules_audit?: RulesAuditSnapshot;
   };
   created_at: number;
+}
+
+export interface RuleSourceInfo {
+  id: string;
+  label: string;
+  scope: "global" | "workspace" | "session";
+  tokens: number;
+  sha256_short: string;
+  preview: string;
+}
+
+export interface GuardrailCheckInfo {
+  id: string;
+  label: string;
+  enforced: boolean;
+  detail: string;
+}
+
+export interface RulesAuditSnapshot {
+  sources: RuleSourceInfo[];
+  guardrails: GuardrailCheckInfo[];
+  total_rule_tokens: number;
+  blocked_count: number;
+  verified_edits: number;
+  checked_at: number;
 }
 
 export interface AgentStatusState {

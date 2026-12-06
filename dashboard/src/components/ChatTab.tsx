@@ -27,6 +27,7 @@ import { ChatComposer, DEFAULT_SAMPLING, type SamplingConfig } from "./chat/Chat
 import { ContextMemoryDialog, WorkspaceBrowserDialog } from "./chat/ChatDialogs";
 import { ChatMessageList } from "./chat/ChatMessageList";
 import { ChatSidebar, type SidebarMode } from "./chat/ChatSidebar";
+import { RulesGuardPopover } from "./chat/RulesGuardPopover";
 import { SecondaryChatPane } from "./chat/SecondaryChatPane";
 import { SwarmInspectorPane } from "./chat/SwarmInspectorPane";
 import { SwarmTileGrid } from "./chat/SwarmTileGrid";
@@ -51,6 +52,7 @@ import type {
   GitStatusResponse,
   McpServerConfig,
   PendingApproval,
+  RulesAuditSnapshot,
   ScopedExtensionsConfig,
   SkillItem,
   SwarmAgentRecord,
@@ -132,6 +134,7 @@ export function ChatTab({
   const [focusedPaneIdx, setFocusedPaneIdx] = useState<number>(0);
   const [broadcastMode, setBroadcastMode] = useState<boolean>(false);
   const [toolbarMenuOpen, setToolbarMenuOpen] = useState<boolean>(false);
+  const [rulesAudit, setRulesAudit] = useState<RulesAuditSnapshot | null>(null);
   const [swarmSplitWidth, setSwarmSplitWidth] = useState<number>(() => {
     try {
       const saved = Number(localStorage.getItem("splitch_swarm_split_width"));
@@ -652,6 +655,36 @@ export function ChatTab({
 
   // Always-interactive effective settings (backed by active conversation OR pre-prompt draft)
   const effectiveConfig: DraftChatConfig = activeConv ?? draftConfig;
+
+  const fetchRulesAudit = async () => {
+    try {
+      const params = new URLSearchParams({
+        conv_id: activeId ?? "",
+        workspace_subpath: effectiveConfig.workspace_subpath || "",
+        agent_mode: effectiveConfig.agent_mode ?? "build",
+        tools_enabled: String(effectiveConfig.tools_enabled),
+        auto_approve: String(effectiveConfig.auto_approve)
+      });
+      const res = await fetch(`/api/chat/rules/audit?${params.toString()}`);
+      if (res.ok) {
+        const snap = (await res.json()) as RulesAuditSnapshot;
+        setRulesAudit(snap);
+      }
+    } catch {
+      // ignore audit fetch errors
+    }
+  };
+
+  useEffect(() => {
+    void fetchRulesAudit();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    activeId,
+    effectiveConfig.workspace_subpath,
+    effectiveConfig.agent_mode,
+    effectiveConfig.tools_enabled,
+    effectiveConfig.auto_approve
+  ]);
   const activeWorkspaceKey = useMemo(
     () => (effectiveConfig.workspace_subpath || "").trim().replace(/^\/+|\/+$/g, "") || ".",
     [effectiveConfig.workspace_subpath]
@@ -1607,6 +1640,9 @@ export function ChatTab({
               activeRoundTools = [];
               setStreamingTools([]);
             }
+            if (data.rules_audit) {
+              setRulesAudit(data.rules_audit as RulesAuditSnapshot);
+            }
             roundIdx += 1;
             activeDraft = {
               id: `stream-asst-${roundIdx}-${Date.now()}`,
@@ -1621,7 +1657,8 @@ export function ChatTab({
               meta: {
                 node: String(data.node ?? ""),
                 model: String(data.model ?? ""),
-                fallback_reason: (data.fallback_reason as string | null) ?? null
+                fallback_reason: (data.fallback_reason as string | null) ?? null,
+                rules_audit: (data.rules_audit as RulesAuditSnapshot | undefined) ?? undefined
               },
               created_at: Date.now() / 1000
             };
@@ -2432,6 +2469,8 @@ export function ChatTab({
                 <PanelRightOpen size={14} aria-hidden="true" />
               </button>
             )}
+
+            <RulesGuardPopover audit={rulesAudit} onRefresh={() => void fetchRulesAudit()} />
 
             <div className="chat-toolbar__controls-anchor">
               <button

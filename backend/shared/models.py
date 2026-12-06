@@ -6,6 +6,7 @@ Keep field names strictly mirrored in dashboard/src/types.ts.
 
 from __future__ import annotations
 
+import time
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -1087,6 +1088,31 @@ class PromptPersona(BaseModel):
 class ChatRulesConfig(BaseModel):
     global_rules: str = Field(default="", max_length=16000)
     personas: list[PromptPersona] = Field(default_factory=list)
+
+
+class RuleSourceInfo(BaseModel):
+    id: str
+    label: str
+    scope: Literal["global", "workspace", "session"]
+    tokens: int = 0
+    sha256_short: str = ""
+    preview: str = ""
+
+
+class GuardrailCheckInfo(BaseModel):
+    id: str
+    label: str
+    enforced: bool
+    detail: str = ""
+
+
+class RulesAuditSnapshot(BaseModel):
+    sources: list[RuleSourceInfo] = Field(default_factory=list)
+    guardrails: list[GuardrailCheckInfo] = Field(default_factory=list)
+    total_rule_tokens: int = 0
+    blocked_count: int = 0
+    verified_edits: int = 0
+    checked_at: float = Field(default_factory=time.time)
 
 
 class AgentsMdPayload(BaseModel):

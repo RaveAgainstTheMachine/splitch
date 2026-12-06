@@ -557,6 +557,30 @@ export function ChatMessageList({
                     {isAssistant && metaParts.length > 0 && (
                       <span className="chat-msg__telemetry">{metaParts.join(" • ")}</span>
                     )}
+                    {isAssistant && msg.meta.rules_audit && (
+                      <span
+                        className="chat-msg__rules-badge"
+                        title={[
+                          ...msg.meta.rules_audit.sources.map(
+                            (s) => `${s.label} (~${s.tokens}t, #${s.sha256_short})`
+                          ),
+                          ...msg.meta.rules_audit.guardrails
+                            .filter((g) => g.enforced)
+                            .map((g) => `✓ ${g.label}`)
+                        ].join("\n")}
+                      >
+                        <ShieldCheck size={11} aria-hidden="true" />
+                        <span>
+                          Rules: {msg.meta.rules_audit.sources.length} injected
+                          {msg.meta.rules_audit.blocked_count > 0
+                            ? ` · ${msg.meta.rules_audit.blocked_count} blocked`
+                            : ""}
+                          {msg.meta.rules_audit.verified_edits > 0
+                            ? ` · ${msg.meta.rules_audit.verified_edits} verified`
+                            : ""}
+                        </span>
+                      </span>
+                    )}
                     {isAssistant && msg.meta.fallback_reason && (
                       <span className="pill pill--warn">{msg.meta.fallback_reason}</span>
                     )}

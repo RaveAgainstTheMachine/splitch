@@ -26,8 +26,10 @@ from fastapi.responses import PlainTextResponse, StreamingResponse
 
 from backend.router.chat_context import (
     MEMORY_TOOL_NAMES,
+    build_rules_audit,
     execute_discovery_tool,
     execute_memory_tool,
+    fetch_workspace_rules_text,
     load_chat_rules,
     load_scopes,
     norm_ws_key,
@@ -81,6 +83,7 @@ from backend.shared.models import (
     ConversationUpdate,
     MediaGenerateRequest,
     MemoryCreateRequest,
+    RulesAuditSnapshot,
     ScopedExtensionsConfig,
     ScopeRule,
     SwarmAgentRecord,
@@ -133,6 +136,37 @@ def build_chat_router(
     @router.put("/rules", response_model=ChatRulesConfig)
     async def put_chat_rules(cfg: ChatRulesConfig) -> ChatRulesConfig:
         return await asyncio.to_thread(save_chat_rules, data_dir, cfg)
+
+    @router.get("/rules/audit", response_model=RulesAuditSnapshot)
+    async def get_chat_rules_audit(
+        conv_id: str = "",
+        workspace_subpath: str = "",
+        agent_mode: str = "build",
+        tools_enabled: bool = True,
+        auto_approve: bool = False,
+    ) -> RulesAuditSnapshot:
+        rules_cfg = await asyncio.to_thread(load_chat_rules, data_dir)
+        conv_obj = await asyncio.to_thread(store.get_conversation, conv_id) if conv_id else None
+        subpath = conv_obj.workspace_subpath if conv_obj is not None else workspace_subpath
+        mode = conv_obj.agent_mode if conv_obj is not None else agent_mode
+        t_en = conv_obj.tools_enabled if conv_obj is not None else tools_enabled
+        auto_ap = conv_obj.auto_approve if conv_obj is not None else auto_approve
+        sys_p = conv_obj.system_prompt if conv_obj is not None else ""
+        target_node = resolve_exec_node(
+            cluster, conv_obj.exec_node if conv_obj is not None else ""
+        )
+        ws_label, ws_text = await fetch_workspace_rules_text(cluster, target_node, subpath)
+        return build_rules_audit(
+            rules_cfg=rules_cfg,
+            system_prompt=sys_p,
+            workspace_rules_label=ws_label,
+            workspace_rules_text=ws_text,
+            cluster=cluster,
+            exec_node=target_node,
+            agent_mode=mode,
+            tools_enabled=t_en,
+            auto_approve=auto_ap,
+        )
 
     @router.put("/scopes/global", response_model=ScopedExtensionsConfig)
     async def update_global_scope(rule: ScopeRule) -> ScopedExtensionsConfig:
@@ -600,6 +634,7 @@ def build_chat_router(
             mcp_tools_only = turn.mcp_tools_only
             tools_payload = turn.tools_payload
             openai_msgs = turn.openai_msgs
+            turn_rules_audit = turn.rules_audit
 
             active_swarm_run: SwarmRunRecord | None = None
 
@@ -637,6 +672,8 @@ def build_chat_router(
             consecutive_loop_guards = 0
             disable_tools_next_round = False
             turn_read_local = False
+            blocked_count = 0
+            verified_edits = 0
 
             try:
                 for _round in range(max_rounds):
@@ -779,6 +816,12 @@ def build_chat_router(
                         }
                         if kv_restored_info:
                             meta_payload["kv_cache"] = kv_restored_info
+                        meta_payload["rules_audit"] = turn_rules_audit.model_copy(
+                            update={
+                                "blocked_count": blocked_count,
+                                "verified_edits": verified_edits,
+                            }
+                        ).model_dump()
                         yield _sse("meta", meta_payload)
 
                         started = time.perf_counter()
@@ -1013,6 +1056,12 @@ def build_chat_router(
                     }
                     if kv_restored_info:
                         assistant_meta["kv_cache"] = kv_restored_info
+                    assistant_meta["rules_audit"] = turn_rules_audit.model_copy(
+                        update={
+                            "blocked_count": blocked_count,
+                            "verified_edits": verified_edits,
+                        }
+                    ).model_dump()
                     raw_kv_min = os.environ.get("SPLITCH_KV_SAVE_MIN_TOKENS", "1024").strip()
                     try:
                         kv_save_min_tokens = max(128, int(raw_kv_min or "1024"))
@@ -1539,6 +1588,18 @@ def build_chat_router(
                                 except httpx.HTTPError as exc:
                                     tool_ok = False
                                     tool_output = f"Agent tool call failed: {exc}"
+
+                        if not tool_ok and any(
+                            kw in tool_output.lower()
+                            for kw in ("denied by user", "disabled in plan mode", "refusing to", "redirect blocked")
+                        ):
+                            blocked_count += 1
+                        if (
+                            isinstance(tool_verification, dict)
+                            and tool_verification.get("checked")
+                            and tool_verification.get("ok")
+                        ):
+                            verified_edits += 1
 
                         if (
                             tool_ok

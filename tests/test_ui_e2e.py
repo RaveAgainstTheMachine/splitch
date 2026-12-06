@@ -1185,6 +1185,23 @@ async def test_ui_confirm_delete_trash_bulk_and_pin_e2e(tmp_path: Path) -> None:
                     "(Array.from(document.querySelectorAll('.chat-toolbar button'))"
                     ".find(b => (b.textContent || '').includes('Broadcast'))?.getAttribute('aria-pressed') === 'true')"
                 )
+
+                # Test Rules Loaded & Runtime Guardrails popover (.rules-guard-btn)
+                r_rules = await client.put(
+                    f"http://127.0.0.1:{port}/api/chat/rules",
+                    json={"global_rules": "Never skip preflight checks.", "personas": []},
+                )
+                r_rules.raise_for_status()
+                await cdp("Page.reload")
+                await wait_until(
+                    "(document.querySelector('.rules-guard-btn')?.textContent || '').includes('Rules (1)')"
+                )
+                await eval_js("document.querySelector('.rules-guard-btn').click()")
+                await wait_until(
+                    "(document.querySelector('.rules-guard-popover')?.textContent || '').includes('Global User Rules') && "
+                    "(document.querySelector('.rules-guard-popover')?.textContent || '').includes('Workspace Sandbox') && "
+                    "(document.querySelector('.rules-guard-popover')?.textContent || '').includes('HITL Approvals')"
+                )
         finally:
             chrome.terminate()
             try:

@@ -3,6 +3,15 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.40.0] - 2026-12-06
+
+### Deterministic Rules Loaded & Runtime Guardrails Proof
+- **Prompt Rule Discovery & Audit (`backend/shared/models.py`, `backend/router/chat_context.py`, `backend/router/chat_api.py`):**
+  - Auto-discovers and injects workspace `AGENTS.md` / `.splitch/rules.md` alongside Global User Rules and Session System Prompt, computing token estimates and short SHA-256 hashes.
+  - Added `GET /api/chat/rules/audit` (`RulesAuditSnapshot`) and emitted `rules_audit` in turn SSE `meta` + persisted `assistant_meta` with live `blocked_count` and `verified_edits` runtime enforcement counters.
+- **Chat UI (`dashboard/src/components/chat/RulesGuardPopover.tsx`, `ChatTab.tsx`, `ChatMessageList.tsx`, `chat.css`):**
+  - Added a calm `ShieldCheck` **`Rules (N)`** toolbar button & popover showing exact injected rule sources (`#sha256`, tokens, preview) and deterministic runtime guardrails (`Workspace Sandbox`, `Plan Mode Read-Only`, `HITL Approvals`, `Shell Guard`, `Post-Edit Verification`), plus a compact assistant footer audit badge.
+
 ## [0.39.2] - 2026-12-06
 
 ### Security Hardening Batch
