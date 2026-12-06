@@ -337,6 +337,7 @@ def build_chat_router(
                 scopes_file=scopes_file,
                 media_service=media_service,
                 memory_store=mem_store,
+                user_prompt=req.content,
             )
             for pkt in prep_events:
                 yield pkt
@@ -946,6 +947,7 @@ def build_chat_router(
                                 memory_store=mem_store,
                                 conv=active_conv,
                                 ws_key=norm_ws_key(active_conv.workspace_subpath),
+                                cluster=cluster,
                             )
                         elif t_name in ("suggest_mcp", "suggest_skill"):
                             try:

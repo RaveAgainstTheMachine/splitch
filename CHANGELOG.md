@@ -3,6 +3,18 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.30.0] - 2026-12-06
+
+### Features (Long-Term Context & Memory Phase 2)
+- **Hybrid Vector + FTS5 Recall & Cosine Deduplication (`backend/router/memory_store.py`, `backend/router/memory_api.py`):**
+  - Added `memory_embeddings` table (`float32` packed BLOBs with `ON DELETE CASCADE`) and `compute_embedding()` routing through Splitch's `embed` alias (`/v1/embeddings`) with 2.5s timeout and graceful FTS5-only fallback.
+  - Implemented Reciprocal Rank Fusion (`hybrid_search`: `0.45 * rrf_fts + 0.45 * rrf_vec + 0.10 * decay`) and `add_or_merge_memory()` (cosine `>= 0.88` in same scope/kind merges in place).
+- **Automatic Pre-Turn Recall & `memory_recalled` SSE (`backend/router/chat_context.py`, `backend/router/chat_api.py`):**
+  - `prepare_chat_turn()` now auto-recalls top non-core memories (`<= 3200` chars / ~800 tokens) into `<recalled_memory>` and emits `memory_recalled` SSE events; `memory_search` and `memory_save` tools also use hybrid search and cosine dedupe.
+- **Memory Inspector UI & Message Capture (`dashboard/src/components/chat/MemoryDrawer.tsx`, `ChatDialogs.tsx`, `ChatMessageList.tsx`, `ChatTab.tsx`):**
+  - Added a **Long-Term Memory** tab inside **Context & Memory** with live hybrid search, scope/kind filters, inline add/edit/delete, 1-click **Promote** (`chat -> project -> global`), `.md` export, and per-chat `memory_mode` selector (`Read + Write | Read-Only | Off`).
+  - Added a **Save to Memory** action button on assistant message bubbles and `memory_recalled` status toast.
+
 ## [0.29.1] - 2026-12-06
 
 ### Bug Fix & CI Parity Gates

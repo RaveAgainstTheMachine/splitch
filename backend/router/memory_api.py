@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import PlainTextResponse
 
-from backend.router.memory_store import MemoryStore
+from backend.router.memory_store import MemoryStore, compute_embedding
 from backend.shared.models import (
     MemoryCreateRequest,
     MemoryRecord,
@@ -16,9 +17,17 @@ from backend.shared.models import (
     MemoryUpdateRequest,
 )
 
+if TYPE_CHECKING:
+    from backend.router.telemetry import ClusterState
 
-def build_memory_router(data_dir: Path, *, store: MemoryStore | None = None) -> APIRouter:
-    """Build `/api/memories` CRUD + FTS5 search + Markdown export router."""
+
+def build_memory_router(
+    data_dir: Path,
+    *,
+    store: MemoryStore | None = None,
+    cluster: ClusterState | None = None,
+) -> APIRouter:
+    """Build `/api/memories` CRUD + hybrid FTS5/vector search + Markdown export router."""
     router = APIRouter(prefix="/api", tags=["memory"])
     mem_store = store or MemoryStore(data_dir / "chats.db")
 
@@ -32,9 +41,15 @@ def build_memory_router(data_dir: Path, *, store: MemoryStore | None = None) -> 
         query = q.strip()
         if query:
             scopes = [scope] if scope else None
-            items = await asyncio.to_thread(
-                mem_store.search_fts, query, scopes=scopes, limit=limit
+            emb = await compute_embedding(cluster, query)
+            scored = await asyncio.to_thread(
+                mem_store.hybrid_search,
+                query,
+                query_vec=(emb[1] if emb else None),
+                scopes=scopes,
+                limit=limit,
             )
+            items = [m for m, _score in scored]
             if kind:
                 items = [m for m in items if m.kind == kind]
             return MemorySearchResponse(query=query, items=items)
@@ -46,7 +61,11 @@ def build_memory_router(data_dir: Path, *, store: MemoryStore | None = None) -> 
     @router.post("/memories", response_model=MemoryRecord)
     async def create_memory(req: MemoryCreateRequest) -> MemoryRecord:
         try:
-            return await asyncio.to_thread(mem_store.add_memory, req)
+            emb = await compute_embedding(cluster, req.content)
+            rec, _merged = await asyncio.to_thread(
+                mem_store.add_or_merge_memory, req, embedding=emb
+            )
+            return rec
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -54,6 +73,10 @@ def build_memory_router(data_dir: Path, *, store: MemoryStore | None = None) -> 
     async def patch_memory(memory_id: str, patch: MemoryUpdateRequest) -> MemoryRecord:
         try:
             updated = await asyncio.to_thread(mem_store.update_memory, memory_id, patch)
+            if updated and patch.content is not None:
+                emb = await compute_embedding(cluster, updated.content)
+                if emb is not None:
+                    await asyncio.to_thread(mem_store.upsert_embedding, updated.id, emb[0], emb[1])
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         if not updated:

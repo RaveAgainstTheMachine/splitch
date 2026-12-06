@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -17,7 +18,14 @@ from backend.router.chat_api import ChatStore, build_chat_router
 from backend.router.chat_context import execute_memory_tool, prepare_chat_turn, run_compaction
 from backend.router.config import SplitchConfig
 from backend.router.memory_api import build_memory_router
-from backend.router.memory_store import MemoryStore, redact_secrets, sanitize_fts_query
+from backend.router.memory_store import (
+    MemoryStore,
+    cosine_similarity,
+    pack_vector,
+    redact_secrets,
+    sanitize_fts_query,
+    unpack_vector,
+)
 from backend.router.telemetry import ClusterState
 from backend.shared.models import (
     AliasConfig,
@@ -536,4 +544,401 @@ def test_remember_global_and_readonly_or_off_memory_guards(tmp_path: Path) -> No
         assert ok_off is False
         assert "disabled" in msg_off
     assert ms.get_memory(target_id) is not None
+
+
+def test_hybrid_vector_recall_and_dedupe_via_loopback_embed(tmp_path: Path) -> None:
+    def _vec_for(text: str) -> list[float]:
+        lo = text.lower()
+        if "gpu" in lo or "vram" in lo or "4090" in lo or "graphics" in lo:
+            return [0.98, 0.14, 0.0]
+        if "sqlite" in lo or "database" in lo:
+            return [0.0, 0.98, 0.14]
+        return [0.0, 0.0, 1.0]
+
+    class _EmbedHandler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            vec = _vec_for(str(body.get("input") or ""))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(
+                json.dumps({"data": [{"embedding": vec, "index": 0}]}).encode("utf-8")
+            )
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _EmbedHandler)
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    try:
+        cluster = ClusterState(SplitchConfig())
+        cluster._proxy_client = httpx.AsyncClient()
+        cluster.nodes["mac"] = NodeStatus(
+            node_id="mac",
+            display_name="Mac",
+            role="unified",
+            agent_url="http://127.0.0.1:8091",
+            engine_url=f"http://{srv.server_address[0]}:{srv.server_address[1]}",
+            online=True,
+            telemetry=NodeTelemetry(
+                node_id="mac",
+                role="unified",
+                platform="darwin",
+                timestamp=1.0,
+                engine="mlx-lm",
+                engine_healthy=True,
+                models=[LoadedModel(id="embed-bge", status="loaded")],
+            ),
+        )
+        cluster.aliases["embed"] = AliasConfig(
+            alias="embed", task_kind="embed", primary_node="mac", primary_model="embed-bge"
+        )
+
+        db = tmp_path / "chats.db"
+        store = ChatStore(db)
+        ms = MemoryStore(db)
+        app = FastAPI()
+        app.include_router(build_memory_router(tmp_path, store=ms, cluster=cluster))
+
+        with TestClient(app) as tc:
+            r1 = tc.post(
+                "/api/memories",
+                json={
+                    "scope": "project:ai_orchestrator",
+                    "kind": "fact",
+                    "content": "RTX 4090 has 24 GB VRAM.",
+                    "importance": 0.8,
+                },
+            )
+            assert r1.status_code == 200
+            id1 = r1.json()["id"]
+
+            # Near-duplicate (cosine >= 0.88) in same scope/kind must merge in place
+            r_dup = tc.post(
+                "/api/memories",
+                json={
+                    "scope": "project:ai_orchestrator",
+                    "kind": "fact",
+                    "content": "RTX 4090 GPU provides 24 GB VRAM.",
+                    "tags": ["hardware"],
+                    "importance": 0.9,
+                },
+            )
+            assert r_dup.status_code == 200
+            assert r_dup.json()["id"] == id1
+            assert len(ms.list_memories(scope="project:ai_orchestrator")) == 1
+
+            # Zero lexical overlap ("graphics card memory"), only vector similarity matches!
+            sem = tc.get("/api/memories", params={"q": "graphics card memory"})
+            assert sem.status_code == 200
+            assert len(sem.json()["items"]) == 1
+            assert sem.json()["items"][0]["id"] == id1
+
+        # Pre-turn auto-recall injects <recalled_memory> and emits memory_recalled SSE
+        conv = store.create_conversation(
+            ConversationCreate(model="auto", workspace_subpath="ai_orchestrator")
+        )
+        events, turn = asyncio.run(
+            prepare_chat_turn(
+                conv=conv,
+                cluster=cluster,
+                store=store,
+                data_dir=tmp_path,
+                skills_dir=tmp_path / "skills",
+                scopes_file=tmp_path / "scopes.json",
+                media_service=None,
+                memory_store=ms,
+                user_prompt="graphics card limits",
+            )
+        )
+        sys_msg = turn.openai_msgs[0]["content"]
+        assert "<recalled_memory>" in sys_msg
+        assert "RTX 4090 GPU provides 24 GB VRAM." in sys_msg
+        assert any(b"event: memory_recalled" in pkt for pkt in events)
+        assert ms.get_memory(id1).hit_count >= 1  # type: ignore[union-attr]
+
+        # Graceful FTS5 fallback when embed node goes offline
+        cluster.nodes["mac"].online = False
+        fts_only = ms.hybrid_search("24 GB VRAM", query_vec=None, scopes=["project:ai_orchestrator"])
+        assert len(fts_only) == 1 and fts_only[0][0].id == id1
+        asyncio.run(cluster.proxy_client.aclose())
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        th.join(timeout=2.0)
+
+
+def test_vector_helpers_cascade_and_merge_scope_kind_isolation(tmp_path: Path) -> None:
+    # pack_vector / unpack_vector / cosine_similarity edge cases
+    assert unpack_vector(b"") == []
+    assert pack_vector([]) == b""
+    sample = [0.25, -0.5, 0.75]
+    unpacked = unpack_vector(pack_vector(sample))
+    assert len(unpacked) == 3
+    assert unpacked == pytest.approx(sample, rel=1e-6)
+
+    assert cosine_similarity([], []) == 0.0
+    assert cosine_similarity([], [1.0, 0.0]) == 0.0
+    assert cosine_similarity([1.0, 0.0], [1.0, 0.0, 0.0]) == 0.0
+    assert cosine_similarity([0.0, 0.0, 0.0], [1.0, 0.0, 0.0]) == 0.0
+    assert cosine_similarity([1.0, 0.0, 0.0], [0.0, 0.0, 0.0]) == 0.0
+    assert cosine_similarity([1.0, 0.0], [1.0, 0.0]) == pytest.approx(1.0, rel=1e-6)
+
+    db = tmp_path / "chats.db"
+    ChatStore(db)
+    ms = MemoryStore(db)
+    shared_vec = [0.95, 0.31, 0.0]
+
+    base, merged_base = ms.add_or_merge_memory(
+        MemoryCreateRequest(
+            scope="project:alpha",
+            kind="fact",
+            content="Base alpha fact.",
+            tags=["t1"],
+            file_refs=["a.py"],
+            importance=0.5,
+        ),
+        embedding=("embed-bge", shared_vec),
+    )
+    assert merged_base is False
+
+    # Same scope + same kind + cosine >= 0.88 -> merges
+    merged_rec, did_merge = ms.add_or_merge_memory(
+        MemoryCreateRequest(
+            scope="project:alpha",
+            kind="fact",
+            content="Updated alpha fact.",
+            tags=["t2"],
+            file_refs=["b.py"],
+            importance=0.85,
+        ),
+        embedding=("embed-bge", shared_vec),
+    )
+    assert did_merge is True
+    assert merged_rec.id == base.id
+    assert merged_rec.tags == ["t1", "t2"]
+    assert merged_rec.file_refs == ["a.py", "b.py"]
+    assert merged_rec.importance == pytest.approx(0.85)
+
+    # Different scope with identical embedding -> MUST NOT merge
+    diff_scope, merged_scope = ms.add_or_merge_memory(
+        MemoryCreateRequest(
+            scope="project:beta",
+            kind="fact",
+            content="Beta scope fact.",
+        ),
+        embedding=("embed-bge", shared_vec),
+    )
+    assert merged_scope is False
+    assert diff_scope.id != base.id
+
+    # Different kind in same scope with identical embedding -> MUST NOT merge
+    diff_kind, merged_kind = ms.add_or_merge_memory(
+        MemoryCreateRequest(
+            scope="project:alpha",
+            kind="gotcha",
+            content="Alpha gotcha with same embedding.",
+        ),
+        embedding=("embed-bge", shared_vec),
+    )
+    assert merged_kind is False
+    assert diff_kind.id != base.id
+
+    # ON DELETE CASCADE removes memory_embeddings rows when parent memory is deleted
+    with sqlite3.connect(str(db)) as conn:
+        count_before = conn.execute(
+            "SELECT COUNT(*) FROM memory_embeddings WHERE memory_id = ?", (base.id,)
+        ).fetchone()[0]
+    assert count_before == 1
+
+    assert ms.delete_memory(base.id) is True
+    with sqlite3.connect(str(db)) as conn:
+        count_after = conn.execute(
+            "SELECT COUNT(*) FROM memory_embeddings WHERE memory_id = ?", (base.id,)
+        ).fetchone()[0]
+    assert count_after == 0
+
+
+def test_prepare_chat_turn_recall_budget_exclude_core_and_mode_off(tmp_path: Path) -> None:
+    db = tmp_path / "chats.db"
+    store = ChatStore(db)
+    ms = MemoryStore(db)
+
+    core_rec = ms.add_memory(
+        MemoryCreateRequest(
+            scope="project:ai_orchestrator",
+            kind="core",
+            content="recallbudget core invariant must stay out of recalled_memory.",
+            importance=0.99,
+        )
+    )
+    fact_ids: list[str] = []
+    for idx in range(4):
+        rec = ms.add_memory(
+            MemoryCreateRequest(
+                scope="project:ai_orchestrator",
+                kind="fact",
+                content=f"recallbudget fact-{idx} " + ("x" * 1030),
+                importance=0.9 - (idx * 0.05),
+            )
+        )
+        fact_ids.append(rec.id)
+
+    cluster = ClusterState(SplitchConfig())
+    conv_rw = store.create_conversation(
+        ConversationCreate(model="auto", workspace_subpath="ai_orchestrator", memory_mode="read_write")
+    )
+    events_rw, turn_rw = asyncio.run(
+        prepare_chat_turn(
+            conv=conv_rw,
+            cluster=cluster,
+            store=store,
+            data_dir=tmp_path,
+            skills_dir=tmp_path / "skills",
+            scopes_file=tmp_path / "scopes.json",
+            media_service=None,
+            memory_store=ms,
+            user_prompt="recallbudget",
+        )
+    )
+
+    sys_msg = turn_rw.openai_msgs[0]["content"]
+    assert "<core_memory>" in sys_msg
+    assert "<recalled_memory>" in sys_msg
+
+    core_block = sys_msg.split("<core_memory>", 1)[1].split("</core_memory>", 1)[0]
+    recalled_block = sys_msg.split("<recalled_memory>", 1)[1].split("</recalled_memory>", 1)[0]
+
+    # Core memory appears in <core_memory> and is excluded from <recalled_memory>
+    assert core_rec.id in core_block
+    assert core_rec.id not in recalled_block
+
+    # 3200-char recall budget cap: each item costs ~1098 chars, so at most 2 fit (2196 <= 3200 < 3294)
+    recalled_lines = [ln for ln in recalled_block.strip().splitlines() if ln.strip()]
+    assert 1 <= len(recalled_lines) <= 2
+    assert len(recalled_block) <= 3200
+
+    recalled_pkts = [pkt for pkt in events_rw if b"event: memory_recalled" in pkt]
+    assert len(recalled_pkts) == 1
+    payload = json.loads(recalled_pkts[0].decode("utf-8").split("data: ", 1)[1])
+    assert payload["count"] == len(recalled_lines)
+    assert all(item["kind"] != "core" for item in payload["items"])
+
+    # memory_mode="off" must inject neither <core_memory> nor <recalled_memory> and emit zero events
+    conv_off = store.create_conversation(
+        ConversationCreate(model="auto", workspace_subpath="ai_orchestrator", memory_mode="off")
+    )
+    events_off, turn_off = asyncio.run(
+        prepare_chat_turn(
+            conv=conv_off,
+            cluster=cluster,
+            store=store,
+            data_dir=tmp_path,
+            skills_dir=tmp_path / "skills",
+            scopes_file=tmp_path / "scopes.json",
+            media_service=None,
+            memory_store=ms,
+            user_prompt="recallbudget",
+        )
+    )
+    sys_off = turn_off.openai_msgs[0]["content"]
+    assert "<core_memory>" not in sys_off
+    assert "<recalled_memory>" not in sys_off
+    assert not any(b"event: memory_recalled" in pkt for pkt in events_off)
+
+
+def test_patch_memory_refreshes_embedding_via_loopback_embed(tmp_path: Path) -> None:
+    def _vec_for(text: str) -> list[float]:
+        lo = text.lower()
+        if "alpha" in lo:
+            return [0.98, 0.14, 0.0]
+        if "beta" in lo or "zeta" in lo:
+            return [0.0, 0.14, 0.98]
+        return [0.0, 1.0, 0.0]
+
+    class _EmbedHandler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            vec = _vec_for(str(body.get("input") or ""))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(
+                json.dumps({"data": [{"embedding": vec, "index": 0}]}).encode("utf-8")
+            )
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _EmbedHandler)
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    try:
+        cluster = ClusterState(SplitchConfig())
+        cluster._proxy_client = httpx.AsyncClient()
+        cluster.nodes["mac"] = NodeStatus(
+            node_id="mac",
+            display_name="Mac",
+            role="unified",
+            agent_url="http://127.0.0.1:8091",
+            engine_url=f"http://{srv.server_address[0]}:{srv.server_address[1]}",
+            online=True,
+            telemetry=NodeTelemetry(
+                node_id="mac",
+                role="unified",
+                platform="darwin",
+                timestamp=1.0,
+                engine="mlx-lm",
+                engine_healthy=True,
+                models=[LoadedModel(id="embed-bge", status="loaded")],
+            ),
+        )
+        cluster.aliases["embed"] = AliasConfig(
+            alias="embed", task_kind="embed", primary_node="mac", primary_model="embed-bge"
+        )
+
+        db = tmp_path / "chats.db"
+        ChatStore(db)
+        ms = MemoryStore(db)
+        app = FastAPI()
+        app.include_router(build_memory_router(tmp_path, store=ms, cluster=cluster))
+
+        with TestClient(app) as tc:
+            created = tc.post(
+                "/api/memories",
+                json={"scope": "global", "kind": "fact", "content": "alpha topic config"},
+            )
+            assert created.status_code == 200
+            mem_id = created.json()["id"]
+
+            # Before PATCH: "zeta" vector ([0, 0.14, 0.98]) has ~0.02 cosine with "alpha" ([0.98, 0.14, 0])
+            before = tc.get("/api/memories", params={"q": "zeta"})
+            assert before.status_code == 200
+            assert before.json()["items"] == []
+
+            # PATCH content -> "beta topic config" (refreshes embedding to [0, 0.14, 0.98])
+            patched = tc.patch(
+                f"/api/memories/{mem_id}",
+                json={"content": "beta topic config"},
+            )
+            assert patched.status_code == 200
+
+            # Now "zeta" matches via refreshed vector despite zero lexical overlap with "beta topic config"
+            after = tc.get("/api/memories", params={"q": "zeta"})
+            assert after.status_code == 200
+            assert [item["id"] for item in after.json()["items"]] == [mem_id]
+
+            # And old "alpha" query no longer matches
+            stale = tc.get("/api/memories", params={"q": "alpha"})
+            assert stale.status_code == 200
+            assert stale.json()["items"] == []
+        asyncio.run(cluster.proxy_client.aclose())
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        th.join(timeout=2.0)
 

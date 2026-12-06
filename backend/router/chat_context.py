@@ -28,7 +28,7 @@ from backend.router.chat_store import (
 )
 from backend.router.mcp_api import annotate_mcp_egress, search_mcp_registry_items
 from backend.router.media_api import MediaService
-from backend.router.memory_store import MemoryStore
+from backend.router.memory_store import MemoryStore, compute_embedding
 from backend.router.policy import resolve_route
 from backend.router.skills_api import scan_installed_skills, search_skills_registry_items
 from backend.router.telemetry import ClusterState
@@ -570,6 +570,7 @@ async def prepare_chat_turn(
     scopes_file: Path,
     media_service: MediaService | None,
     memory_store: MemoryStore | None = None,
+    user_prompt: str = "",
 ) -> tuple[list[bytes], PreparedChatTurn]:
     """Assemble system prompt, auto-compact history when needed, and load tools."""
     events: list[bytes] = []
@@ -656,6 +657,63 @@ async def prepare_chat_turn(
             sys_parts.append(
                 "<core_memory>\n" + "\n".join(core_lines) + "\n</core_memory>"
             )
+
+        recall_query = user_prompt.strip()
+        if not recall_query:
+            last_user = next(
+                (m.content for m in reversed(all_history) if m.role == "user" and m.content.strip()),
+                "",
+            )
+            recall_query = last_user.strip()
+        if recall_query:
+            q_emb = await compute_embedding(cluster, recall_query)
+            scored_hits = await asyncio.to_thread(
+                memory_store.hybrid_search,
+                recall_query,
+                query_vec=(q_emb[1] if q_emb else None),
+                scopes=["global", f"project:{ws_key}"],
+                limit=5,
+                exclude_core=True,
+            )
+            recalled_items: list[tuple[Any, float]] = []
+            used_chars = 0
+            for rec, sc in scored_hits:
+                if sc < 0.12:
+                    continue
+                cost = len(rec.content) + 48
+                if recalled_items and used_chars + cost > 3200:
+                    break
+                recalled_items.append((rec, sc))
+                used_chars += cost
+            if recalled_items:
+                rec_lines = [
+                    f"- [{rec.id}] ({rec.scope}, {rec.kind}) {rec.content}"
+                    for rec, _sc in recalled_items
+                ]
+                sys_parts.append(
+                    "<recalled_memory>\n" + "\n".join(rec_lines) + "\n</recalled_memory>"
+                )
+                await asyncio.to_thread(
+                    memory_store.touch_hits, [rec.id for rec, _sc in recalled_items]
+                )
+                events.append(
+                    sse_event(
+                        "memory_recalled",
+                        {
+                            "count": len(recalled_items),
+                            "items": [
+                                {
+                                    "id": rec.id,
+                                    "scope": rec.scope,
+                                    "kind": rec.kind,
+                                    "preview": rec.content[:140],
+                                    "score": sc,
+                                }
+                                for rec, sc in recalled_items
+                            ],
+                        },
+                    )
+                )
 
     mcp_map = await asyncio.to_thread(load_mcp_configs, data_dir, eff_mcps)
     all_installed_mcps = await asyncio.to_thread(load_all_mcp_configs, data_dir)
@@ -855,6 +913,7 @@ async def execute_memory_tool(
     memory_store: MemoryStore | None,
     conv: ConversationSummary,
     ws_key: str,
+    cluster: ClusterState | None = None,
 ) -> tuple[bool, str]:
     """Execute `memory_search`, `memory_save`, or `memory_forget` against MemoryStore."""
     if memory_store is None or conv.memory_mode == "off":
@@ -870,14 +929,21 @@ async def execute_memory_tool(
         else:
             scopes = [resolve_memory_scope(raw_scope, ws_key, conv.id)]
         limit = max(1, min(20, int(parsed_args.get("limit") or 6)))
-        hits = await asyncio.to_thread(memory_store.search_fts, q, scopes=scopes, limit=limit)
-        if not hits:
+        q_emb = await compute_embedding(cluster, q)
+        scored = await asyncio.to_thread(
+            memory_store.hybrid_search,
+            q,
+            query_vec=(q_emb[1] if q_emb else None),
+            scopes=scopes,
+            limit=limit,
+        )
+        if not scored:
             return True, f"No memories matched '{q}'."
-        await asyncio.to_thread(memory_store.touch_hits, [h.id for h in hits])
+        await asyncio.to_thread(memory_store.touch_hits, [h.id for h, _sc in scored])
         lines = [
-            f"- [{h.id}] ({h.scope}, {h.kind}) {h.content}"
+            f"- [{h.id}] ({h.scope}, {h.kind}, score={sc:.2f}) {h.content}"
             + (f" [files: {', '.join(h.file_refs)}]" if h.file_refs else "")
-            for h in hits
+            for h, sc in scored
         ]
         return True, "\n".join(lines)
 
@@ -894,8 +960,9 @@ async def execute_memory_tool(
         tags = [str(t) for t in (parsed_args.get("tags") or []) if str(t).strip()]
         file_refs = [str(f) for f in (parsed_args.get("file_refs") or []) if str(f).strip()]
         try:
-            rec = await asyncio.to_thread(
-                memory_store.add_memory,
+            emb = await compute_embedding(cluster, content)
+            rec, merged = await asyncio.to_thread(
+                memory_store.add_or_merge_memory,
                 MemoryCreateRequest(
                     scope=scope,
                     kind=kind,  # type: ignore[arg-type]
@@ -904,8 +971,10 @@ async def execute_memory_tool(
                     file_refs=file_refs,
                 ),
                 source_conv_id=conv.id,
+                embedding=emb,
             )
-            return True, f"Saved memory [{rec.id}] in scope '{rec.scope}' ({rec.kind})."
+            verb = "Merged into existing memory" if merged else "Saved memory"
+            return True, f"{verb} [{rec.id}] in scope '{rec.scope}' ({rec.kind})."
         except ValueError as exc:
             return False, str(exc)
 

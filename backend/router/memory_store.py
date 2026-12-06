@@ -4,20 +4,28 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 import re
 import sqlite3
 import sys
 import time
 import uuid
+from array import array
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+import httpx
+
+from backend.router.policy import resolve_route
 from backend.shared.models import (
     MemoryCreateRequest,
     MemoryKind,
     MemoryRecord,
     MemoryUpdateRequest,
 )
+
+if TYPE_CHECKING:
+    from backend.router.telemetry import ClusterState
 
 _SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"sk-[A-Za-z0-9_-]{16,}"),
@@ -49,6 +57,81 @@ def sanitize_fts_query(raw: str) -> str:
         if tok not in seen:
             seen.append(tok)
     return " OR ".join(f'"{t}"' for t in seen)
+
+
+def pack_vector(vec: list[float]) -> bytes:
+    """Pack a float vector into compact little-endian float32 bytes."""
+    arr = array("f", (float(x) for x in vec))
+    return arr.tobytes()
+
+
+def unpack_vector(blob: bytes) -> list[float]:
+    """Unpack little-endian float32 bytes back into a Python float list."""
+    if not blob:
+        return []
+    arr = array("f")
+    arr.frombytes(blob)
+    return list(arr)
+
+
+def cosine_similarity(a: list[float], b: list[float]) -> float:
+    """Compute cosine similarity between two equal-length vectors."""
+    if not a or not b or len(a) != len(b):
+        return 0.0
+    dot = 0.0
+    na = 0.0
+    nb = 0.0
+    for x, y in zip(a, b, strict=True):
+        dot += x * y
+        na += x * x
+        nb += y * y
+    denom = math.sqrt(na) * math.sqrt(nb)
+    if denom <= 0.0:
+        return 0.0
+    return dot / denom
+
+
+async def compute_embedding(
+    cluster: ClusterState | None, text: str
+) -> tuple[str, list[float]] | None:
+    """Compute an embedding via Splitch's `embed` alias; returns None if unavailable."""
+    if cluster is None or not text.strip() or "embed" not in cluster.aliases:
+        return None
+    snippet = text.strip()[:4000]
+    req_body: dict[str, Any] = {"model": "embed", "input": snippet}
+    decision, _ = resolve_route(
+        endpoint="/v1/embeddings",
+        requested_model="embed",
+        body=req_body,
+        nodes=cluster.nodes,
+        aliases=cluster.aliases,
+        control=cluster.control,
+        guards=cluster.config.guards,
+        heavy_char_threshold=cluster.config.router.auto_heavy_char_threshold,
+    )
+    if decision is None:
+        return None
+    req_body["model"] = decision.target_model
+    target_url, upstream_auth = cluster.resolve_upstream_target(decision, "/v1/embeddings")
+    try:
+        if getattr(cluster, "_proxy_client", None) is not None:
+            resp = await cluster.proxy_client.post(
+                target_url, json=req_body, auth=upstream_auth, timeout=2.5
+            )
+        else:
+            async with httpx.AsyncClient(timeout=2.5) as client:
+                resp = await client.post(target_url, json=req_body, auth=upstream_auth)
+        if resp.status_code >= 400:
+            return None
+        body = resp.json()
+        data = body.get("data") or []
+        if data and isinstance(data[0], dict):
+            raw_vec = data[0].get("embedding")
+            if isinstance(raw_vec, list) and raw_vec:
+                return decision.target_model, [float(v) for v in raw_vec]
+    except (httpx.HTTPError, ValueError, TypeError):
+        return None
+    return None
 
 
 class MemoryStore:
@@ -112,6 +195,14 @@ class MemoryStore:
                 CREATE TRIGGER IF NOT EXISTS memories_ad AFTER DELETE ON memories BEGIN
                     DELETE FROM memories_fts WHERE id = old.id;
                 END;
+
+                CREATE TABLE IF NOT EXISTS memory_embeddings (
+                    memory_id TEXT PRIMARY KEY REFERENCES memories(id) ON DELETE CASCADE,
+                    model TEXT NOT NULL,
+                    dims INTEGER NOT NULL,
+                    vector BLOB NOT NULL,
+                    updated_at REAL NOT NULL
+                );
                 """
             )
         if sys.platform != "win32":
@@ -312,6 +403,155 @@ class MemoryStore:
                 f"UPDATE memories SET hit_count = hit_count + 1, last_accessed_at = ? WHERE id IN ({placeholders})",
                 (now, *memory_ids),
             )
+
+    def upsert_embedding(self, memory_id: str, model: str, vec: list[float]) -> None:
+        if not vec:
+            return
+        blob = pack_vector(vec)
+        now = time.time()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO memory_embeddings(memory_id, model, dims, vector, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(memory_id) DO UPDATE SET
+                  model = excluded.model,
+                  dims = excluded.dims,
+                  vector = excluded.vector,
+                  updated_at = excluded.updated_at
+                """,
+                (memory_id, model, len(vec), blob, now),
+            )
+
+    def find_near_duplicate(
+        self,
+        scope: str,
+        kind: str,
+        query_vec: list[float],
+        *,
+        threshold: float = 0.88,
+    ) -> MemoryRecord | None:
+        if not query_vec:
+            return None
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT m.*, e.vector
+                FROM memory_embeddings e
+                JOIN memories m ON m.id = e.memory_id
+                WHERE m.scope = ? AND m.kind = ? AND e.dims = ?
+                """,
+                (scope, kind, len(query_vec)),
+            ).fetchall()
+        best_rec: MemoryRecord | None = None
+        best_sim = threshold
+        for row in rows:
+            sim = cosine_similarity(query_vec, unpack_vector(row["vector"]))
+            if sim >= best_sim:
+                best_sim = sim
+                best_rec = self._row_to_record(row)
+        return best_rec
+
+    def add_or_merge_memory(
+        self,
+        req: MemoryCreateRequest,
+        *,
+        source_conv_id: str = "",
+        embedding: tuple[str, list[float]] | None = None,
+        dedupe_threshold: float = 0.88,
+    ) -> tuple[MemoryRecord, bool]:
+        """Insert a memory or merge into a near-duplicate (cosine >= 0.88 in same scope/kind)."""
+        scope = req.scope.strip() or "global"
+        if embedding is not None:
+            model_name, vec = embedding
+            dup = self.find_near_duplicate(
+                scope, req.kind, vec, threshold=dedupe_threshold
+            )
+            if dup is not None:
+                merged_tags = list(dict.fromkeys([*dup.tags, *req.tags]))[:16]
+                merged_files = list(dict.fromkeys([*dup.file_refs, *req.file_refs]))[:16]
+                updated = self.update_memory(
+                    dup.id,
+                    MemoryUpdateRequest(
+                        content=req.content,
+                        tags=merged_tags,
+                        file_refs=merged_files,
+                        importance=max(dup.importance, float(req.importance)),
+                    ),
+                )
+                assert updated is not None
+                self.upsert_embedding(updated.id, model_name, vec)
+                return updated, True
+        rec = self.add_memory(req, source_conv_id=source_conv_id)
+        if embedding is not None:
+            self.upsert_embedding(rec.id, embedding[0], embedding[1])
+        return rec, False
+
+    def hybrid_search(
+        self,
+        query: str,
+        *,
+        query_vec: list[float] | None = None,
+        scopes: list[str] | None = None,
+        limit: int = 8,
+        exclude_core: bool = False,
+    ) -> list[tuple[MemoryRecord, float]]:
+        """Combine FTS5 BM25 + cosine similarity via Reciprocal Rank Fusion (RRF)."""
+        lim = max(1, min(50, int(limit)))
+        pool = max(20, lim * 4)
+
+        fts_hits = self.search_fts(query, scopes=scopes, limit=pool)
+        if exclude_core:
+            fts_hits = [m for m in fts_hits if m.kind != "core"]
+        fts_ranks: dict[str, int] = {m.id: idx + 1 for idx, m in enumerate(fts_hits)}
+        records_by_id: dict[str, MemoryRecord] = {m.id: m for m in fts_hits}
+
+        vec_ranks: dict[str, int] = {}
+        if query_vec:
+            clauses = ["e.dims = ?"]
+            params: list[Any] = [len(query_vec)]
+            if scopes:
+                placeholders = ",".join("?" for _ in scopes)
+                clauses.append(f"m.scope IN ({placeholders})")
+                params.extend(scopes)
+            if exclude_core:
+                clauses.append("m.kind != 'core'")
+            where = " AND ".join(clauses)
+            with self._connect() as conn:
+                rows = conn.execute(
+                    f"""
+                    SELECT m.*, e.vector
+                    FROM memory_embeddings e
+                    JOIN memories m ON m.id = e.memory_id
+                    WHERE {where}
+                    """,
+                    params,
+                ).fetchall()
+            scored_vec: list[tuple[float, MemoryRecord]] = []
+            for row in rows:
+                sim = cosine_similarity(query_vec, unpack_vector(row["vector"]))
+                if sim >= 0.15:
+                    rec = self._row_to_record(row)
+                    records_by_id.setdefault(rec.id, rec)
+                    scored_vec.append((sim, rec))
+            scored_vec.sort(key=lambda pair: pair[0], reverse=True)
+            for idx, (_sim, rec) in enumerate(scored_vec[:pool]):
+                vec_ranks[rec.id] = idx + 1
+
+        now = time.time()
+        k_rrf = 60.0
+        max_rrf = 1.0 / (k_rrf + 1.0)
+        scored: list[tuple[MemoryRecord, float]] = []
+        for mid, rec in records_by_id.items():
+            r_fts = (1.0 / (k_rrf + fts_ranks[mid])) / max_rrf if mid in fts_ranks else 0.0
+            r_vec = (1.0 / (k_rrf + vec_ranks[mid])) / max_rrf if mid in vec_ranks else 0.0
+            age_days = max(0.0, (now - rec.last_accessed_at) / 86400.0)
+            decay = rec.importance * math.exp(-age_days / 30.0) * (1.0 + 0.1 * min(rec.hit_count, 10))
+            score = 0.45 * r_fts + 0.45 * r_vec + 0.10 * min(1.5, decay)
+            scored.append((rec, round(score, 4)))
+
+        scored.sort(key=lambda pair: pair[1], reverse=True)
+        return scored[:lim]
 
     def export_markdown(self, *, scope: str | None = None) -> str:
         items = self.list_memories(scope=scope, limit=500)

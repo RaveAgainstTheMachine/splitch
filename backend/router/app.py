@@ -417,7 +417,7 @@ app.include_router(
         memory_store=_memory_store,
     )
 )
-app.include_router(build_memory_router(DATA_DIR, store=_memory_store))
+app.include_router(build_memory_router(DATA_DIR, store=_memory_store, cluster=cluster))
 app.include_router(build_models_router(cluster, DATA_DIR))
 app.include_router(build_strata_router(cluster))
 app.include_router(build_kv_router(cluster))

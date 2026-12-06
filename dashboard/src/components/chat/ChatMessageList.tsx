@@ -4,6 +4,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
   ArrowDown,
+  BookmarkPlus,
   Brain,
   Check,
   Copy,
@@ -68,6 +69,8 @@ export interface ChatMessageListProps {
   enabledSkills?: string[];
   onEnableSkill?: (skillId: string) => void;
   onOpenSkillsTab?: (query?: string) => void;
+  onSaveToMemory?: (msg: ChatMessageRecord) => Promise<void>;
+  savedMemoryMsgIds?: Record<string, boolean>;
 }
 
 function renderApprovalSandboxBadge(approval: PendingApproval) {
@@ -147,7 +150,9 @@ export function ChatMessageList({
   onOpenMcpTab,
   enabledSkills,
   onEnableSkill,
-  onOpenSkillsTab
+  onOpenSkillsTab,
+  onSaveToMemory,
+  savedMemoryMsgIds
 }: ChatMessageListProps) {
   return (
     <div
@@ -616,6 +621,20 @@ export function ChatMessageList({
                           >
                             <RotateCcw size={11} aria-hidden="true" />
                           </button>
+                          {onSaveToMemory && msg.content.trim() && (
+                            <button
+                              type="button"
+                              className="btn btn--sm btn--ghost"
+                              onClick={() => void onSaveToMemory(msg)}
+                              title="Save response to Long-Term Memory"
+                            >
+                              {savedMemoryMsgIds?.[msg.id] ? (
+                                <Check size={11} aria-hidden="true" />
+                              ) : (
+                                <BookmarkPlus size={11} aria-hidden="true" />
+                              )}
+                            </button>
+                          )}
                         </>
                       )}
                     </div>

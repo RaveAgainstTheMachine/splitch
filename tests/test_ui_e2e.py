@@ -126,7 +126,12 @@ def _build_test_spa_app(tmp_path: Path) -> tuple[FastAPI, dict]:
             }
         ]
 
-    app.include_router(build_chat_router(cluster, data_dir, skills_dir))
+    from backend.router.memory_api import build_memory_router
+    from backend.router.memory_store import MemoryStore
+
+    mem_store = MemoryStore(data_dir / "chats.db")
+    app.include_router(build_chat_router(cluster, data_dir, skills_dir, memory_store=mem_store))
+    app.include_router(build_memory_router(data_dir, store=mem_store, cluster=cluster))
     app.include_router(build_models_router(cluster, data_dir))
     app.include_router(build_skills_router(cluster, skills_dir))
     app.include_router(build_mcp_router(cluster, data_dir, mcp_dir))
@@ -693,6 +698,49 @@ async def test_ui_confirm_delete_trash_bulk_and_pin_e2e(tmp_path: Path) -> None:
                 except AssertionError as exc:
                     actual = await eval_js("document.querySelector('.inventory-table')?.textContent || ''")
                     raise AssertionError(f"{exc} (actual inventory={actual[:300]!r})") from exc
+
+                # Switch back to Agent Chat, open Context & Memory -> Long-Term Memory, create/promote/delete
+                await eval_js(
+                    "Array.from(document.querySelectorAll('[role=\"tab\"]'))"
+                    ".find(t => (t.textContent || '').includes('Agent Chat')).click()"
+                )
+                await wait_until(
+                    "Boolean(document.querySelector('button[title*=\"Context\"]'))"
+                )
+                await eval_js("document.querySelector('button[title*=\"Context\"]').click()")
+                await wait_until(
+                    "Array.from(document.querySelectorAll('dialog button')).some(b => (b.textContent || '').includes('Long-Term Memory'))"
+                )
+                await eval_js(
+                    "Array.from(document.querySelectorAll('dialog button'))"
+                    ".find(b => (b.textContent || '').includes('Long-Term Memory')).click()"
+                )
+                await wait_until("Boolean(document.querySelector('input[aria-label=\"New memory content\"]'))")
+                await eval_js(
+                    "(() => { const inp = document.querySelector('input[aria-label=\"New memory content\"]'); "
+                    "const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set; "
+                    "setter.call(inp, 'UI E2E Memory Fact'); "
+                    "inp.dispatchEvent(new Event('input', { bubbles: true })); })()"
+                )
+                await eval_js(
+                    "document.querySelector('input[aria-label=\"New memory content\"]').closest('form').requestSubmit()"
+                )
+                await wait_until(
+                    "(document.querySelector('dialog')?.textContent || '').includes('UI E2E Memory Fact')"
+                )
+                await eval_js(
+                    "Array.from(document.querySelectorAll('dialog button'))"
+                    ".find(b => (b.textContent || '').includes('Promote')).click()"
+                )
+                await wait_until(
+                    "(document.querySelector('dialog')?.textContent || '').includes('global')"
+                )
+                await eval_js(
+                    "document.querySelector('dialog button[title=\"Delete memory\"]')?.click()"
+                )
+                await wait_until(
+                    "!(document.querySelector('dialog')?.textContent || '').includes('UI E2E Memory Fact')"
+                )
         finally:
             chrome.terminate()
             try:

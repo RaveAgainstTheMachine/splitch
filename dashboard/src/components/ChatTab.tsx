@@ -94,6 +94,7 @@ export function ChatTab({
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [compacting, setCompacting] = useState(false);
   const [compactNotice, setCompactNotice] = useState<string | null>(null);
+  const [savedMemoryMsgIds, setSavedMemoryMsgIds] = useState<Record<string, boolean>>({});
   const [thinkingDisplay, setThinkingDisplay] = useState<"collapsed" | "expanded" | "hidden">(
     "collapsed"
   );
@@ -1251,6 +1252,12 @@ export function ChatTab({
               )
             );
             window.setTimeout(() => setCompactNotice(null), 5000);
+          } else if (event === "memory_recalled") {
+            const cnt = Number(data.count ?? 0);
+            if (cnt > 0) {
+              setCompactNotice(`Recalled ${cnt} long-term memor${cnt === 1 ? "y" : "ies"}`);
+              window.setTimeout(() => setCompactNotice(null), 4000);
+            }
           } else if (event === "meta") {
             if (activeDraft) {
               const completedDraft = activeDraft;
@@ -2001,6 +2008,26 @@ export function ChatTab({
             updateConfig({ enabled_skills: next });
           }}
           onOpenSkillsTab={onOpenSkillsTab}
+          savedMemoryMsgIds={savedMemoryMsgIds}
+          onSaveToMemory={async (msg) => {
+            const snippet = msg.content.trim().slice(0, 1200);
+            if (!snippet) return;
+            const res = await fetch("/api/memories", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                scope: `project:${activeWorkspaceKey || "default"}`,
+                kind: "fact",
+                content: snippet,
+                importance: 0.7
+              })
+            });
+            if (res.ok) {
+              setSavedMemoryMsgIds((prev) => ({ ...prev, [msg.id]: true }));
+              setCompactNotice("Saved response to Long-Term Memory");
+              window.setTimeout(() => setCompactNotice(null), 3500);
+            }
+          }}
         />
 
         <ChatComposer
@@ -2118,6 +2145,18 @@ export function ChatTab({
         settingsMcps={settingsMcps}
         setSettingsMcps={setSettingsMcps}
         toggleSelection={toggleSelection}
+        onMemoryModeChange={async (mode) => {
+          if (!activeConv) return;
+          const res = await fetch(`/api/chat/conversations/${activeConv.id}`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ memory_mode: mode })
+          });
+          if (res.ok) {
+            const updated = (await res.json()) as ConversationSummary;
+            setConversations((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+          }
+        }}
       />
 
       <WorkspaceBrowserDialog

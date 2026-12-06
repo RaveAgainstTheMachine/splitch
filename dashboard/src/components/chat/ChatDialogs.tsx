@@ -14,11 +14,13 @@ import {
 } from "lucide-react";
 import { ContextRing } from "../ContextRing";
 import { classifyClientMcpEgress } from "../McpTab";
+import { MemoryDrawer } from "./MemoryDrawer";
 import type {
   AgentsMdPayload,
   ChatRulesConfig,
   ConversationSummary,
   McpServerConfig,
+  MemoryMode,
   NodeStatus,
   PromptPersona,
   ScopedExtensionsConfig,
@@ -53,6 +55,7 @@ export interface ContextMemoryDialogProps {
   settingsMcps: string[];
   setSettingsMcps: (v: string[]) => void;
   toggleSelection: (list: string[], id: string, setter: (v: string[]) => void) => void;
+  onMemoryModeChange?: (mode: MemoryMode) => Promise<void>;
 }
 
 export function ContextMemoryDialog({
@@ -80,8 +83,10 @@ export function ContextMemoryDialog({
   mcps,
   settingsMcps,
   setSettingsMcps,
-  toggleSelection
+  toggleSelection,
+  onMemoryModeChange
 }: ContextMemoryDialogProps) {
+  const [dialogTab, setDialogTab] = useState<"context" | "memory">("context");
   const [personas, setPersonas] = useState<PromptPersona[]>([]);
   const [agentsOpen, setAgentsOpen] = useState(false);
   const [agentsMd, setAgentsMd] = useState("");
@@ -148,6 +153,22 @@ export function ContextMemoryDialog({
       <div className="panel-head">
         <h2>Context & Memory</h2>
         <div className="row-actions">
+          <button
+            type="button"
+            className={`btn btn--sm ${dialogTab === "context" ? "btn--accent" : ""}`}
+            onClick={() => setDialogTab("context")}
+          >
+            Context & Scopes
+          </button>
+          <button
+            type="button"
+            className={`btn btn--sm ${dialogTab === "memory" ? "btn--accent" : ""}`}
+            onClick={() => setDialogTab("memory")}
+          >
+            Long-Term Memory
+          </button>
+        </div>
+        <div className="row-actions">
           <label
             className="toolbar-switch"
             title="Automatically summarize older messages when context reaches 80%"
@@ -178,6 +199,28 @@ export function ContextMemoryDialog({
           />
         </div>
       </div>
+      {dialogTab === "memory" ? (
+        <div className="modal-form">
+          <MemoryDrawer
+            activeConvId={activeConv?.id ?? null}
+            activeWorkspaceKey={activeWorkspaceKey}
+            memoryMode={(activeConv?.memory_mode ?? "read_write") as MemoryMode}
+            streaming={streaming}
+            onMemoryModeChange={async (mode) => {
+              if (onMemoryModeChange) await onMemoryModeChange(mode);
+            }}
+          />
+          <div className="modal-actions">
+            <button
+              type="button"
+              className="btn"
+              onClick={() => dialogRef.current?.close()}
+            >
+              Close
+            </button>
+          </div>
+        </div>
+      ) : (
       <form className="modal-form" onSubmit={saveContextSettings}>
         {personas.length > 0 && (
           <label>
@@ -418,6 +461,7 @@ export function ContextMemoryDialog({
           </button>
         </div>
       </form>
+      )}
     </dialog>
   );
 }
