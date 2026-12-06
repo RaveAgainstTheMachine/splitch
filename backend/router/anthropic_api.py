@@ -23,8 +23,6 @@ from collections.abc import AsyncGenerator
 from typing import Any
 
 import httpx
-
-from backend.shared.tasks import spawn_bg
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 

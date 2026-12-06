@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Check, Copy, Play, Save, Send, X } from "lucide-react";
 import { useDialogLightDismiss } from "./ModelsTab";
 import { AppearancePanel } from "./ThemeDialog";
@@ -40,7 +40,12 @@ export function SettingsDialog({
 }) {
   useDialogLightDismiss(dialogRef);
   const titleId = useId();
-  const [settings, setSettings] = useState<RuntimeSettings | null>(null);
+  const [settings, setSettingsState] = useState<RuntimeSettings | null>(null);
+  const dirtyRef = useRef(false);
+  const setSettings: React.Dispatch<React.SetStateAction<RuntimeSettings | null>> = (next) => {
+    dirtyRef.current = true;
+    setSettingsState(next);
+  };
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
@@ -83,9 +88,10 @@ export function SettingsDialog({
   const loadSettings = async () => {
     try {
       const res = await fetch("/api/settings");
-      if (res.ok) {
+      if (res.ok && !dirtyRef.current) {
         const data = (await res.json()) as RuntimeSettings;
-        setSettings(data);
+        if (dirtyRef.current) return;
+        setSettingsState(data);
         setOriginsText((data.allowed_origins ?? []).join(", "));
       }
     } catch {
@@ -94,7 +100,9 @@ export function SettingsDialog({
   };
 
   useEffect(() => {
-    void loadSettings();
+    if (!dirtyRef.current) {
+      void loadSettings();
+    }
   }, [activeTab]);
 
   const copyText = async (key: string, text: string) => {
@@ -156,7 +164,8 @@ export function SettingsDialog({
         throw new Error(body.detail || `HTTP ${res.status}`);
       }
       const updated = (await res.json()) as RuntimeSettings;
-      setSettings(updated);
+      dirtyRef.current = false;
+      setSettingsState(updated);
       setOriginsText((updated.allowed_origins ?? []).join(", "));
       showSavedNotice("Saved and applied live");
       await onStatusRefresh();
@@ -180,7 +189,8 @@ export function SettingsDialog({
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(body.detail || `HTTP ${res.status}`);
-      setSettings(body as RuntimeSettings);
+      dirtyRef.current = false;
+      setSettingsState(body as RuntimeSettings);
       setSecretInputs((prev) => ({ ...prev, [name]: "" }));
       showSavedNotice(`Saved ${name} to encrypted Vault`);
     } catch (err) {
@@ -199,7 +209,8 @@ export function SettingsDialog({
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(body.detail || `HTTP ${res.status}`);
-      setSettings(body as RuntimeSettings);
+      dirtyRef.current = false;
+      setSettingsState(body as RuntimeSettings);
       showSavedNotice(`Cleared ${name} from Vault`);
     } catch (err) {
       setLocalError(err instanceof Error ? err.message : "Failed to remove secret");
