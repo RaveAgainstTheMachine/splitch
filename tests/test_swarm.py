@@ -1124,3 +1124,296 @@ def test_swarm_websocket_auth_snapshot_and_live_frames(
         srv.shutdown()
         srv.server_close()
         th.join(timeout=2.0)
+
+
+def test_swarm_shared_file_write_lock_conflict_and_auto_release(tmp_path: Path) -> None:
+    tool_calls_seen: list[dict[str, Any]] = []
+    lock = threading.Lock()
+
+    class _LockHandler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length") or "0")
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            if self.path == "/tools/execute":
+                with lock:
+                    tool_calls_seen.append(body)
+                payload = json.dumps({"ok": True, "output": f"edited {body['arguments'].get('path')}"}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+                return
+
+            msgs = body.get("messages") or []
+            sys_content = msgs[0].get("content", "") if msgs else ""
+            tool_msgs = [m for m in msgs if m.get("role") == "tool"]
+
+            if "acting as 'CoderA'" in sys_content:
+                if not tool_msgs:
+                    delta = {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "call_edit_a",
+                                "type": "function",
+                                "function": {
+                                    "name": "edit_file",
+                                    "arguments": json.dumps({"path": "./src/app.py", "target": "a", "replacement": "b"}),
+                                },
+                            }
+                        ]
+                    }
+                else:
+                    delta = {"content": "CoderA holding lock"}
+            else:
+                if not tool_msgs:
+                    delta = {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "call_edit_b",
+                                "type": "function",
+                                "function": {
+                                    "name": "edit_file",
+                                    "arguments": json.dumps({"path": "src/app.py", "target": "x", "replacement": "y"}),
+                                },
+                            }
+                        ]
+                    }
+                else:
+                    delta = {"content": f"CoderB saw: {tool_msgs[-1]['content']}"}
+
+            sse = f"data: {json.dumps({'choices': [{'delta': delta}]})}\n\ndata: [DONE]\n\n".encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(sse)))
+            self.end_headers()
+            self.wfile.write(sse)
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _LockHandler)
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    try:
+        url = f"http://{srv.server_address[0]}:{srv.server_address[1]}"
+        cluster = ClusterState(SplitchConfig(), data_dir=tmp_path)
+        cluster.nodes["pc"] = _make_node("pc", url, "pc-model")
+
+        app = _make_chat_app(cluster, tmp_path)
+        swarm_mgr: SwarmManager = app.state.swarm_mgr
+        with TestClient(app) as tc:
+            conv_dict = tc.post(
+                "/api/chat/conversations",
+                json={
+                    "title": "Lock Test",
+                    "model": "pc-model",
+                    "swarm_enabled": True,
+                    "tools_enabled": True,
+                    "auto_approve": True,
+                },
+            ).json()
+            conv = swarm_mgr.store.get_conversation(conv_dict["id"])
+            assert conv is not None
+            run = tc.portal.call(swarm_mgr.start_run, conv)
+
+            coder_a = tc.portal.call(
+                functools.partial(
+                    swarm_mgr.spawn_worker,
+                    run_id=run.id,
+                    conv=conv,
+                    role="CoderA",
+                    task="Edit src/app.py",
+                    model="pc-model",
+                    node_id="pc",
+                    readonly=False,
+                    workspace_mode="shared",
+                    keep_alive=True,
+                )
+            )
+            tc.portal.call(swarm_mgr.wait_agents, run.id, [coder_a.id], 10.0)
+            a_rec = swarm_mgr.store.get_swarm_agent(coder_a.id)
+            assert a_rec is not None and a_rec.status == "waiting"
+            assert a_rec.held_locks == ["src/app.py"]
+
+            # CoderB attempts to edit same path -> rejected with [LOCK CONFLICT] before hitting agent
+            coder_b = tc.portal.call(
+                functools.partial(
+                    swarm_mgr.spawn_worker,
+                    run_id=run.id,
+                    conv=conv,
+                    role="CoderB",
+                    task="Also edit src/app.py",
+                    model="pc-model",
+                    node_id="pc",
+                    readonly=False,
+                    workspace_mode="shared",
+                    keep_alive=False,
+                )
+            )
+            tc.portal.call(swarm_mgr.wait_agents, run.id, [coder_b.id], 10.0)
+            b_rec = swarm_mgr.store.get_swarm_agent(coder_b.id)
+            assert b_rec is not None and "[LOCK CONFLICT]" in b_rec.result
+            assert "@CoderA" in b_rec.result
+            assert len(tool_calls_seen) == 1  # only CoderA reached /tools/execute
+
+            # finish_run releases CoderA's locks cleanly
+            tc.portal.call(swarm_mgr.finish_run, run.id, "done")
+            a_done = swarm_mgr.store.get_swarm_agent(coder_a.id)
+            assert a_done is not None and a_done.held_locks == []
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        th.join(timeout=2.0)
+
+
+def test_swarm_worktree_aggregation_merge_and_discard_routes(tmp_path: Path) -> None:
+    created_wts: list[str] = []
+    merged_wts: list[str] = []
+    deleted_wts: list[str] = []
+
+    class _WtAgentHandler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            if self.path.startswith("/workspace/worktree/diff"):
+                aid = self.path.split("agent_id=")[-1].split("&")[0]
+                payload = json.dumps(
+                    {
+                        "ok": True,
+                        "agent_id": aid,
+                        "worktree_subpath": f".splitch-worktrees/{aid}",
+                        "branch": f"splitch/swarm-run-{aid}",
+                        "files": [
+                            {"path": "shared.py", "status": "M", "additions": 3, "deletions": 1},
+                            {"path": f"only_{aid}.py", "status": "A", "additions": 5, "deletions": 0},
+                        ],
+                        "diff": f"diff --git a/shared.py b/shared.py\n+change by {aid}",
+                    }
+                ).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+                return
+            self.send_response(404)
+            self.end_headers()
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length") or "0")
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            if self.path == "/workspace/worktree/create":
+                aid = body["agent_id"]
+                created_wts.append(aid)
+                payload = json.dumps(
+                    {
+                        "ok": True,
+                        "agent_id": aid,
+                        "worktree_subpath": f".splitch-worktrees/{aid}",
+                        "branch": f"splitch/swarm-run-{aid}",
+                    }
+                ).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+                return
+            if self.path == "/workspace/worktree/merge":
+                aid = body["agent_id"]
+                merged_wts.append(aid)
+                payload = json.dumps({"ok": True, "agent_id": aid, "detail": "Merged"}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+                return
+            sse = b'data: {"choices": [{"delta": {"content": "wt done"}}]}\n\ndata: [DONE]\n\n'
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(sse)))
+            self.end_headers()
+            self.wfile.write(sse)
+
+        def do_DELETE(self) -> None:
+            if self.path.startswith("/workspace/worktree/"):
+                aid = self.path.split("/workspace/worktree/")[-1].split("?")[0]
+                deleted_wts.append(aid)
+                payload = json.dumps({"ok": True, "agent_id": aid, "detail": "Removed"}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+                return
+            self.send_response(404)
+            self.end_headers()
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _WtAgentHandler)
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    try:
+        url = f"http://{srv.server_address[0]}:{srv.server_address[1]}"
+        cluster = ClusterState(SplitchConfig(), data_dir=tmp_path)
+        cluster.nodes["pc"] = _make_node("pc", url, "pc-model")
+        app = _make_chat_app(cluster, tmp_path)
+        swarm_mgr: SwarmManager = app.state.swarm_mgr
+        with TestClient(app) as tc:
+            conv_dict = tc.post(
+                "/api/chat/conversations",
+                json={"title": "WT Swarm", "model": "pc-model", "swarm_enabled": True},
+            ).json()
+            conv = swarm_mgr.store.get_conversation(conv_dict["id"])
+            assert conv is not None
+            run = tc.portal.call(swarm_mgr.start_run, conv)
+            w1 = tc.portal.call(
+                functools.partial(
+                    swarm_mgr.spawn_worker,
+                    run_id=run.id,
+                    conv=conv,
+                    role="WtOne",
+                    task="Edit in worktree 1",
+                    model="pc-model",
+                    node_id="pc",
+                    readonly=False,
+                    workspace_mode="worktree",
+                )
+            )
+            w2 = tc.portal.call(
+                functools.partial(
+                    swarm_mgr.spawn_worker,
+                    run_id=run.id,
+                    conv=conv,
+                    role="WtTwo",
+                    task="Edit in worktree 2",
+                    model="pc-model",
+                    node_id="pc",
+                    readonly=False,
+                    workspace_mode="worktree",
+                )
+            )
+            tc.portal.call(swarm_mgr.wait_agents, run.id, [w1.id, w2.id], 10.0)
+            assert set(created_wts) == {w1.id, w2.id}
+
+            r_sum = tc.get(f"/api/chat/swarm/{run.id}/worktrees")
+            assert r_sum.status_code == 200
+            items = r_sum.json()["items"]
+            assert len(items) == 2
+            assert all("shared.py" in it["overlaps"] for it in items)
+
+            r_m = tc.post(f"/api/chat/swarm/{run.id}/worktrees/{w1.id}/merge")
+            assert r_m.status_code == 200 and r_m.json()["ok"] is True
+            assert merged_wts == [w1.id]
+
+            r_d = tc.delete(f"/api/chat/swarm/{run.id}/worktrees/{w2.id}")
+            assert r_d.status_code == 200 and r_d.json()["ok"] is True
+            assert deleted_wts == [w2.id]
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        th.join(timeout=2.0)

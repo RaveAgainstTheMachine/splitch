@@ -45,6 +45,8 @@ import type {
   SwarmBoardPostKind,
   SwarmRunRecord,
   SwarmWorkerMessage,
+  SwarmWorktreeSummaryItem,
+  SwarmWorktreeSummaryResponse,
   ToolCallRecord,
   WorkspaceDirListing,
   WorkspaceFileContent
@@ -114,6 +116,8 @@ export function ChatTab({
   const [swarmBoardPosts, setSwarmBoardPosts] = useState<SwarmBoardPost[]>([]);
   const [swarmWsConnected, setSwarmWsConnected] = useState(false);
   const [swarmPulseAgents, setSwarmPulseAgents] = useState<Record<string, boolean>>({});
+  const [worktreeItems, setWorktreeItems] = useState<SwarmWorktreeSummaryItem[]>([]);
+  const [worktreeLoading, setWorktreeLoading] = useState(false);
   const swarmDefaultAppliedRef = useRef(false);
 
   const latestSwarmRun = swarmRuns.length > 0 ? swarmRuns[swarmRuns.length - 1] : null;
@@ -209,6 +213,59 @@ export function ChatTab({
       ws.close();
     };
   }, [activeTileRunId]);
+
+  const fetchWorktrees = async (runId: string) => {
+    setWorktreeLoading(true);
+    try {
+      const res = await fetch(`/api/chat/swarm/${runId}/worktrees`);
+      if (res.ok) {
+        const data = (await res.json()) as SwarmWorktreeSummaryResponse;
+        setWorktreeItems(data.items ?? []);
+      }
+    } catch {
+      // ignore transient errors
+    } finally {
+      setWorktreeLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!activeTileRunId) {
+      setWorktreeItems([]);
+      return;
+    }
+    void fetchWorktrees(activeTileRunId);
+  }, [activeTileRunId]);
+
+  const handleMergeWorktree = async (agentId: string) => {
+    if (!latestSwarmRun) return;
+    const res = await fetch(
+      `/api/chat/swarm/${latestSwarmRun.id}/worktrees/${agentId}/merge`,
+      { method: "POST" }
+    );
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok || body.ok === false) {
+      const conflictNote =
+        Array.isArray(body.conflicts) && body.conflicts.length > 0
+          ? ` Conflicts: ${body.conflicts.join(", ")}`
+          : "";
+      throw new Error((body.detail || `HTTP ${res.status}`) + conflictNote);
+    }
+    await fetchWorktrees(latestSwarmRun.id);
+  };
+
+  const handleDiscardWorktree = async (agentId: string) => {
+    if (!latestSwarmRun) return;
+    const res = await fetch(
+      `/api/chat/swarm/${latestSwarmRun.id}/worktrees/${agentId}`,
+      { method: "DELETE" }
+    );
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok || body.ok === false) {
+      throw new Error(body.detail || `HTTP ${res.status}`);
+    }
+    await fetchWorktrees(latestSwarmRun.id);
+  };
 
   const handleSteerSwarmAgent = async (agentId: string, content: string) => {
     if (!latestSwarmRun) return;
@@ -2121,6 +2178,8 @@ export function ChatTab({
           <SwarmTileGrid
             run={latestSwarmRun}
             posts={swarmBoardPosts}
+            worktreeItems={worktreeItems}
+            worktreeLoading={worktreeLoading}
             liveTextByAgent={swarmLiveText}
             liveReasoningByAgent={swarmLiveReasoning}
             pulseAgentIds={swarmPulseAgents}
@@ -2129,6 +2188,10 @@ export function ChatTab({
             onCancelAgent={handleCancelSwarmAgent}
             onSteerAgent={handleSteerSwarmAgent}
             onPostBoard={handlePostSwarmBoard}
+            onRefreshWorktrees={() => void fetchWorktrees(latestSwarmRun.id)}
+            onMergeWorktree={handleMergeWorktree}
+            onDiscardWorktree={handleDiscardWorktree}
+            onOpenWorktreeDiff={(_wtSub, filePath) => void openWorkspaceDiff(filePath, false)}
           />
         ) : (
           <ChatMessageList

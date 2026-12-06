@@ -3,6 +3,16 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.33.0] - 2026-12-06
+
+### Features (Multi-Agent Swarm Sync & Tiled UI Phase B)
+- **Advisory Per-File Write Locks (`backend/router/swarm.py`, `dashboard/src/components/chat/SwarmTile.tsx`):**
+  - Added run-scoped `file_locks` in `SwarmManager`: `shared` workers acquire locks before `write_file`/`edit_file`, conflicting peers receive deterministic `[LOCK CONFLICT]` errors, `release_lock` tool unlocks explicitly, and locks auto-release on worker completion/cancellation.
+  - Surfaced `held_locks` lock badges and `worktree` badges on `SwarmTile`.
+- **Git Worktree Isolation & Aggregated Merge Review (`backend/agent/workspace_git.py`, `backend/agent/main.py`, `backend/router/chat_api.py`, `dashboard/src/components/chat/SwarmMergeBar.tsx`):**
+  - Added `workspace_mode="worktree"` on `spawn_agent` / `SwarmManager.spawn_worker()`, creating isolated `.splitch-worktrees/<agent_id>` worktrees via `POST /workspace/worktree/create`, `GET /workspace/worktree/diff`, `POST /workspace/worktree/merge` (with conflict detection & clean abort), and `DELETE /workspace/worktree/{agent_id}`.
+  - Added router aggregation `GET /api/chat/swarm/{run_id}/worktrees` (with cross-worker overlap detection), `POST .../merge`, `DELETE .../worktrees/{agent_id}`, and `SwarmMergeBar.tsx` (**Merge Worker** / **Discard Worktree** + per-file diff review).
+
 ## [0.32.1] - 2026-12-06
 
 ### Bug Fix

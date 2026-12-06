@@ -92,6 +92,9 @@ curl -X POST http://localhost:8080/api/nodes \
 | `POST` | `/api/chat/swarms/agents/{agent_id}/cancel` | Cancel an active Swarm worker agent. |
 | `POST` | `/api/chat/swarm/{run_id}/agents/{agent_id}/message` | Steer a waiting or completed Swarm worker agent with a follow-up message. |
 | `GET` / `POST` | `/api/chat/swarm/{run_id}/board` | List or post messages (`update`, `artifact`, `decision`, `blocker`, `handoff`) on the shared swarm blackboard. |
+| `GET` | `/api/chat/swarm/{run_id}/worktrees` | Aggregate modified files, `+N/-M` deltas, and cross-worker file overlaps for `worktree` swarm workers. |
+| `POST` | `/api/chat/swarm/{run_id}/worktrees/{agent_id}/merge` | Merge an isolated worker's git worktree (`squash` or `ff`) back into the main working tree with conflict detection. |
+| `DELETE` | `/api/chat/swarm/{run_id}/worktrees/{agent_id}` | Discard and remove an isolated worker's git worktree and temporary branch. |
 | `WS` | `/ws/swarm/{run_id}` | Multiplexed WebSocket streaming live Swarm worker tokens, tool calls, board posts, and snapshots. |
 | `GET` | `/api/chat/swarms/agents/{agent_id}/messages` | Fetch message/tool transcript for a Swarm worker agent. |
 

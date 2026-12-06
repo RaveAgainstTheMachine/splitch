@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Maximize2, Minimize2, Send, Square } from "lucide-react";
+import { Lock, Maximize2, Minimize2, Send, Square } from "lucide-react";
 import type { SwarmAgentRecord } from "../../types";
 
 export interface SwarmTileProps {
@@ -91,6 +91,20 @@ export function SwarmTile({
           <span className={tileStatusBadge(agent.status)} style={{ fontSize: "0.72rem" }}>
             {agent.status === "blocked" ? agent.phase || "blocked" : agent.status}
           </span>
+          {agent.workspace_mode === "worktree" && (
+            <span className="pill" style={{ fontSize: "0.7rem" }}>
+              worktree
+            </span>
+          )}
+          {(agent.held_locks?.length ?? 0) > 0 && (
+            <span
+              className="pill pill--warn"
+              style={{ fontSize: "0.7rem" }}
+              title={`Locked: ${agent.held_locks?.join(", ")}`}
+            >
+              <Lock size={10} aria-hidden="true" /> {agent.held_locks?.length} lock
+            </span>
+          )}
           {agent.active_tool && (
             <span className="muted" style={{ fontSize: "0.72rem" }}>
               [{agent.active_tool}]

@@ -132,6 +132,8 @@ def _build_test_spa_app(tmp_path: Path) -> tuple[FastAPI, dict]:
 
     mem_store = MemoryStore(data_dir / "chats.db")
     app.state.mem_store = mem_store
+    app.state.cluster = cluster
+    cluster._proxy_client = httpx.AsyncClient()
     chat_router = build_chat_router(cluster, data_dir, skills_dir, memory_store=mem_store)
     app.state.chat_store = ChatStore(data_dir / "chats.db")
     app.state.swarm_mgr = chat_router.swarm_mgr  # type: ignore[attr-defined]
@@ -168,6 +170,29 @@ def _build_test_spa_app(tmp_path: Path) -> tuple[FastAPI, dict]:
             pass
         finally:
             sm.unregister_ws(run_id, websocket)
+
+    wt_state: dict[str, bool] = {"merged": False}
+
+    @app.get("/workspace/worktree/diff")
+    async def mock_wt_diff(subpath: str = "", agent_id: str = ""):
+        return {
+            "ok": True,
+            "agent_id": agent_id,
+            "worktree_subpath": f".splitch-worktrees/{agent_id}",
+            "branch": f"splitch/swarm-e2e-{agent_id}",
+            "files": [] if wt_state["merged"] else [{"path": "app.py", "status": "M", "additions": 2, "deletions": 1}],
+            "diff": "" if wt_state["merged"] else "+print('e2e')",
+        }
+
+    @app.post("/workspace/worktree/merge")
+    async def mock_wt_merge(req: dict):
+        wt_state["merged"] = True
+        return {"ok": True, "agent_id": req.get("agent_id", ""), "detail": "Merged"}
+
+    @app.delete("/workspace/worktree/{agent_id}")
+    async def mock_wt_delete(agent_id: str, subpath: str = ""):
+        wt_state["merged"] = True
+        return {"ok": True, "agent_id": agent_id, "detail": "Removed"}
 
     media_state: dict = {
         "jev_running": True,
@@ -880,15 +905,20 @@ async def test_ui_confirm_delete_trash_bulk_and_pin_e2e(tmp_path: Path) -> None:
                     model="fast",
                     node_id="mac",
                 )
-                chat_store.create_swarm_agent(
+                coder_wt = chat_store.create_swarm_agent(
                     run_id=seeded_run.id,
                     conversation_id=active_id,
                     role="Coder",
                     task="Implement fix",
                     model="heavy",
-                    node_id="pc",
+                    node_id="dual-rig",
+                    workspace_mode="worktree",
                     depends_on=["Researcher"],
                 )
+                chat_store.update_swarm_agent(coder_wt.id, held_locks=["app.py"])
+                # Point dual-rig agent_url at local test server so SwarmMergeBar fetches worktree diff
+                app.state.cluster.nodes["dual-rig"].agent_url = f"http://127.0.0.1:{port}"
+                app.state.cluster.nodes["dual-rig"].online = True
                 await client.post(
                     f"http://127.0.0.1:{port}/api/chat/swarm/{seeded_run.id}/board",
                     json={"content": "Seeded E2E handoff", "kind": "handoff", "mentions": ["Coder"]},
@@ -926,6 +956,20 @@ async def test_ui_confirm_delete_trash_bulk_and_pin_e2e(tmp_path: Path) -> None:
                 )
                 board_res = (await client.get(f"http://127.0.0.1:{port}/api/chat/swarm/{seeded_run.id}/board")).json()
                 assert any(p["content"] == "E2E Board Broadcast" for p in board_res)
+
+                # Verify lock badge, worktree badge, and Swarm Changes Review Bar merge flow
+                await wait_until(
+                    "(document.querySelector('.swarm-tile-grid-shell')?.textContent || '').includes('1 lock') && "
+                    "(document.querySelector('.swarm-merge-bar')?.textContent || '').includes('Swarm Changes Review Bar') && "
+                    "(document.querySelector('.swarm-merge-bar')?.textContent || '').includes('app.py (+2/-1)')"
+                )
+                await eval_js(
+                    "Array.from(document.querySelectorAll('.swarm-merge-bar button'))"
+                    ".find(b => (b.textContent || '').includes('Merge Worker')).click()"
+                )
+                await wait_until(
+                    "(document.querySelector('.swarm-merge-bar')?.textContent || '').includes('Merged worktree')"
+                )
         finally:
             chrome.terminate()
             try:
@@ -935,3 +979,4 @@ async def test_ui_confirm_delete_trash_bulk_and_pin_e2e(tmp_path: Path) -> None:
             chrome_log_fh.close()
             server.should_exit = True
             await asyncio.gather(srv_task, return_exceptions=True)
+            await app.state.cluster._proxy_client.aclose()

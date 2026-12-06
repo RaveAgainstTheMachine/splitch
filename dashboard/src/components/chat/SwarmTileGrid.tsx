@@ -1,11 +1,19 @@
 import { useState } from "react";
 import { LayoutGrid, MessageSquarePlus, X } from "lucide-react";
-import type { SwarmBoardPost, SwarmBoardPostKind, SwarmRunRecord } from "../../types";
+import type {
+  SwarmBoardPost,
+  SwarmBoardPostKind,
+  SwarmRunRecord,
+  SwarmWorktreeSummaryItem
+} from "../../types";
+import { SwarmMergeBar } from "./SwarmMergeBar";
 import { SwarmTile } from "./SwarmTile";
 
 export interface SwarmTileGridProps {
   run: SwarmRunRecord;
   posts: SwarmBoardPost[];
+  worktreeItems?: SwarmWorktreeSummaryItem[];
+  worktreeLoading?: boolean;
   liveTextByAgent: Record<string, string>;
   liveReasoningByAgent: Record<string, string>;
   pulseAgentIds?: Record<string, boolean>;
@@ -14,6 +22,10 @@ export interface SwarmTileGridProps {
   onCancelAgent: (agentId: string) => void;
   onSteerAgent: (agentId: string, content: string) => Promise<void>;
   onPostBoard: (content: string, kind: SwarmBoardPostKind, mentions: string[]) => Promise<void>;
+  onRefreshWorktrees?: () => void;
+  onMergeWorktree?: (agentId: string) => Promise<void>;
+  onDiscardWorktree?: (agentId: string) => Promise<void>;
+  onOpenWorktreeDiff?: (worktreeSubpath: string, filePath: string) => void;
 }
 
 const POST_KINDS: SwarmBoardPostKind[] = ["update", "handoff", "decision", "artifact", "blocker"];
@@ -21,6 +33,8 @@ const POST_KINDS: SwarmBoardPostKind[] = ["update", "handoff", "decision", "arti
 export function SwarmTileGrid({
   run,
   posts,
+  worktreeItems = [],
+  worktreeLoading = false,
   liveTextByAgent,
   liveReasoningByAgent,
   pulseAgentIds = {},
@@ -28,7 +42,11 @@ export function SwarmTileGrid({
   onClose,
   onCancelAgent,
   onSteerAgent,
-  onPostBoard
+  onPostBoard,
+  onRefreshWorktrees,
+  onMergeWorktree,
+  onDiscardWorktree,
+  onOpenWorktreeDiff
 }: SwarmTileGridProps) {
   const [maximizedId, setMaximizedId] = useState<string | null>(null);
   const [boardOpen, setBoardOpen] = useState(true);
@@ -198,6 +216,17 @@ export function SwarmTileGrid({
           </div>
         )}
       </section>
+
+      {worktreeItems.length > 0 && onRefreshWorktrees && onMergeWorktree && onDiscardWorktree && onOpenWorktreeDiff && (
+        <SwarmMergeBar
+          items={worktreeItems}
+          loading={worktreeLoading}
+          onRefresh={onRefreshWorktrees}
+          onMerge={onMergeWorktree}
+          onDiscard={onDiscardWorktree}
+          onOpenFileDiff={onOpenWorktreeDiff}
+        />
+      )}
 
       {peerStrip.length > 0 && (
         <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap" }}>

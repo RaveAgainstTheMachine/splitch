@@ -28,6 +28,7 @@ from backend.shared.models import (
     SwarmBoardPost,
     SwarmRunRecord,
     SwarmWorkerMessage,
+    WorkspaceMode,
 )
 from backend.shared.secrets import sign_tool_approval_ed25519
 
@@ -76,6 +77,22 @@ SWARM_BOARD_TOOLS_SCHEMA: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "release_lock",
+            "description": "Release an advisory file write lock held by you in shared workspace mode.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Workspace-relative file path to unlock (omit to release all locks).",
+                    }
+                },
+            },
+        },
+    },
 ]
 
 _SSE_TO_WS_EVENT: dict[str, str] = {
@@ -115,8 +132,72 @@ class SwarmManager:
         self._run_convs: dict[str, ConversationSummary] = {}
         self._run_mcps: dict[str, tuple[dict[str, McpServerConfig], list[dict[str, Any]]]] = {}
         self._node_sems: dict[str, asyncio.Semaphore] = {}
+        self._file_locks: dict[str, dict[str, str]] = {}
         self._sem_limit: int = 0
         self._sem: asyncio.Semaphore | None = None
+
+    @staticmethod
+    def _norm_lock_path(raw_path: str) -> str:
+        return (raw_path or "").replace("\\", "/").strip().lstrip("./").lstrip("/")
+
+    def _resolve_exec_node(self, agent: SwarmAgentRecord, conv: ConversationSummary) -> Any:
+        pref_id = agent.node_id or conv.exec_node
+        exec_node = self.cluster.nodes.get(pref_id) if pref_id else None
+        if exec_node is None or not exec_node.online:
+            exec_node = next(
+                (
+                    n
+                    for n in self.cluster.nodes.values()
+                    if n.online and n.telemetry and n.telemetry.tools_enabled
+                ),
+                next((n for n in self.cluster.nodes.values() if n.online), None),
+            )
+        return exec_node
+
+    async def acquire_file_lock(
+        self, run_id: str, agent_id: str, raw_path: str
+    ) -> tuple[bool, SwarmAgentRecord | None]:
+        norm = self._norm_lock_path(raw_path)
+        if not norm:
+            return True, None
+        locks = self._file_locks.setdefault(run_id, {})
+        owner_id = locks.get(norm)
+        if owner_id and owner_id != agent_id:
+            owner = await asyncio.to_thread(self.store.get_swarm_agent, owner_id)
+            if owner and owner.status in (
+                "queued",
+                "running",
+                "waiting",
+                "blocked",
+                "waiting_approval",
+            ):
+                return False, owner
+        locks[norm] = agent_id
+        held = sorted(p for p, oid in locks.items() if oid == agent_id)
+        await self._update_and_emit(agent_id, run_id, held_locks=held)
+        return True, None
+
+    async def release_file_locks(
+        self, run_id: str, agent_id: str, raw_path: str | None = None
+    ) -> list[str]:
+        locks = self._file_locks.get(run_id)
+        if not locks:
+            return []
+        released: list[str] = []
+        if raw_path:
+            norm = self._norm_lock_path(raw_path)
+            if locks.get(norm) == agent_id:
+                locks.pop(norm, None)
+                released.append(norm)
+        else:
+            for p, oid in list(locks.items()):
+                if oid == agent_id:
+                    locks.pop(p, None)
+                    released.append(p)
+        if released:
+            held = sorted(p for p, oid in locks.items() if oid == agent_id)
+            await self._update_and_emit(agent_id, run_id, held_locks=held)
+        return released
 
     def _get_semaphore(self) -> asyncio.Semaphore:
         limit = max(1, min(6, int(self.cluster.config.router.max_parallel_agents)))
@@ -232,6 +313,7 @@ class SwarmManager:
         model: str = "auto",
         node_id: str = "",
         readonly: bool = True,
+        workspace_mode: WorkspaceMode = "shared",
         depends_on: list[str] | None = None,
         keep_alive: bool = False,
         mcp_map: dict[str, McpServerConfig] | None = None,
@@ -249,6 +331,7 @@ class SwarmManager:
             model=(model or "auto").strip() or "auto",
             node_id=(node_id or "").strip(),
             readonly=bool(readonly),
+            workspace_mode=workspace_mode,
             depends_on=depends_on,
             max_rounds=max_rounds,
         )
@@ -292,6 +375,8 @@ class SwarmManager:
         ev = self._ready_events.get(agent_id)
         if ev is not None:
             ev.set()
+        if rec:
+            await self.release_file_locks(rec.run_id, agent_id)
         return rec
 
     async def cancel_run(self, run_id: str) -> None:
@@ -452,6 +537,11 @@ class SwarmManager:
                 kind=(str(parsed_args.get("kind") or "").strip() or None),
             )
             return True, json.dumps([p.model_dump(mode="json") for p in posts]), {}
+        if t_name == "release_lock":
+            released = await self.release_file_locks(
+                agent.run_id, agent.id, str(parsed_args.get("path") or "").strip() or None
+            )
+            return True, json.dumps({"ok": True, "released": released}), {}
         if t_name == "web_search":
             ok, out = await execute_web_search(
                 str(parsed_args.get("query", "")),
@@ -461,6 +551,21 @@ class SwarmManager:
         if t_name == "web_fetch":
             ok, out = await execute_web_fetch(str(parsed_args.get("url", "")))
             return ok, out, {}
+        target_subpath = agent.worktree_subpath or conv.workspace_subpath
+
+        if agent.workspace_mode == "shared" and t_name in ("write_file", "edit_file"):
+            lock_path = str(parsed_args.get("path") or "").strip()
+            ok_lock, owner = await self.acquire_file_lock(agent.run_id, agent.id, lock_path)
+            if not ok_lock:
+                norm_p = self._norm_lock_path(lock_path)
+                owner_role = owner.role if owner else "peer"
+                owner_id = owner.id if owner else "unknown"
+                return (
+                    False,
+                    f"[LOCK CONFLICT] '{norm_p}' is currently locked by @{owner_role} ({owner_id}). Coordinate via board_post before editing.",
+                    {},
+                )
+
         if t_name.startswith("mcp__"):
             parts = t_name.split("__", 2)
             srv_id = parts[1] if len(parts) == 3 else ""
@@ -469,22 +574,13 @@ class SwarmManager:
             if not srv_cfg:
                 return False, f"MCP server '{srv_id}' not enabled for this chat.", {}
             out = await self._call_mcp_tool(
-                srv_cfg, real_tool, parsed_args, conv.workspace_subpath, vault=self.cluster.vault
+                srv_cfg, real_tool, parsed_args, target_subpath, vault=self.cluster.vault
             )
             return (not out.startswith("MCP error:")), out, {}
 
-        pref_id = agent.node_id or conv.exec_node
-        exec_node = self.cluster.nodes.get(pref_id) if pref_id else None
-        if exec_node is None or not exec_node.online:
-            exec_node = next(
-                (
-                    n
-                    for n in self.cluster.nodes.values()
-                    if n.online and n.telemetry and n.telemetry.tools_enabled
-                ),
-                next((n for n in self.cluster.nodes.values() if n.online), None),
-            )
+        exec_node = self._resolve_exec_node(agent, conv)
         if not exec_node or not exec_node.online:
+            pref_id = agent.node_id or conv.exec_node
             return False, f"Execution node '{pref_id or 'auto'}' is offline.", {}
 
         try:
@@ -498,7 +594,7 @@ class SwarmManager:
                     self.cluster.router_private_key,
                     t_name,
                     parsed_args,
-                    conv.workspace_subpath,
+                    target_subpath,
                     nonce=approval_nonce,
                 )
                 tool_headers["X-Splitch-Approval-Ts"] = ts_hdr
@@ -508,7 +604,7 @@ class SwarmManager:
                 json={
                     "tool": t_name,
                     "arguments": parsed_args,
-                    "workspace_subpath": conv.workspace_subpath,
+                    "workspace_subpath": target_subpath,
                 },
                 headers=tool_headers,
                 auth=self.cluster.agent_auth(),
@@ -540,6 +636,32 @@ class SwarmManager:
     ) -> None:
         run_id = agent.run_id
         try:
+            if agent.workspace_mode == "worktree" and not agent.worktree_subpath:
+                exec_node = self._resolve_exec_node(agent, conv)
+                if not exec_node or not exec_node.online:
+                    raise RuntimeError("No online execution node available to create git worktree")
+                wt_resp = await self.cluster.proxy_client.post(
+                    f"{exec_node.agent_url}/workspace/worktree/create",
+                    json={
+                        "subpath": conv.workspace_subpath,
+                        "agent_id": agent.id,
+                        "run_id": run_id,
+                    },
+                    auth=self.cluster.agent_auth(),
+                    timeout=15.0,
+                )
+                if wt_resp.status_code >= 400:
+                    raise RuntimeError(f"Worktree creation failed HTTP {wt_resp.status_code}: {wt_resp.text[:200]}")
+                wt_body = wt_resp.json()
+                if not wt_body.get("ok"):
+                    raise RuntimeError(str(wt_body.get("detail") or "Worktree creation failed"))
+                wt_sub = str(wt_body.get("worktree_subpath") or "")
+                updated_ag = await self._update_and_emit(
+                    agent.id, run_id, worktree_subpath=wt_sub
+                )
+                if updated_ag is not None:
+                    agent = updated_ag
+
             tools_payload: list[dict[str, Any]] = list(SWARM_BOARD_TOOLS_SCHEMA)
             if conv.tools_enabled:
                 for schema in WORKSPACE_TOOLS_SCHEMA:
@@ -712,6 +834,8 @@ class SwarmManager:
             await self._update_and_emit(
                 agent.id, run_id, status="error", phase="error", active_tool=None, error=str(exc)
             )
+        finally:
+            await self.release_file_locks(run_id, agent.id)
 
     async def _run_single_turn(
         self,

@@ -82,8 +82,12 @@ from backend.shared.models import (
     SwarmBoardPostCreate,
     SwarmRunRecord,
     SwarmWorkerMessage,
+    SwarmWorktreeSummaryItem,
+    SwarmWorktreeSummaryResponse,
     TraceEntry,
     WorkspaceScopeUpdate,
+    WorktreeActionResponse,
+    WorktreeDiffResponse,
 )
 from backend.shared.secrets import sign_tool_approval_ed25519
 from backend.shared.security import sign_tool_approval
@@ -211,6 +215,93 @@ def build_chat_router(
             kind=req.kind,
             mentions=req.mentions,
         )
+
+    @router.get("/swarm/{run_id}/worktrees", response_model=SwarmWorktreeSummaryResponse)
+    async def list_swarm_worktrees(run_id: str) -> SwarmWorktreeSummaryResponse:
+        agents = await asyncio.to_thread(store.list_swarm_agents, run_id)
+        wt_agents = [a for a in agents if a.workspace_mode == "worktree"]
+        if not wt_agents:
+            return SwarmWorktreeSummaryResponse(run_id=run_id, items=[])
+        conv = await asyncio.to_thread(store.get_conversation, wt_agents[0].conversation_id)
+        base_subpath = conv.workspace_subpath if conv else ""
+        items: list[SwarmWorktreeSummaryItem] = []
+        path_counts: dict[str, int] = {}
+        for ag in wt_agents:
+            exec_node = swarm_mgr._resolve_exec_node(ag, conv) if conv else None
+            if exec_node is None or not exec_node.online:
+                continue
+            try:
+                r = await cluster.proxy_client.get(
+                    f"{exec_node.agent_url}/workspace/worktree/diff",
+                    params={"subpath": base_subpath, "agent_id": ag.id},
+                    auth=cluster.agent_auth(),
+                    timeout=10.0,
+                )
+                if r.status_code == 200:
+                    d = WorktreeDiffResponse.model_validate(r.json())
+                    for f in d.files:
+                        path_counts[f.path] = path_counts.get(f.path, 0) + 1
+                    items.append(
+                        SwarmWorktreeSummaryItem(
+                            agent_id=ag.id,
+                            role=ag.role,
+                            node_id=ag.node_id,
+                            worktree_subpath=d.worktree_subpath or ag.worktree_subpath,
+                            branch=d.branch,
+                            files=d.files,
+                            diff=d.diff,
+                        )
+                    )
+            except (httpx.HTTPError, ValueError):
+                continue
+        for item in items:
+            item.overlaps = [f.path for f in item.files if path_counts.get(f.path, 0) > 1]
+        return SwarmWorktreeSummaryResponse(run_id=run_id, items=items)
+
+    @router.post("/swarm/{run_id}/worktrees/{agent_id}/merge", response_model=WorktreeActionResponse)
+    async def merge_swarm_worktree(
+        run_id: str, agent_id: str, strategy: str = "squash"
+    ) -> WorktreeActionResponse:
+        ag = await asyncio.to_thread(store.get_swarm_agent, agent_id)
+        if ag is None or ag.run_id != run_id:
+            raise HTTPException(status_code=404, detail="Swarm agent not found in run")
+        conv = await asyncio.to_thread(store.get_conversation, ag.conversation_id)
+        if conv is None:
+            raise HTTPException(status_code=404, detail="Conversation not found")
+        exec_node = swarm_mgr._resolve_exec_node(ag, conv)
+        if exec_node is None or not exec_node.online:
+            raise HTTPException(status_code=503, detail="Execution node offline")
+        strat = "ff" if strategy == "ff" else "squash"
+        r = await cluster.proxy_client.post(
+            f"{exec_node.agent_url}/workspace/worktree/merge",
+            json={"subpath": conv.workspace_subpath, "agent_id": ag.id, "strategy": strat},
+            auth=cluster.agent_auth(),
+            timeout=15.0,
+        )
+        if r.status_code >= 400:
+            raise HTTPException(status_code=r.status_code, detail=r.text[:300])
+        return WorktreeActionResponse.model_validate(r.json())
+
+    @router.delete("/swarm/{run_id}/worktrees/{agent_id}", response_model=WorktreeActionResponse)
+    async def delete_swarm_worktree(run_id: str, agent_id: str) -> WorktreeActionResponse:
+        ag = await asyncio.to_thread(store.get_swarm_agent, agent_id)
+        if ag is None or ag.run_id != run_id:
+            raise HTTPException(status_code=404, detail="Swarm agent not found in run")
+        conv = await asyncio.to_thread(store.get_conversation, ag.conversation_id)
+        if conv is None:
+            raise HTTPException(status_code=404, detail="Conversation not found")
+        exec_node = swarm_mgr._resolve_exec_node(ag, conv)
+        if exec_node is None or not exec_node.online:
+            raise HTTPException(status_code=503, detail="Execution node offline")
+        r = await cluster.proxy_client.delete(
+            f"{exec_node.agent_url}/workspace/worktree/{ag.id}",
+            params={"subpath": conv.workspace_subpath},
+            auth=cluster.agent_auth(),
+            timeout=15.0,
+        )
+        if r.status_code >= 400:
+            raise HTTPException(status_code=r.status_code, detail=r.text[:300])
+        return WorktreeActionResponse.model_validate(r.json())
 
     @router.post("/conversations/bulk-delete", response_model=ConversationBulkResponse)
     async def bulk_delete_conversations(
@@ -1032,6 +1123,11 @@ def build_chat_router(
                                     model=str(parsed_args.get("model") or "auto"),
                                     node_id=str(parsed_args.get("node_id") or ""),
                                     readonly=bool(parsed_args.get("readonly", True)),
+                                    workspace_mode=(
+                                        "worktree"
+                                        if parsed_args.get("workspace_mode") == "worktree"
+                                        else "shared"
+                                    ),
                                     depends_on=[
                                         str(d)
                                         for d in (parsed_args.get("depends_on") or [])

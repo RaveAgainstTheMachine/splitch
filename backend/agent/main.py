@@ -106,14 +106,18 @@ from backend.agent.tools import (
     run_sandboxed_shell_command,
 )
 from backend.agent.workspace_git import (
+    create_git_worktree,
     get_git_diff,
     get_git_status,
+    get_worktree_diff,
     git_commit,
     git_discard_paths,
     git_stage_paths,
     git_unstage_paths,
     list_workspace_tree,
+    merge_git_worktree,
     read_workspace_file,
+    remove_git_worktree,
 )
 from backend.router.config import default_data_root
 from backend.shared.engines import (
@@ -170,6 +174,10 @@ from backend.shared.models import (
     WorkspaceDirListing,
     WorkspaceFileContent,
     WorkspaceTreeListing,
+    WorktreeActionResponse,
+    WorktreeCreateRequest,
+    WorktreeDiffResponse,
+    WorktreeMergeRequest,
 )
 from backend.shared.secrets import (
     load_ed25519_public_key,
@@ -1585,6 +1593,36 @@ async def post_workspace_git_discard(req: GitPathsRequest) -> GitActionResponse:
 async def post_workspace_git_commit(req: GitCommitRequest) -> GitActionResponse:
     _require_tools_enabled()
     return await asyncio.to_thread(git_commit, WORKSPACE_ROOT, req.subpath, req.message)
+
+
+@app.post("/workspace/worktree/create", response_model=WorktreeActionResponse)
+async def post_workspace_worktree_create(req: WorktreeCreateRequest) -> WorktreeActionResponse:
+    _require_tools_enabled()
+    return await asyncio.to_thread(
+        create_git_worktree, WORKSPACE_ROOT, req.subpath, req.agent_id, req.run_id
+    )
+
+
+@app.get("/workspace/worktree/diff", response_model=WorktreeDiffResponse)
+async def get_workspace_worktree_diff(
+    subpath: str = "", agent_id: str = ""
+) -> WorktreeDiffResponse:
+    _require_tools_enabled()
+    return await asyncio.to_thread(get_worktree_diff, WORKSPACE_ROOT, subpath, agent_id)
+
+
+@app.post("/workspace/worktree/merge", response_model=WorktreeActionResponse)
+async def post_workspace_worktree_merge(req: WorktreeMergeRequest) -> WorktreeActionResponse:
+    _require_tools_enabled()
+    return await asyncio.to_thread(
+        merge_git_worktree, WORKSPACE_ROOT, req.subpath, req.agent_id, req.strategy
+    )
+
+
+@app.delete("/workspace/worktree/{agent_id}", response_model=WorktreeActionResponse)
+async def delete_workspace_worktree(agent_id: str, subpath: str = "") -> WorktreeActionResponse:
+    _require_tools_enabled()
+    return await asyncio.to_thread(remove_git_worktree, WORKSPACE_ROOT, subpath, agent_id)
 
 
 @app.post("/tools/execute", response_model=ToolExecResponse)

@@ -678,6 +678,7 @@ SwarmAgentStatus = Literal[
     "queued", "running", "waiting", "blocked", "waiting_approval", "done", "error", "cancelled"
 ]
 SwarmBoardPostKind = Literal["update", "artifact", "decision", "blocker", "handoff"]
+WorkspaceMode = Literal["shared", "worktree"]
 
 
 class SwarmAgentRecord(BaseModel):
@@ -689,6 +690,8 @@ class SwarmAgentRecord(BaseModel):
     model: str = "auto"
     node_id: str = ""
     readonly: bool = True
+    workspace_mode: WorkspaceMode = "shared"
+    worktree_subpath: str = ""
     depends_on: list[str] = Field(default_factory=list)
     held_locks: list[str] = Field(default_factory=list)
     status: SwarmAgentStatus = "queued"
@@ -701,6 +704,60 @@ class SwarmAgentRecord(BaseModel):
     tokens_per_sec: float | None = None
     created_at: float
     updated_at: float
+
+
+class WorktreeCreateRequest(BaseModel):
+    subpath: str = ""
+    agent_id: str
+    run_id: str = ""
+
+
+class WorktreeMergeRequest(BaseModel):
+    subpath: str = ""
+    agent_id: str
+    strategy: Literal["ff", "squash"] = "squash"
+
+
+class WorktreeFileDelta(BaseModel):
+    path: str
+    status: str = "M"
+    additions: int = 0
+    deletions: int = 0
+
+
+class WorktreeDiffResponse(BaseModel):
+    ok: bool = True
+    agent_id: str = ""
+    worktree_subpath: str = ""
+    branch: str = ""
+    files: list[WorktreeFileDelta] = Field(default_factory=list)
+    diff: str = ""
+    detail: str = ""
+
+
+class WorktreeActionResponse(BaseModel):
+    ok: bool = True
+    agent_id: str = ""
+    worktree_subpath: str = ""
+    branch: str = ""
+    conflicts: list[str] = Field(default_factory=list)
+    detail: str = ""
+
+
+class SwarmWorktreeSummaryItem(BaseModel):
+    agent_id: str
+    role: str
+    node_id: str = ""
+    worktree_subpath: str = ""
+    branch: str = ""
+    files: list[WorktreeFileDelta] = Field(default_factory=list)
+    diff: str = ""
+    overlaps: list[str] = Field(default_factory=list)
+
+
+class SwarmWorktreeSummaryResponse(BaseModel):
+    run_id: str
+    items: list[SwarmWorktreeSummaryItem] = Field(default_factory=list)
 
 
 class SwarmBoardPost(BaseModel):

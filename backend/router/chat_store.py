@@ -276,6 +276,11 @@ SWARM_TOOLS_SCHEMA: list[dict[str, Any]] = [
                         "type": "boolean",
                         "description": "If true, worker transitions to 'waiting' after finishing so it can be steered via board @mentions or user messages.",
                     },
+                    "workspace_mode": {
+                        "type": "string",
+                        "enum": ["shared", "worktree"],
+                        "description": "Use 'worktree' for isolated git worktree editing without file collisions; 'shared' (default) uses advisory file locks.",
+                    },
                 },
                 "required": ["role", "task"],
             },
@@ -400,6 +405,8 @@ class ChatStore:
                     model TEXT NOT NULL DEFAULT 'auto',
                     node_id TEXT NOT NULL DEFAULT '',
                     readonly INTEGER NOT NULL DEFAULT 1,
+                    workspace_mode TEXT NOT NULL DEFAULT 'shared',
+                    worktree_subpath TEXT NOT NULL DEFAULT '',
                     depends_on_json TEXT NOT NULL DEFAULT '[]',
                     held_locks_json TEXT NOT NULL DEFAULT '[]',
                     status TEXT NOT NULL DEFAULT 'queued',
@@ -464,6 +471,14 @@ class ChatStore:
             if "held_locks_json" not in sa_cols:
                 conn.execute(
                     "ALTER TABLE swarm_agents ADD COLUMN held_locks_json TEXT NOT NULL DEFAULT '[]'"
+                )
+            if "workspace_mode" not in sa_cols:
+                conn.execute(
+                    "ALTER TABLE swarm_agents ADD COLUMN workspace_mode TEXT NOT NULL DEFAULT 'shared'"
+                )
+            if "worktree_subpath" not in sa_cols:
+                conn.execute(
+                    "ALTER TABLE swarm_agents ADD COLUMN worktree_subpath TEXT NOT NULL DEFAULT ''"
                 )
             if "swarm_enabled" not in cols:
                 conn.execute(
@@ -827,6 +842,12 @@ class ChatStore:
             model=row["model"],
             node_id=row["node_id"],
             readonly=bool(row["readonly"]),
+            workspace_mode=(
+                "worktree"
+                if rdict.get("workspace_mode") == "worktree"
+                else "shared"
+            ),
+            worktree_subpath=str(rdict.get("worktree_subpath") or ""),
             depends_on=json.loads(rdict.get("depends_on_json") or "[]"),
             held_locks=json.loads(rdict.get("held_locks_json") or "[]"),
             status=row["status"],
@@ -910,12 +931,15 @@ class ChatStore:
         model: str = "auto",
         node_id: str = "",
         readonly: bool = True,
+        workspace_mode: str = "shared",
+        worktree_subpath: str = "",
         depends_on: list[str] | None = None,
         max_rounds: int = 8,
     ) -> SwarmAgentRecord:
         now = time.time()
         agent_id = uuid.uuid4().hex[:12]
         deps = [str(d).strip() for d in (depends_on or []) if str(d).strip()]
+        ws_mode = "worktree" if workspace_mode == "worktree" else "shared"
         init_status = "blocked" if deps else "queued"
         init_phase = f"blocked by {', '.join(deps[:3])}" if deps else "queued"
         with self._connect() as conn:
@@ -923,9 +947,10 @@ class ChatStore:
                 """
                 INSERT INTO swarm_agents
                 (id, run_id, conversation_id, role, task, model, node_id, readonly,
-                 depends_on_json, held_locks_json, status, round, max_rounds, phase,
-                 active_tool, result, error, tokens_per_sec, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, 0, ?, ?, NULL, '', NULL, NULL, ?, ?)
+                 workspace_mode, worktree_subpath, depends_on_json, held_locks_json, status,
+                 round, max_rounds, phase, active_tool, result, error, tokens_per_sec,
+                 created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, 0, ?, ?, NULL, '', NULL, NULL, ?, ?)
                 """,
                 (
                     agent_id,
@@ -936,6 +961,8 @@ class ChatStore:
                     model,
                     node_id,
                     int(readonly),
+                    ws_mode,
+                    worktree_subpath,
                     json.dumps(deps),
                     init_status,
                     max_rounds,
@@ -953,6 +980,8 @@ class ChatStore:
         allowed = {
             "model",
             "node_id",
+            "workspace_mode",
+            "worktree_subpath",
             "status",
             "round",
             "max_rounds",

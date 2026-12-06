@@ -10,6 +10,7 @@ Security invariants:
 from __future__ import annotations
 
 import contextlib
+import re
 import subprocess
 from pathlib import Path
 
@@ -24,6 +25,9 @@ from backend.shared.models import (
     WorkspaceFileContent,
     WorkspaceTreeEntry,
     WorkspaceTreeListing,
+    WorktreeActionResponse,
+    WorktreeDiffResponse,
+    WorktreeFileDelta,
 )
 
 MAX_FILE_READ_BYTES = 256 * 1024  # 256 KB cap
@@ -310,3 +314,259 @@ def git_commit(workspace_root: str, subpath: str, message: str) -> GitActionResp
         return GitActionResponse(ok=False, output=out.strip(), error=err.strip() or "git commit failed")
     _, sha, _ = _run_git(ws_root, ["rev-parse", "--short", "HEAD"])
     return GitActionResponse(ok=True, output=out.strip(), commit_sha=sha.strip())
+
+
+_WORKTREE_AGENT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
+
+
+def _validate_worktree_agent_id(agent_id: str) -> str:
+    clean = (agent_id or "").strip()
+    if not _WORKTREE_AGENT_ID_RE.fullmatch(clean):
+        raise HTTPException(status_code=400, detail=f"Invalid agent_id for worktree: {agent_id!r}")
+    return clean
+
+
+def _worktree_paths(
+    workspace_root: str, subpath: str, agent_id: str
+) -> tuple[Path, Path, str, str]:
+    base_root = Path(workspace_root).resolve()
+    ws_root, _ = resolve_workspace_path(workspace_root, subpath, ".")
+    clean_id = _validate_worktree_agent_id(agent_id)
+    rc, top_out, err = _run_git(ws_root, ["rev-parse", "--show-toplevel"])
+    if rc != 0 or not top_out.strip():
+        raise HTTPException(status_code=400, detail=err.strip() or "Workspace is not a git repository")
+    wt_root = (ws_root / ".splitch-worktrees" / clean_id).resolve()
+    if not wt_root.is_relative_to(base_root):
+        raise HTTPException(status_code=403, detail="Worktree path escapes workspace root")
+    wt_subpath = str(wt_root.relative_to(base_root)).replace("\\", "/")
+    return ws_root, wt_root, wt_subpath, clean_id
+
+
+def _find_worktree_branch(ws_root: Path, wt_root: Path, agent_id: str) -> str:
+    rc, wt_list, _ = _run_git(ws_root, ["worktree", "list", "--porcelain"])
+    if rc == 0:
+        cur_path = ""
+        for line in wt_list.splitlines():
+            if line.startswith("worktree "):
+                cur_path = line[9:].strip()
+            elif line.startswith("branch refs/heads/") and Path(cur_path).resolve() == wt_root:
+                return line[len("branch refs/heads/") :].strip()
+    rc_b, b_out, _ = _run_git(ws_root, ["branch", "--list", f"splitch/swarm-*-{agent_id}"])
+    if rc_b == 0 and b_out.strip():
+        return b_out.splitlines()[0].lstrip("* ").strip()
+    return f"splitch/swarm-run-{agent_id}"
+
+
+def create_git_worktree(
+    workspace_root: str, subpath: str, agent_id: str, run_id: str = ""
+) -> WorktreeActionResponse:
+    ws_root, wt_root, wt_subpath, clean_id = _worktree_paths(workspace_root, subpath, agent_id)
+    run_tag = re.sub(r"[^A-Za-z0-9_-]", "", (run_id or "run")[:8]) or "run"
+    branch = f"splitch/swarm-{run_tag}-{clean_id}"
+
+    # Ensure .splitch-worktrees is excluded from main repo status
+    exclude_file = ws_root / ".git" / "info" / "exclude"
+    if exclude_file.parent.is_dir():
+        existing_exc = exclude_file.read_text(encoding="utf-8", errors="replace") if exclude_file.exists() else ""
+        if ".splitch-worktrees" not in existing_exc:
+            with contextlib.suppress(OSError):
+                exclude_file.write_text(
+                    existing_exc.rstrip("\n") + ("\n" if existing_exc.strip() else "") + ".splitch-worktrees/\n",
+                    encoding="utf-8",
+                )
+
+    if wt_root.exists():
+        cur_branch = _find_worktree_branch(ws_root, wt_root, clean_id)
+        return WorktreeActionResponse(
+            ok=True,
+            agent_id=clean_id,
+            worktree_subpath=wt_subpath,
+            branch=cur_branch,
+            detail="Worktree already exists",
+        )
+
+    wt_root.parent.mkdir(parents=True, exist_ok=True)
+    _run_git(ws_root, ["branch", "-D", branch])
+    rc, out, err = _run_git(
+        ws_root, ["worktree", "add", "-b", branch, str(wt_root), "HEAD"], timeout=15.0
+    )
+    if rc != 0:
+        return WorktreeActionResponse(
+            ok=False,
+            agent_id=clean_id,
+            worktree_subpath=wt_subpath,
+            branch=branch,
+            detail=err.strip() or out.strip() or "git worktree add failed",
+        )
+    return WorktreeActionResponse(
+        ok=True,
+        agent_id=clean_id,
+        worktree_subpath=wt_subpath,
+        branch=branch,
+        detail="Created worktree",
+    )
+
+
+def get_worktree_diff(
+    workspace_root: str, subpath: str, agent_id: str
+) -> WorktreeDiffResponse:
+    ws_root, wt_root, wt_subpath, clean_id = _worktree_paths(workspace_root, subpath, agent_id)
+    if not wt_root.is_dir():
+        raise HTTPException(status_code=404, detail=f"Worktree not found for agent '{clean_id}'")
+    branch = _find_worktree_branch(ws_root, wt_root, clean_id)
+
+    files_map: dict[str, WorktreeFileDelta] = {}
+    diff_parts: list[str] = []
+
+    # 1. Committed delta vs main HEAD (if worker committed on its branch)
+    rc_mb, mb_out, _ = _run_git(ws_root, ["merge-base", "HEAD", branch])
+    base_ref = mb_out.strip() if rc_mb == 0 and mb_out.strip() else "HEAD"
+    if rc_mb == 0:
+        rc_ns, ns_out, _ = _run_git(ws_root, ["diff", "--numstat", f"{base_ref}..{branch}"])
+        if rc_ns == 0:
+            for line in ns_out.splitlines():
+                parts = line.split("\t", 2)
+                if len(parts) == 3:
+                    add_n = int(parts[0]) if parts[0].isdigit() else 0
+                    del_n = int(parts[1]) if parts[1].isdigit() else 0
+                    files_map[parts[2]] = WorktreeFileDelta(
+                        path=parts[2], status="M", additions=add_n, deletions=del_n
+                    )
+        rc_df, df_out, _ = _run_git(ws_root, ["diff", f"{base_ref}..{branch}"])
+        if rc_df == 0 and df_out.strip():
+            diff_parts.append(df_out.strip())
+
+    # 2. Uncommitted tracked changes inside worktree
+    rc_uns, uns_out, _ = _run_git(wt_root, ["diff", "--numstat", "HEAD"])
+    if rc_uns == 0:
+        for line in uns_out.splitlines():
+            parts = line.split("\t", 2)
+            if len(parts) == 3:
+                add_n = int(parts[0]) if parts[0].isdigit() else 0
+                del_n = int(parts[1]) if parts[1].isdigit() else 0
+                prev = files_map.get(parts[2])
+                files_map[parts[2]] = WorktreeFileDelta(
+                    path=parts[2],
+                    status="M",
+                    additions=(prev.additions if prev else 0) + add_n,
+                    deletions=(prev.deletions if prev else 0) + del_n,
+                )
+    rc_ud, ud_out, _ = _run_git(wt_root, ["diff", "HEAD"])
+    if rc_ud == 0 and ud_out.strip():
+        diff_parts.append(ud_out.strip())
+
+    # 3. Untracked new files inside worktree
+    rc_st, st_out, _ = _run_git(wt_root, ["status", "--porcelain"])
+    if rc_st == 0:
+        for line in st_out.splitlines():
+            if line.startswith("?? "):
+                rel = line[3:].strip()
+                f_path = (wt_root / rel).resolve()
+                add_n = 0
+                if f_path.is_file() and f_path.is_relative_to(wt_root):
+                    try:
+                        txt = f_path.read_text(encoding="utf-8", errors="replace")
+                        lines = txt.splitlines()
+                        add_n = len(lines)
+                        preview = "\n".join(f"+{ln}" for ln in lines[:120])
+                        diff_parts.append(f"--- /dev/null\n+++ b/{rel}\n@@ -0,0 +1,{add_n} @@\n{preview}")
+                    except OSError:
+                        pass
+                files_map[rel] = WorktreeFileDelta(
+                    path=rel, status="A", additions=add_n, deletions=0
+                )
+
+    combined_diff = "\n".join(diff_parts)[:MAX_DIFF_BYTES]
+    return WorktreeDiffResponse(
+        ok=True,
+        agent_id=clean_id,
+        worktree_subpath=wt_subpath,
+        branch=branch,
+        files=sorted(files_map.values(), key=lambda f: f.path),
+        diff=combined_diff,
+    )
+
+
+def merge_git_worktree(
+    workspace_root: str, subpath: str, agent_id: str, strategy: str = "squash"
+) -> WorktreeActionResponse:
+    ws_root, wt_root, wt_subpath, clean_id = _worktree_paths(workspace_root, subpath, agent_id)
+    if not wt_root.is_dir():
+        raise HTTPException(status_code=404, detail=f"Worktree not found for agent '{clean_id}'")
+    branch = _find_worktree_branch(ws_root, wt_root, clean_id)
+
+    # Auto-commit any dirty changes inside the isolated worktree branch before merging
+    rc_st, st_out, _ = _run_git(wt_root, ["status", "--porcelain"])
+    if rc_st == 0 and st_out.strip():
+        _run_git(wt_root, ["add", "-A"])
+        rc_ci, _, ci_err = _run_git(
+            wt_root,
+            [
+                "-c",
+                "user.name=Splitch",
+                "-c",
+                "user.email=splitch@local",
+                "commit",
+                "-m",
+                f"splitch swarm worker {clean_id}",
+            ],
+            timeout=15.0,
+        )
+        if rc_ci != 0:
+            return WorktreeActionResponse(
+                ok=False,
+                agent_id=clean_id,
+                worktree_subpath=wt_subpath,
+                branch=branch,
+                detail=ci_err.strip() or "Failed to stage worktree commit",
+            )
+
+    merge_args = ["merge", "--ff-only", branch] if strategy == "ff" else ["merge", "--squash", branch]
+    rc_m, out_m, err_m = _run_git(ws_root, merge_args, timeout=15.0)
+    if rc_m != 0:
+        _, conf_out, _ = _run_git(ws_root, ["diff", "--name-only", "--diff-filter=U"])
+        conflicts = [c.strip() for c in conf_out.splitlines() if c.strip()]
+        _run_git(ws_root, ["merge", "--abort"])
+        _run_git(ws_root, ["reset", "--merge"])
+        return WorktreeActionResponse(
+            ok=False,
+            agent_id=clean_id,
+            worktree_subpath=wt_subpath,
+            branch=branch,
+            conflicts=conflicts,
+            detail=err_m.strip() or out_m.strip() or "Merge conflict detected",
+        )
+
+    return WorktreeActionResponse(
+        ok=True,
+        agent_id=clean_id,
+        worktree_subpath=wt_subpath,
+        branch=branch,
+        detail=out_m.strip() or f"Merged {branch} ({strategy})",
+    )
+
+
+def remove_git_worktree(
+    workspace_root: str, subpath: str, agent_id: str
+) -> WorktreeActionResponse:
+    ws_root, wt_root, wt_subpath, clean_id = _worktree_paths(workspace_root, subpath, agent_id)
+    branch = _find_worktree_branch(ws_root, wt_root, clean_id)
+    if wt_root.exists():
+        rc, _, err = _run_git(ws_root, ["worktree", "remove", "--force", str(wt_root)], timeout=15.0)
+        if rc != 0:
+            return WorktreeActionResponse(
+                ok=False,
+                agent_id=clean_id,
+                worktree_subpath=wt_subpath,
+                branch=branch,
+                detail=err.strip() or "Failed to remove worktree",
+            )
+    _run_git(ws_root, ["worktree", "prune"])
+    _run_git(ws_root, ["branch", "-D", branch])
+    return WorktreeActionResponse(
+        ok=True,
+        agent_id=clean_id,
+        worktree_subpath=wt_subpath,
+        branch=branch,
+        detail="Removed worktree",
+    )

@@ -589,6 +589,7 @@ export type SwarmAgentStatus =
   | "cancelled";
 
 export type SwarmBoardPostKind = "update" | "artifact" | "decision" | "blocker" | "handoff";
+export type WorkspaceMode = "shared" | "worktree";
 
 export interface SwarmAgentRecord {
   id: string;
@@ -599,6 +600,8 @@ export interface SwarmAgentRecord {
   model: string;
   node_id: string;
   readonly: boolean;
+  workspace_mode?: WorkspaceMode;
+  worktree_subpath?: string;
   depends_on?: string[];
   held_locks?: string[];
   status: SwarmAgentStatus;
@@ -611,6 +614,38 @@ export interface SwarmAgentRecord {
   tokens_per_sec?: number | null;
   created_at: number;
   updated_at: number;
+}
+
+export interface WorktreeFileDelta {
+  path: string;
+  status: string;
+  additions: number;
+  deletions: number;
+}
+
+export interface SwarmWorktreeSummaryItem {
+  agent_id: string;
+  role: string;
+  node_id: string;
+  worktree_subpath: string;
+  branch: string;
+  files: WorktreeFileDelta[];
+  diff: string;
+  overlaps: string[];
+}
+
+export interface SwarmWorktreeSummaryResponse {
+  run_id: string;
+  items: SwarmWorktreeSummaryItem[];
+}
+
+export interface WorktreeActionResponse {
+  ok: boolean;
+  agent_id: string;
+  worktree_subpath: string;
+  branch: string;
+  conflicts: string[];
+  detail: string;
 }
 
 export interface SwarmBoardPost {

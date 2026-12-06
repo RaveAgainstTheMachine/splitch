@@ -177,3 +177,95 @@ def test_router_generate_commit_message(monkeypatch: pytest.MonkeyPatch) -> None
     finally:
         router_mod.cluster.nodes.clear()
         router_mod.cluster.nodes.update(old_nodes)
+
+
+def test_agent_worktree_create_diff_merge_conflict_and_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+
+    import backend.agent.main as agent_mod
+
+    def _git(cwd: Path, *args: str) -> str:
+        proc = subprocess.run(
+            ["git", *args],
+            cwd=str(cwd),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return proc.stdout.strip()
+
+    _git(tmp_path, "init")
+    _git(tmp_path, "config", "user.name", "Test")
+    _git(tmp_path, "config", "user.email", "test@local")
+    (tmp_path / "app.py").write_text("line1\nline2\n", encoding="utf-8")
+    _git(tmp_path, "add", "app.py")
+    _git(tmp_path, "commit", "-m", "init")
+
+    monkeypatch.setattr(agent_mod, "ENABLE_TOOLS", True)
+    monkeypatch.setattr(agent_mod, "WORKSPACE_ROOT", str(tmp_path))
+
+    with TestClient(agent_mod.app) as tc:
+        # Invalid agent_id rejected
+        r_bad = tc.post(
+            "/workspace/worktree/create",
+            json={"subpath": "", "agent_id": "../evil", "run_id": "r1"},
+        )
+        assert r_bad.status_code == 400
+
+        # Create worktrees for agent_a and agent_b
+        ra = tc.post(
+            "/workspace/worktree/create",
+            json={"subpath": "", "agent_id": "agent_a", "run_id": "run12345"},
+        )
+        assert ra.status_code == 200 and ra.json()["ok"] is True
+        wt_a = tmp_path / ".splitch-worktrees" / "agent_a"
+        assert wt_a.is_dir()
+
+        rb = tc.post(
+            "/workspace/worktree/create",
+            json={"subpath": "", "agent_id": "agent_b", "run_id": "run12345"},
+        )
+        assert rb.status_code == 200 and rb.json()["ok"] is True
+        wt_b = tmp_path / ".splitch-worktrees" / "agent_b"
+        assert wt_b.is_dir()
+
+        # Both modify app.py differently; agent_a also adds new_file.txt
+        (wt_a / "app.py").write_text("line1_from_a\nline2\n", encoding="utf-8")
+        (wt_a / "new_file.txt").write_text("hello from a\n", encoding="utf-8")
+        (wt_b / "app.py").write_text("line1_from_b\nline2\n", encoding="utf-8")
+
+        diff_a = tc.get("/workspace/worktree/diff", params={"agent_id": "agent_a"})
+        assert diff_a.status_code == 200
+        d_json = diff_a.json()
+        assert {f["path"] for f in d_json["files"]} == {"app.py", "new_file.txt"}
+        assert "line1_from_a" in d_json["diff"]
+
+        # Clean squash merge of agent_a into main tree
+        ma = tc.post(
+            "/workspace/worktree/merge",
+            json={"subpath": "", "agent_id": "agent_a", "strategy": "squash"},
+        )
+        assert ma.status_code == 200 and ma.json()["ok"] is True
+        assert (tmp_path / "new_file.txt").read_text(encoding="utf-8") == "hello from a\n"
+        _git(tmp_path, "commit", "-m", "merge agent_a")
+
+        # Conflicting merge of agent_b reports conflicts without corrupting main tree
+        mb = tc.post(
+            "/workspace/worktree/merge",
+            json={"subpath": "", "agent_id": "agent_b", "strategy": "squash"},
+        )
+        assert mb.status_code == 200
+        mb_json = mb.json()
+        assert mb_json["ok"] is False
+        assert "app.py" in mb_json["conflicts"]
+        assert (tmp_path / "app.py").read_text(encoding="utf-8") == "line1_from_a\nline2\n"
+
+        # Cleanup worktrees
+        da = tc.delete("/workspace/worktree/agent_a")
+        db = tc.delete("/workspace/worktree/agent_b")
+        assert da.status_code == 200 and da.json()["ok"] is True
+        assert db.status_code == 200 and db.json()["ok"] is True
+        assert not wt_a.exists()
+        assert not wt_b.exists()
