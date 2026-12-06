@@ -14,7 +14,7 @@ import httpx
 import pytest
 import uvicorn
 import websockets
-from fastapi import FastAPI
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -126,12 +126,16 @@ def _build_test_spa_app(tmp_path: Path) -> tuple[FastAPI, dict]:
             }
         ]
 
+    from backend.router.chat_store import ChatStore
     from backend.router.memory_api import build_memory_router
     from backend.router.memory_store import MemoryStore
 
     mem_store = MemoryStore(data_dir / "chats.db")
     app.state.mem_store = mem_store
-    app.include_router(build_chat_router(cluster, data_dir, skills_dir, memory_store=mem_store))
+    chat_router = build_chat_router(cluster, data_dir, skills_dir, memory_store=mem_store)
+    app.state.chat_store = ChatStore(data_dir / "chats.db")
+    app.state.swarm_mgr = chat_router.swarm_mgr  # type: ignore[attr-defined]
+    app.include_router(chat_router)
     app.include_router(build_memory_router(data_dir, store=mem_store, cluster=cluster))
     app.include_router(build_models_router(cluster, data_dir))
     app.include_router(build_skills_router(cluster, skills_dir))
@@ -150,6 +154,20 @@ def _build_test_spa_app(tmp_path: Path) -> tuple[FastAPI, dict]:
     @app.get("/api/status")
     async def status():
         return cluster.build_snapshot()
+
+    @app.websocket("/ws/swarm/{run_id}")
+    async def ws_swarm(websocket: WebSocket, run_id: str) -> None:
+        await websocket.accept()
+        sm = app.state.swarm_mgr
+        sm.register_ws(run_id, websocket)
+        try:
+            await websocket.send_json(await sm.build_ws_snapshot(run_id))
+            while True:
+                await websocket.receive_text()
+        except WebSocketDisconnect:
+            pass
+        finally:
+            sm.unregister_ws(run_id, websocket)
 
     media_state: dict = {
         "jev_running": True,
@@ -844,6 +862,70 @@ async def test_ui_confirm_delete_trash_bulk_and_pin_e2e(tmp_path: Path) -> None:
                 assert persisted_settings["memory_extract_model"] == "heavy"
                 assert persisted_settings["memory_max_recall_tokens"] == 1200
                 assert persisted_settings["memory_auto_extract"] is False
+
+                # Close Settings dialog and verify SwarmTileGrid + Shared Board + WS Live
+                await eval_js("document.querySelector('dialog.settings-dialog[open]')?.close()")
+                await wait_until("!document.querySelector('dialog[open]')")
+
+                chat_store = app.state.chat_store
+                convs = (await client.get(f"http://127.0.0.1:{port}/api/chat/conversations")).json()
+                target_conv = convs[0]
+                active_id = target_conv["id"]
+                seeded_run = chat_store.create_swarm_run(active_id)
+                chat_store.create_swarm_agent(
+                    run_id=seeded_run.id,
+                    conversation_id=active_id,
+                    role="Researcher",
+                    task="Inspect auth flow",
+                    model="fast",
+                    node_id="mac",
+                )
+                chat_store.create_swarm_agent(
+                    run_id=seeded_run.id,
+                    conversation_id=active_id,
+                    role="Coder",
+                    task="Implement fix",
+                    model="heavy",
+                    node_id="pc",
+                    depends_on=["Researcher"],
+                )
+                await client.post(
+                    f"http://127.0.0.1:{port}/api/chat/swarm/{seeded_run.id}/board",
+                    json={"content": "Seeded E2E handoff", "kind": "handoff", "mentions": ["Coder"]},
+                )
+                await cdp("Page.reload")
+                await wait_until("Boolean(document.querySelector('button[aria-label=\"Toggle Swarm Tile Grid\"]'))")
+                await eval_js("document.querySelector('button[aria-label=\"Toggle Swarm Tile Grid\"]').click()")
+                await wait_until(
+                    "document.querySelectorAll('.swarm-tile').length === 2 && "
+                    "(document.querySelector('.swarm-tile-grid-shell')?.textContent || '').includes('WS Live') && "
+                    "(document.querySelector('.swarm-tile-grid-shell')?.textContent || '').includes('Coder ← Researcher')"
+                )
+                # Maximize Researcher tile -> 1 tile + peer strip, then Restore -> 2 tiles
+                await eval_js("document.querySelector('button[aria-label=\"Maximize Researcher tile\"]').click()")
+                await wait_until("document.querySelectorAll('.swarm-tile').length === 1")
+                await eval_js("document.querySelector('button[aria-label=\"Restore Researcher tile\"]').click()")
+                await wait_until("document.querySelectorAll('.swarm-tile').length === 2")
+
+                # Broadcast to Shared Board composer
+                await eval_js(
+                    "(() => {"
+                    "  const inp = document.querySelector('input[aria-label=\"Broadcast to shared swarm board\"]');"
+                    "  const desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');"
+                    "  desc.set.call(inp, 'E2E Board Broadcast');"
+                    "  inp.dispatchEvent(new Event('input', { bubbles: true }));"
+                    "  inp.dispatchEvent(new Event('change', { bubbles: true }));"
+                    "})()"
+                )
+                await eval_js(
+                    "Array.from(document.querySelectorAll('.swarm-tile-grid-shell button'))"
+                    ".find(b => (b.textContent || '').trim() === 'Post').click()"
+                )
+                await wait_until(
+                    "(document.querySelector('.swarm-tile-grid-shell')?.textContent || '').includes('E2E Board Broadcast')"
+                )
+                board_res = (await client.get(f"http://127.0.0.1:{port}/api/chat/swarm/{seeded_run.id}/board")).json()
+                assert any(p["content"] == "E2E Board Broadcast" for p in board_res)
         finally:
             chrome.terminate()
             try:

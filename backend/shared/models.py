@@ -675,8 +675,9 @@ class ApprovalDecision(BaseModel):
 
 
 SwarmAgentStatus = Literal[
-    "queued", "running", "waiting_approval", "done", "error", "cancelled"
+    "queued", "running", "waiting", "blocked", "waiting_approval", "done", "error", "cancelled"
 ]
+SwarmBoardPostKind = Literal["update", "artifact", "decision", "blocker", "handoff"]
 
 
 class SwarmAgentRecord(BaseModel):
@@ -688,6 +689,8 @@ class SwarmAgentRecord(BaseModel):
     model: str = "auto"
     node_id: str = ""
     readonly: bool = True
+    depends_on: list[str] = Field(default_factory=list)
+    held_locks: list[str] = Field(default_factory=list)
     status: SwarmAgentStatus = "queued"
     round: int = 0
     max_rounds: int = 8
@@ -698,6 +701,27 @@ class SwarmAgentRecord(BaseModel):
     tokens_per_sec: float | None = None
     created_at: float
     updated_at: float
+
+
+class SwarmBoardPost(BaseModel):
+    id: str
+    run_id: str
+    author_id: str
+    author_role: str
+    kind: SwarmBoardPostKind = "update"
+    mentions: list[str] = Field(default_factory=list)
+    content: str
+    created_at: float
+
+
+class SwarmBoardPostCreate(BaseModel):
+    content: str
+    kind: SwarmBoardPostKind = "update"
+    mentions: list[str] = Field(default_factory=list)
+
+
+class SwarmAgentSteerRequest(BaseModel):
+    content: str
 
 
 class SwarmRunRecord(BaseModel):

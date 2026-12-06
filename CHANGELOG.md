@@ -3,6 +3,18 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.32.0] - 2026-12-06
+
+### Features (Multi-Agent Swarm Sync & Tiled UI Phase A)
+- **Persistent Swarm Blackboard & DAG Barrier (`backend/router/chat_store.py`, `backend/router/swarm.py`, `backend/shared/models.py`):**
+  - Added `swarm_posts` SQLite table (`update`, `artifact`, `decision`, `blocker`, `handoff`) and `depends_on` / `held_locks` fields on `SwarmAgentRecord`.
+  - Workers with `depends_on` start in `blocked` status until dependency peers reach `done`/`waiting`, then automatically receive peers' `artifact`/`handoff`/`decision` board posts on unblock.
+  - Added native `board_post` and `board_read` tools, `@mention` wake for `waiting` (`keep_alive`) workers, and per-node concurrency semaphores.
+- **Steerable Workers & Multiplexed WebSocket (`backend/router/chat_api.py`, `backend/router/app.py`, `docs/wiki/API-Reference.md`):**
+  - Added `POST /api/chat/swarm/{run_id}/agents/{agent_id}/message` for direct worker steering, `GET`/`POST /api/chat/swarm/{run_id}/board`, and authenticated `WS /ws/swarm/{run_id}` (initial `snapshot` + live `token`, `reasoning`, `tool_call`, `tool_result`, `board_post`, `agent_state` frames).
+- **Tiled Multi-Agent UI (`dashboard/src/components/chat/SwarmTileGrid.tsx`, `SwarmTile.tsx`, `ChatTab.tsx`):**
+  - Added **Tile Grid** switcher in Chat header with responsive multi-tile layout, **Swarm Coordinator** board feed + `@all`/`@role` broadcast composer, DAG dependency chips, per-tile **Maximize / Restore**, live WS stream, and direct per-worker steering composers.
+
 ## [0.31.0] - 2026-12-06
 
 ### Features (Long-Term Context & Memory Phase 3)

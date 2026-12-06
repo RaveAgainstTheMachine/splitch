@@ -4,6 +4,7 @@ import {
   Cpu,
   Download,
   Folder,
+  LayoutGrid,
   Network,
   PanelLeftClose,
   PanelLeftOpen,
@@ -20,6 +21,7 @@ import { ContextMemoryDialog, WorkspaceBrowserDialog } from "./chat/ChatDialogs"
 import { ChatMessageList } from "./chat/ChatMessageList";
 import { ChatSidebar, type SidebarMode } from "./chat/ChatSidebar";
 import { SwarmInspectorPane } from "./chat/SwarmInspectorPane";
+import { SwarmTileGrid } from "./chat/SwarmTileGrid";
 import { WorkspaceViewerPane, type WorkspaceInspectTarget } from "./chat/WorkspaceViewerPane";
 import {
   DEFAULT_DRAFT,
@@ -39,6 +41,8 @@ import type {
   ScopedExtensionsConfig,
   SkillItem,
   SwarmAgentRecord,
+  SwarmBoardPost,
+  SwarmBoardPostKind,
   SwarmRunRecord,
   SwarmWorkerMessage,
   ToolCallRecord,
@@ -106,7 +110,140 @@ export function ChatTab({
   const [swarmWorkerMsgs, setSwarmWorkerMsgs] = useState<SwarmWorkerMessage[]>([]);
   const [swarmLiveText, setSwarmLiveText] = useState<Record<string, string>>({});
   const [swarmLiveReasoning, setSwarmLiveReasoning] = useState<Record<string, string>>({});
+  const [swarmLayout, setSwarmLayout] = useState<"single" | "tile">("single");
+  const [swarmBoardPosts, setSwarmBoardPosts] = useState<SwarmBoardPost[]>([]);
+  const [swarmWsConnected, setSwarmWsConnected] = useState(false);
+  const [swarmPulseAgents, setSwarmPulseAgents] = useState<Record<string, boolean>>({});
   const swarmDefaultAppliedRef = useRef(false);
+
+  const latestSwarmRun = swarmRuns.length > 0 ? swarmRuns[swarmRuns.length - 1] : null;
+  const activeTileRunId = swarmLayout === "tile" && latestSwarmRun ? latestSwarmRun.id : null;
+
+  useEffect(() => {
+    if (!activeTileRunId) {
+      setSwarmWsConnected(false);
+      return;
+    }
+    let closed = false;
+    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+    const ws = new WebSocket(`${proto}//${window.location.host}/ws/swarm/${activeTileRunId}`);
+    ws.onopen = () => {
+      if (!closed) setSwarmWsConnected(true);
+    };
+    ws.onclose = () => {
+      if (!closed) setSwarmWsConnected(false);
+    };
+    ws.onmessage = (evt) => {
+      if (closed) return;
+      try {
+        const frame = JSON.parse(evt.data) as {
+          event: string;
+          agent_id?: string;
+          data?: Record<string, unknown>;
+        };
+        const d = frame.data ?? {};
+        if (frame.event === "snapshot") {
+          const snapPosts = (d.posts as SwarmBoardPost[] | undefined) ?? [];
+          const snapAgents = (d.agents as SwarmAgentRecord[] | undefined) ?? [];
+          setSwarmBoardPosts(snapPosts);
+          setSwarmRuns((prev) =>
+            prev.map((r) => (r.id === activeTileRunId ? { ...r, agents: snapAgents } : r))
+          );
+        } else if (frame.event === "board_post") {
+          const post = d as unknown as SwarmBoardPost;
+          setSwarmBoardPosts((prev) =>
+            prev.some((p) => p.id === post.id) ? prev : [...prev, post]
+          );
+          if (post.mentions && post.mentions.length > 0) {
+            const norm = post.mentions.map((m) => m.replace(/^@/, "").toLowerCase());
+            const runObj = swarmRuns.find((r) => r.id === activeTileRunId);
+            const hitIds: Record<string, boolean> = {};
+            for (const ag of runObj?.agents ?? []) {
+              if (
+                norm.includes("all") ||
+                norm.includes(ag.id.toLowerCase()) ||
+                norm.includes(ag.role.toLowerCase())
+              ) {
+                hitIds[ag.id] = true;
+              }
+            }
+            setSwarmPulseAgents((prev) => ({ ...prev, ...hitIds }));
+            window.setTimeout(() => {
+              setSwarmPulseAgents((prev) => {
+                const next = { ...prev };
+                for (const k of Object.keys(hitIds)) delete next[k];
+                return next;
+              });
+            }, 2200);
+          }
+        } else if (frame.event === "agent_state") {
+          const ag = d as unknown as SwarmAgentRecord;
+          setSwarmRuns((prev) =>
+            prev.map((r) =>
+              r.id === activeTileRunId
+                ? {
+                    ...r,
+                    agents: r.agents.some((a) => a.id === ag.id)
+                      ? r.agents.map((a) => (a.id === ag.id ? ag : a))
+                      : [...r.agents, ag]
+                  }
+                : r
+            )
+          );
+        } else if (frame.event === "token" && frame.agent_id) {
+          const aid = frame.agent_id;
+          const tok = String(d.token ?? "");
+          if (tok) setSwarmLiveText((prev) => ({ ...prev, [aid]: (prev[aid] ?? "") + tok }));
+        } else if (frame.event === "reasoning" && frame.agent_id) {
+          const aid = frame.agent_id;
+          const tok = String(d.token ?? "");
+          if (tok)
+            setSwarmLiveReasoning((prev) => ({ ...prev, [aid]: (prev[aid] ?? "") + tok }));
+        }
+      } catch {
+        // ignore malformed WS frames
+      }
+    };
+    return () => {
+      closed = true;
+      ws.close();
+    };
+  }, [activeTileRunId]);
+
+  const handleSteerSwarmAgent = async (agentId: string, content: string) => {
+    if (!latestSwarmRun) return;
+    const res = await fetch(
+      `/api/chat/swarm/${latestSwarmRun.id}/agents/${agentId}/message`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ content })
+      }
+    );
+    if (!res.ok) {
+      const b = await res.json().catch(() => ({}));
+      throw new Error(b.detail || `HTTP ${res.status}`);
+    }
+  };
+
+  const handlePostSwarmBoard = async (
+    content: string,
+    kind: SwarmBoardPostKind,
+    mentions: string[]
+  ) => {
+    if (!latestSwarmRun) return;
+    const res = await fetch(`/api/chat/swarm/${latestSwarmRun.id}/board`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ content, kind, mentions })
+    });
+    if (!res.ok) {
+      const b = await res.json().catch(() => ({}));
+      throw new Error(b.detail || `HTTP ${res.status}`);
+    }
+    const post = (await res.json()) as SwarmBoardPost;
+    setSwarmBoardPosts((prev) => (prev.some((p) => p.id === post.id) ? prev : [...prev, post]));
+  };
 
   useEffect(() => {
     void (async () => {
@@ -1927,6 +2064,19 @@ export function ChatTab({
               </button>
             )}
 
+            {latestSwarmRun && (
+              <button
+                type="button"
+                className={`btn btn--sm ${swarmLayout === "tile" ? "btn--accent" : "btn--ghost"}`}
+                onClick={() => setSwarmLayout((m) => (m === "tile" ? "single" : "tile"))}
+                title="Toggle Swarm Tile Grid"
+                aria-label="Toggle Swarm Tile Grid"
+                aria-pressed={swarmLayout === "tile"}
+              >
+                <LayoutGrid size={13} aria-hidden="true" /> Tile Grid
+              </button>
+            )}
+
             <label
               className="toolbar-switch"
               title="Skip approval prompts for write_file & run_command"
@@ -1967,7 +2117,21 @@ export function ChatTab({
           </div>
         </header>
 
-        <ChatMessageList
+        {swarmLayout === "tile" && latestSwarmRun ? (
+          <SwarmTileGrid
+            run={latestSwarmRun}
+            posts={swarmBoardPosts}
+            liveTextByAgent={swarmLiveText}
+            liveReasoningByAgent={swarmLiveReasoning}
+            pulseAgentIds={swarmPulseAgents}
+            wsConnected={swarmWsConnected}
+            onClose={() => setSwarmLayout("single")}
+            onCancelAgent={handleCancelSwarmAgent}
+            onSteerAgent={handleSteerSwarmAgent}
+            onPostBoard={handlePostSwarmBoard}
+          />
+        ) : (
+          <ChatMessageList
           activeId={activeId}
           activeConv={activeConv}
           visibleMessages={visibleMessages}
@@ -2029,6 +2193,7 @@ export function ChatTab({
             }
           }}
         />
+        )}
 
         <ChatComposer
           formRef={formRef}

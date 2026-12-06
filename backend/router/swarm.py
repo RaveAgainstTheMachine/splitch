@@ -25,10 +25,65 @@ from backend.shared.models import (
     ConversationSummary,
     McpServerConfig,
     SwarmAgentRecord,
+    SwarmBoardPost,
     SwarmRunRecord,
     SwarmWorkerMessage,
 )
 from backend.shared.secrets import sign_tool_approval_ed25519
+
+SWARM_BOARD_TOOLS_SCHEMA: list[dict[str, Any]] = [
+    {
+        "type": "function",
+        "function": {
+            "name": "board_post",
+            "description": (
+                "Post an update, artifact, decision, blocker, or handoff to the shared swarm blackboard. "
+                "Any waiting peer listed in `mentions` (or 'all') is automatically woken with your message."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "content": {"type": "string", "description": "Message or handoff artifact content."},
+                    "kind": {
+                        "type": "string",
+                        "enum": ["update", "artifact", "decision", "blocker", "handoff"],
+                        "default": "update",
+                    },
+                    "mentions": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Peer roles or agent IDs to wake/notify (or ['all']).",
+                    },
+                },
+                "required": ["content"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "board_read",
+            "description": "Read recent posts from the shared swarm blackboard.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "since_id": {"type": "string", "description": "Only return posts after this post ID."},
+                    "kind": {
+                        "type": "string",
+                        "enum": ["update", "artifact", "decision", "blocker", "handoff"],
+                    },
+                },
+            },
+        },
+    },
+]
+
+_SSE_TO_WS_EVENT: dict[str, str] = {
+    "swarm_agent_token": "token",
+    "swarm_agent_reasoning": "reasoning",
+    "swarm_agent_update": "agent_state",
+    "board_post": "board_post",
+}
 
 
 class SwarmManager:
@@ -52,6 +107,14 @@ class SwarmManager:
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._run_agents: dict[str, list[str]] = {}
         self._queues: dict[str, asyncio.Queue[tuple[str, dict[str, Any]]]] = {}
+        self._ws_listeners: dict[str, set[Any]] = {}
+        self._ws_seq: dict[str, int] = {}
+        self._worker_inboxes: dict[str, asyncio.Queue[str | None]] = {}
+        self._ready_events: dict[str, asyncio.Event] = {}
+        self._keep_alive_flags: dict[str, bool] = {}
+        self._run_convs: dict[str, ConversationSummary] = {}
+        self._run_mcps: dict[str, tuple[dict[str, McpServerConfig], list[dict[str, Any]]]] = {}
+        self._node_sems: dict[str, asyncio.Semaphore] = {}
         self._sem_limit: int = 0
         self._sem: asyncio.Semaphore | None = None
 
@@ -69,19 +132,88 @@ class SwarmManager:
             self._queues[run_id] = q
         return q
 
+    def _get_node_semaphore(self, node_id: str) -> asyncio.Semaphore:
+        sem = self._node_sems.get(node_id)
+        if sem is None:
+            sem = asyncio.Semaphore(2)
+            self._node_sems[node_id] = sem
+        return sem
+
+    def register_ws(self, run_id: str, ws: Any) -> None:
+        self._ws_listeners.setdefault(run_id, set()).add(ws)
+
+    def unregister_ws(self, run_id: str, ws: Any) -> None:
+        listeners = self._ws_listeners.get(run_id)
+        if listeners is not None:
+            listeners.discard(ws)
+            if not listeners:
+                self._ws_listeners.pop(run_id, None)
+
+    async def build_ws_snapshot(self, run_id: str) -> dict[str, Any]:
+        agents = await asyncio.to_thread(self.store.list_swarm_agents, run_id)
+        posts = await asyncio.to_thread(self.store.list_swarm_posts, run_id)
+        return {
+            "run_id": run_id,
+            "agent_id": "",
+            "seq": self._ws_seq.get(run_id, 0),
+            "event": "snapshot",
+            "data": {
+                "agents": [a.model_dump(mode="json") for a in agents],
+                "posts": [p.model_dump(mode="json") for p in posts],
+            },
+        }
+
     def _emit(self, run_id: str, event: str, payload: dict[str, Any]) -> None:
         q = self._queues.get(run_id)
         if q is not None:
             q.put_nowait((event, payload))
+        listeners = self._ws_listeners.get(run_id)
+        if listeners:
+            seq = self._ws_seq.get(run_id, 0) + 1
+            self._ws_seq[run_id] = seq
+            ws_ev = _SSE_TO_WS_EVENT.get(event, event)
+            if event == "swarm_agent_tool":
+                ws_ev = "tool_call" if payload.get("kind") == "call" else "tool_result"
+            frame = {
+                "run_id": run_id,
+                "agent_id": str(payload.get("agent_id") or payload.get("id") or ""),
+                "seq": seq,
+                "event": ws_ev,
+                "data": payload,
+            }
+            for ws in list(listeners):
+                try:
+                    asyncio.get_running_loop().create_task(self._send_ws_frame(ws, run_id, frame))
+                except RuntimeError:
+                    break
+
+    async def _send_ws_frame(self, ws: Any, run_id: str, frame: dict[str, Any]) -> None:
+        try:
+            await ws.send_json(frame)
+        except Exception:  # noqa: BLE001
+            self.unregister_ws(run_id, ws)
 
     async def start_run(self, conv: ConversationSummary) -> SwarmRunRecord:
         run = await asyncio.to_thread(self.store.create_swarm_run, conv.id)
         self._run_agents[run.id] = []
+        self._run_convs[run.id] = conv
         self.get_queue(run.id)
         self._emit(run.id, "swarm_run_started", run.model_dump())
         return run
 
     async def finish_run(self, run_id: str, status: str = "done") -> None:
+        for aid in list(self._run_agents.get(run_id, [])):
+            inbox = self._worker_inboxes.get(aid)
+            if inbox is not None:
+                inbox.put_nowait(None)
+        tasks = [
+            self._tasks[aid]
+            for aid in list(self._run_agents.get(run_id, []))
+            if aid in self._tasks and not self._tasks[aid].done()
+        ]
+        if tasks:
+            with contextlib.suppress(TimeoutError, Exception):
+                await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=2.0)
         await asyncio.to_thread(self.store.update_swarm_run_status, run_id, status)
         agents = await asyncio.to_thread(self.store.list_swarm_agents, run_id)
         self._emit(
@@ -100,10 +232,14 @@ class SwarmManager:
         model: str = "auto",
         node_id: str = "",
         readonly: bool = True,
+        depends_on: list[str] | None = None,
+        keep_alive: bool = False,
         mcp_map: dict[str, McpServerConfig] | None = None,
         mcp_tools: list[dict[str, Any]] | None = None,
     ) -> SwarmAgentRecord:
         max_rounds = max(1, min(16, int(self.cluster.config.router.max_agent_steps)))
+        self._run_convs[run_id] = conv
+        self._run_mcps[run_id] = (mcp_map or {}, mcp_tools or [])
         agent = await asyncio.to_thread(
             self.store.create_swarm_agent,
             run_id=run_id,
@@ -113,9 +249,13 @@ class SwarmManager:
             model=(model or "auto").strip() or "auto",
             node_id=(node_id or "").strip(),
             readonly=bool(readonly),
+            depends_on=depends_on,
             max_rounds=max_rounds,
         )
         self._run_agents.setdefault(run_id, []).append(agent.id)
+        self._ready_events[agent.id] = asyncio.Event()
+        self._worker_inboxes[agent.id] = asyncio.Queue()
+        self._keep_alive_flags[agent.id] = bool(keep_alive)
         self._emit(run_id, "swarm_agent_update", agent.model_dump())
 
         t = asyncio.create_task(
@@ -130,13 +270,16 @@ class SwarmManager:
         return agent
 
     async def cancel_agent(self, agent_id: str) -> SwarmAgentRecord | None:
+        inbox = self._worker_inboxes.get(agent_id)
+        if inbox is not None:
+            inbox.put_nowait(None)
         task = self._tasks.get(agent_id)
         if task is not None and not task.done():
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
         rec = await asyncio.to_thread(self.store.get_swarm_agent, agent_id)
-        if rec and rec.status in ("queued", "running", "waiting_approval"):
+        if rec and rec.status in ("queued", "running", "waiting", "blocked", "waiting_approval"):
             rec = await asyncio.to_thread(
                 self.store.update_swarm_agent,
                 agent_id,
@@ -146,6 +289,9 @@ class SwarmManager:
             )
             if rec:
                 self._emit(rec.run_id, "swarm_agent_update", rec.model_dump())
+        ev = self._ready_events.get(agent_id)
+        if ev is not None:
+            ev.set()
         return rec
 
     async def cancel_run(self, run_id: str) -> None:
@@ -162,23 +308,111 @@ class SwarmManager:
         timeout_s: float = 180.0,
     ) -> list[SwarmAgentRecord]:
         target_ids = agent_ids or list(self._run_agents.get(run_id, []))
-        tasks = [self._tasks[aid] for aid in target_ids if aid in self._tasks and not self._tasks[aid].done()]
-        if tasks:
+        events = [self._ready_events[aid] for aid in target_ids if aid in self._ready_events]
+        if events:
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(
-                    asyncio.gather(*tasks, return_exceptions=True),
+                    asyncio.gather(*(ev.wait() for ev in events)),
                     timeout=max(5.0, min(600.0, float(timeout_s))),
                 )
+        else:
+            tasks = [self._tasks[aid] for aid in target_ids if aid in self._tasks and not self._tasks[aid].done()]
+            if tasks:
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(
+                        asyncio.gather(*tasks, return_exceptions=True),
+                        timeout=max(5.0, min(600.0, float(timeout_s))),
+                    )
         all_agents = await asyncio.to_thread(self.store.list_swarm_agents, run_id)
         if agent_ids:
             wanted = set(agent_ids)
             return [a for a in all_agents if a.id in wanted]
         return all_agents
 
+    async def post_to_board(
+        self,
+        *,
+        run_id: str,
+        author_id: str,
+        author_role: str,
+        content: str,
+        kind: str = "update",
+        mentions: list[str] | None = None,
+    ) -> SwarmBoardPost:
+        valid_kind = kind if kind in ("update", "artifact", "decision", "blocker", "handoff") else "update"
+        post = await asyncio.to_thread(
+            self.store.add_swarm_post,
+            run_id=run_id,
+            author_id=author_id,
+            author_role=author_role,
+            kind=valid_kind,
+            mentions=mentions or [],
+            content=content.strip(),
+        )
+        self._emit(run_id, "board_post", post.model_dump(mode="json"))
+
+        if post.mentions:
+            norm_mentions = {m.lstrip("@").strip().lower() for m in post.mentions if m.strip()}
+            agents = await asyncio.to_thread(self.store.list_swarm_agents, run_id)
+            wake_all = "all" in norm_mentions
+            for peer in agents:
+                if peer.id == author_id or peer.status != "waiting":
+                    continue
+                if wake_all or peer.id.lower() in norm_mentions or peer.role.lower() in norm_mentions:
+                    await self.steer_agent(
+                        peer.id,
+                        f"[Board {post.kind} from @{author_role}]: {post.content}",
+                    )
+        return post
+
+    async def steer_agent(self, agent_id: str, content: str) -> SwarmAgentRecord | None:
+        rec = await asyncio.to_thread(self.store.get_swarm_agent, agent_id)
+        if rec is None:
+            return None
+        ev = self._ready_events.get(agent_id)
+        if ev is not None:
+            ev.clear()
+        inbox = self._worker_inboxes.get(agent_id)
+        task = self._tasks.get(agent_id)
+        if inbox is not None and task is not None and not task.done():
+            inbox.put_nowait(content.strip())
+            return rec
+        conv = self._run_convs.get(rec.run_id) or await asyncio.to_thread(
+            self.store.get_conversation, rec.conversation_id
+        )
+        if conv is None:
+            return rec
+        mcp_map, mcp_tools = self._run_mcps.get(rec.run_id, ({}, []))
+        self._ready_events[agent_id] = asyncio.Event()
+        self._worker_inboxes[agent_id] = asyncio.Queue()
+        self._keep_alive_flags[agent_id] = True
+        updated = await self._update_and_emit(
+            agent_id, rec.run_id, status="running", phase="steered", active_tool=None
+        )
+        t = asyncio.create_task(
+            self._run_worker(
+                agent=updated or rec,
+                conv=conv,
+                mcp_map=mcp_map,
+                mcp_tools=mcp_tools,
+                resume_prompt=content.strip(),
+            )
+        )
+        self._tasks[agent_id] = t
+        return updated or rec
+
     async def _update_and_emit(self, agent_id: str, run_id: str, **fields: Any) -> SwarmAgentRecord | None:
         rec = await asyncio.to_thread(self.store.update_swarm_agent, agent_id, **fields)
         if rec is not None:
             self._emit(run_id, "swarm_agent_update", rec.model_dump())
+            if rec.status in ("done", "waiting", "error", "cancelled"):
+                ev = self._ready_events.get(agent_id)
+                if ev is not None:
+                    ev.set()
+            elif rec.status == "running":
+                ev = self._ready_events.get(agent_id)
+                if ev is not None:
+                    ev.clear()
         return rec
 
     async def _execute_worker_tool(
@@ -193,6 +427,27 @@ class SwarmManager:
         if agent.readonly and t_name in APPROVAL_REQUIRED_TOOLS:
             return False, f"Tool '{t_name}' is blocked for read-only worker '{agent.role}'.", {}
 
+        if t_name == "board_post":
+            content = str(parsed_args.get("content") or "").strip()
+            if not content:
+                return False, "Missing 'content' for board_post.", {}
+            post = await self.post_to_board(
+                run_id=agent.run_id,
+                author_id=agent.id,
+                author_role=agent.role,
+                content=content,
+                kind=str(parsed_args.get("kind") or "update"),
+                mentions=[str(m) for m in (parsed_args.get("mentions") or []) if str(m).strip()],
+            )
+            return True, json.dumps({"ok": True, "post_id": post.id, "mentions": post.mentions}), {}
+        if t_name == "board_read":
+            posts = await asyncio.to_thread(
+                self.store.list_swarm_posts,
+                agent.run_id,
+                since_id=(str(parsed_args.get("since_id") or "").strip() or None),
+                kind=(str(parsed_args.get("kind") or "").strip() or None),
+            )
+            return True, json.dumps([p.model_dump(mode="json") for p in posts]), {}
         if t_name == "web_search":
             ok, out = await execute_web_search(
                 str(parsed_args.get("query", "")),
@@ -277,21 +532,11 @@ class SwarmManager:
         conv: ConversationSummary,
         mcp_map: dict[str, McpServerConfig],
         mcp_tools: list[dict[str, Any]],
+        resume_prompt: str | None = None,
     ) -> None:
         run_id = agent.run_id
         try:
-            await asyncio.to_thread(
-                self.store.add_swarm_agent_message,
-                SwarmWorkerMessage(
-                    id=uuid.uuid4().hex[:12],
-                    agent_id=agent.id,
-                    role="user",
-                    content=agent.task,
-                    created_at=time.time(),
-                ),
-            )
-
-            tools_payload: list[dict[str, Any]] = []
+            tools_payload: list[dict[str, Any]] = list(SWARM_BOARD_TOOLS_SCHEMA)
             if conv.tools_enabled:
                 for schema in WORKSPACE_TOOLS_SCHEMA:
                     fn_name = schema.get("function", {}).get("name", "")
@@ -305,17 +550,179 @@ class SwarmManager:
             sys_prompt = (
                 f"You are a focused Splitch Swarm Worker acting as '{agent.role}'. "
                 "Complete your assigned task concisely and accurately using your tools when needed. "
+                "Use `board_post` to share handoffs/artifacts or `@mention` peers, and `board_read` to check updates. "
                 + ("You are READ-ONLY and cannot modify files or run shell commands. " if agent.readonly else "")
                 + "Return a crisp, structured summary of your findings or changes."
             )
-            openai_msgs: list[dict[str, Any]] = [
-                {"role": "system", "content": sys_prompt},
-                {"role": "user", "content": agent.task},
-            ]
 
-            sem = self._get_semaphore()
-            final_text = ""
-            for rnd in range(agent.max_rounds):
+            if resume_prompt is not None:
+                history = await asyncio.to_thread(self.store.list_swarm_agent_messages, agent.id)
+                openai_msgs: list[dict[str, Any]] = [{"role": "system", "content": sys_prompt}]
+                for hm in history:
+                    if hm.role == "user":
+                        openai_msgs.append({"role": "user", "content": hm.content})
+                    elif hm.role == "assistant":
+                        msg_d: dict[str, Any] = {"role": "assistant", "content": hm.content or None}
+                        if hm.tool_calls:
+                            msg_d["tool_calls"] = hm.tool_calls
+                        openai_msgs.append(msg_d)
+                    elif hm.role == "tool":
+                        openai_msgs.append(
+                            {
+                                "role": "tool",
+                                "tool_call_id": hm.tool_call_id or "",
+                                "name": hm.tool_name or "",
+                                "content": hm.content,
+                            }
+                        )
+                await asyncio.to_thread(
+                    self.store.add_swarm_agent_message,
+                    SwarmWorkerMessage(
+                        id=uuid.uuid4().hex[:12],
+                        agent_id=agent.id,
+                        role="user",
+                        content=resume_prompt,
+                        created_at=time.time(),
+                    ),
+                )
+                openai_msgs.append({"role": "user", "content": resume_prompt})
+            else:
+                initial_task = agent.task
+                if agent.depends_on:
+                    peers = await asyncio.to_thread(self.store.list_swarm_agents, run_id)
+                    dep_keys = {d.lstrip("@").strip().lower() for d in agent.depends_on if d.strip()}
+                    dep_peers = [
+                        p
+                        for p in peers
+                        if p.id != agent.id
+                        and (p.id.lower() in dep_keys or p.role.lower() in dep_keys)
+                    ]
+                    dep_events = [
+                        self._ready_events[p.id]
+                        for p in dep_peers
+                        if p.id in self._ready_events
+                    ]
+                    if dep_events:
+                        with contextlib.suppress(TimeoutError):
+                            await asyncio.wait_for(
+                                asyncio.gather(*(ev.wait() for ev in dep_events)),
+                                timeout=300.0,
+                            )
+                    posts = await asyncio.to_thread(self.store.list_swarm_posts, run_id)
+                    dep_ids = {p.id for p in dep_peers}
+                    handoffs = [
+                        f"[Handoff from @{p.author_role} ({p.kind})]: {p.content}"
+                        for p in posts
+                        if p.author_id in dep_ids and p.kind in ("artifact", "handoff", "decision")
+                    ]
+                    if handoffs:
+                        initial_task = f"{initial_task}\n\n" + "\n".join(handoffs[-6:])
+                    await self._update_and_emit(
+                        agent.id, run_id, status="running", phase="unblocked", active_tool=None
+                    )
+
+                await asyncio.to_thread(
+                    self.store.add_swarm_agent_message,
+                    SwarmWorkerMessage(
+                        id=uuid.uuid4().hex[:12],
+                        agent_id=agent.id,
+                        role="user",
+                        content=initial_task,
+                        created_at=time.time(),
+                    ),
+                )
+                openai_msgs = [
+                    {"role": "system", "content": sys_prompt},
+                    {"role": "user", "content": initial_task},
+                ]
+
+            while True:
+                completed_cleanly, final_text, tps = await self._run_single_turn(
+                    agent=agent,
+                    conv=conv,
+                    openai_msgs=openai_msgs,
+                    tools_payload=tools_payload,
+                    mcp_map=mcp_map,
+                )
+                if not completed_cleanly:
+                    await self._update_and_emit(
+                        agent.id,
+                        run_id,
+                        status="done",
+                        phase="done",
+                        active_tool=None,
+                        result=final_text or "Reached max worker steps.",
+                    )
+                    return
+
+                if not self._keep_alive_flags.get(agent.id, False):
+                    await self._update_and_emit(
+                        agent.id,
+                        run_id,
+                        status="done",
+                        phase="done",
+                        active_tool=None,
+                        result=final_text,
+                        tokens_per_sec=tps,
+                    )
+                    return
+
+                await self._update_and_emit(
+                    agent.id,
+                    run_id,
+                    status="waiting",
+                    phase="waiting for steering",
+                    active_tool=None,
+                    result=final_text,
+                    tokens_per_sec=tps,
+                )
+                inbox = self._worker_inboxes.setdefault(agent.id, asyncio.Queue())
+                next_msg = await inbox.get()
+                if next_msg is None:
+                    await self._update_and_emit(
+                        agent.id,
+                        run_id,
+                        status="done",
+                        phase="done",
+                        active_tool=None,
+                        result=final_text,
+                    )
+                    return
+                await asyncio.to_thread(
+                    self.store.add_swarm_agent_message,
+                    SwarmWorkerMessage(
+                        id=uuid.uuid4().hex[:12],
+                        agent_id=agent.id,
+                        role="user",
+                        content=next_msg,
+                        created_at=time.time(),
+                    ),
+                )
+                openai_msgs.append({"role": "user", "content": next_msg})
+        except asyncio.CancelledError:
+            await self._update_and_emit(
+                agent.id, run_id, status="cancelled", phase="cancelled", active_tool=None
+            )
+            raise
+        except (httpx.HTTPError, OSError, RuntimeError, ValueError) as exc:
+            await self._update_and_emit(
+                agent.id, run_id, status="error", phase="error", active_tool=None, error=str(exc)
+            )
+
+    async def _run_single_turn(
+        self,
+        *,
+        agent: SwarmAgentRecord,
+        conv: ConversationSummary,
+        openai_msgs: list[dict[str, Any]],
+        tools_payload: list[dict[str, Any]],
+        mcp_map: dict[str, McpServerConfig],
+    ) -> tuple[bool, str, float | None]:
+        run_id = agent.run_id
+        sem = self._get_semaphore()
+        final_text = ""
+        tps: float | None = None
+        for rnd in range(agent.max_rounds):
                 nodes_pool = (
                     {agent.node_id: self.cluster.nodes[agent.node_id]}
                     if agent.node_id and agent.node_id in self.cluster.nodes
@@ -361,7 +768,7 @@ class SwarmManager:
                 approx_tokens = 0
                 comp_tokens_real: int | None = None
 
-                async with sem:
+                async with sem, self._get_node_semaphore(decision.node.node_id):
                     decision.node.in_flight += 1
                     try:
                         for attempt in range(2):
@@ -455,16 +862,9 @@ class SwarmManager:
                 )
 
                 if not assembled_tools:
-                    await self._update_and_emit(
-                        agent.id,
-                        run_id,
-                        status="done",
-                        phase="done",
-                        active_tool=None,
-                        result=final_text,
-                        tokens_per_sec=tps,
-                    )
-                    return
+                    if final_text:
+                        openai_msgs.append({"role": "assistant", "content": final_text})
+                    return True, final_text, tps
 
                 openai_msgs.append(
                     {
@@ -576,20 +976,4 @@ class SwarmManager:
                         {"role": "tool", "tool_call_id": t_id, "name": t_name, "content": tool_out}
                     )
 
-            await self._update_and_emit(
-                agent.id,
-                run_id,
-                status="done",
-                phase="done",
-                active_tool=None,
-                result=final_text or "Reached max worker steps.",
-            )
-        except asyncio.CancelledError:
-            await self._update_and_emit(
-                agent.id, run_id, status="cancelled", phase="cancelled", active_tool=None
-            )
-            raise
-        except (httpx.HTTPError, OSError, RuntimeError, ValueError) as exc:
-            await self._update_and_emit(
-                agent.id, run_id, status="error", phase="error", active_tool=None, error=str(exc)
-            )
+        return False, final_text, tps

@@ -581,10 +581,14 @@ export interface PendingApproval {
 export type SwarmAgentStatus =
   | "queued"
   | "running"
+  | "waiting"
+  | "blocked"
   | "waiting_approval"
   | "done"
   | "error"
   | "cancelled";
+
+export type SwarmBoardPostKind = "update" | "artifact" | "decision" | "blocker" | "handoff";
 
 export interface SwarmAgentRecord {
   id: string;
@@ -595,6 +599,8 @@ export interface SwarmAgentRecord {
   model: string;
   node_id: string;
   readonly: boolean;
+  depends_on?: string[];
+  held_locks?: string[];
   status: SwarmAgentStatus;
   round: number;
   max_rounds: number;
@@ -605,6 +611,17 @@ export interface SwarmAgentRecord {
   tokens_per_sec?: number | null;
   created_at: number;
   updated_at: number;
+}
+
+export interface SwarmBoardPost {
+  id: string;
+  run_id: string;
+  author_id: string;
+  author_role: string;
+  kind: SwarmBoardPostKind;
+  mentions: string[];
+  content: string;
+  created_at: number;
 }
 
 export interface SwarmRunRecord {

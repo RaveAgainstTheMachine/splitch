@@ -17,6 +17,8 @@ from backend.shared.models import (
     ConversationSummary,
     ConversationUpdate,
     SwarmAgentRecord,
+    SwarmBoardPost,
+    SwarmBoardPostKind,
     SwarmRunRecord,
     SwarmWorkerMessage,
 )
@@ -265,6 +267,15 @@ SWARM_TOOLS_SCHEMA: list[dict[str, Any]] = [
                         "type": "boolean",
                         "description": "If true (default), worker cannot call write_file/edit_file/run_command.",
                     },
+                    "depends_on": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Optional peer roles or agent IDs that must finish/wait before this worker starts.",
+                    },
+                    "keep_alive": {
+                        "type": "boolean",
+                        "description": "If true, worker transitions to 'waiting' after finishing so it can be steered via board @mentions or user messages.",
+                    },
                 },
                 "required": ["role", "task"],
             },
@@ -389,6 +400,8 @@ class ChatStore:
                     model TEXT NOT NULL DEFAULT 'auto',
                     node_id TEXT NOT NULL DEFAULT '',
                     readonly INTEGER NOT NULL DEFAULT 1,
+                    depends_on_json TEXT NOT NULL DEFAULT '[]',
+                    held_locks_json TEXT NOT NULL DEFAULT '[]',
                     status TEXT NOT NULL DEFAULT 'queued',
                     round INTEGER NOT NULL DEFAULT 0,
                     max_rounds INTEGER NOT NULL DEFAULT 8,
@@ -402,6 +415,18 @@ class ChatStore:
                     FOREIGN KEY (run_id) REFERENCES swarm_runs(id) ON DELETE CASCADE
                 );
                 CREATE INDEX IF NOT EXISTS idx_swarm_agents_run ON swarm_agents(run_id, created_at);
+                CREATE TABLE IF NOT EXISTS swarm_posts (
+                    id TEXT PRIMARY KEY,
+                    run_id TEXT NOT NULL,
+                    author_id TEXT NOT NULL,
+                    author_role TEXT NOT NULL,
+                    kind TEXT NOT NULL DEFAULT 'update',
+                    mentions_json TEXT NOT NULL DEFAULT '[]',
+                    content TEXT NOT NULL,
+                    created_at REAL NOT NULL,
+                    FOREIGN KEY (run_id) REFERENCES swarm_runs(id) ON DELETE CASCADE
+                );
+                CREATE INDEX IF NOT EXISTS idx_swarm_posts_run ON swarm_posts(run_id, created_at);
                 CREATE TABLE IF NOT EXISTS swarm_agent_messages (
                     id TEXT PRIMARY KEY,
                     agent_id TEXT NOT NULL,
@@ -427,6 +452,18 @@ class ChatStore:
             if "web_search_enabled" not in cols:
                 conn.execute(
                     "ALTER TABLE conversations ADD COLUMN web_search_enabled INTEGER NOT NULL DEFAULT 0"
+                )
+            sa_cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(swarm_agents)").fetchall()
+            }
+            if "depends_on_json" not in sa_cols:
+                conn.execute(
+                    "ALTER TABLE swarm_agents ADD COLUMN depends_on_json TEXT NOT NULL DEFAULT '[]'"
+                )
+            if "held_locks_json" not in sa_cols:
+                conn.execute(
+                    "ALTER TABLE swarm_agents ADD COLUMN held_locks_json TEXT NOT NULL DEFAULT '[]'"
                 )
             if "swarm_enabled" not in cols:
                 conn.execute(
@@ -780,6 +817,7 @@ class ChatStore:
 
     @staticmethod
     def _row_to_swarm_agent(row: sqlite3.Row) -> SwarmAgentRecord:
+        rdict = dict(row)
         return SwarmAgentRecord(
             id=row["id"],
             run_id=row["run_id"],
@@ -789,6 +827,8 @@ class ChatStore:
             model=row["model"],
             node_id=row["node_id"],
             readonly=bool(row["readonly"]),
+            depends_on=json.loads(rdict.get("depends_on_json") or "[]"),
+            held_locks=json.loads(rdict.get("held_locks_json") or "[]"),
             status=row["status"],
             round=int(row["round"] or 0),
             max_rounds=int(row["max_rounds"] or 8),
@@ -870,18 +910,22 @@ class ChatStore:
         model: str = "auto",
         node_id: str = "",
         readonly: bool = True,
+        depends_on: list[str] | None = None,
         max_rounds: int = 8,
     ) -> SwarmAgentRecord:
         now = time.time()
         agent_id = uuid.uuid4().hex[:12]
+        deps = [str(d).strip() for d in (depends_on or []) if str(d).strip()]
+        init_status = "blocked" if deps else "queued"
+        init_phase = f"blocked by {', '.join(deps[:3])}" if deps else "queued"
         with self._connect() as conn:
             conn.execute(
                 """
                 INSERT INTO swarm_agents
                 (id, run_id, conversation_id, role, task, model, node_id, readonly,
-                 status, round, max_rounds, phase, active_tool, result, error, tokens_per_sec,
-                 created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', 0, ?, 'queued', NULL, '', NULL, NULL, ?, ?)
+                 depends_on_json, held_locks_json, status, round, max_rounds, phase,
+                 active_tool, result, error, tokens_per_sec, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, 0, ?, ?, NULL, '', NULL, NULL, ?, ?)
                 """,
                 (
                     agent_id,
@@ -892,7 +936,10 @@ class ChatStore:
                     model,
                     node_id,
                     int(readonly),
+                    json.dumps(deps),
+                    init_status,
                     max_rounds,
+                    init_phase,
                     now,
                     now,
                 ),
@@ -915,7 +962,11 @@ class ChatStore:
             "error",
             "tokens_per_sec",
         }
-        updates = {k: v for k, v in fields.items() if k in allowed}
+        updates: dict[str, Any] = {k: v for k, v in fields.items() if k in allowed}
+        if "depends_on" in fields:
+            updates["depends_on_json"] = json.dumps(list(fields["depends_on"] or []))
+        if "held_locks" in fields:
+            updates["held_locks_json"] = json.dumps(list(fields["held_locks"] or []))
         updates["updated_at"] = time.time()
         cols_sql = ", ".join(f"{k} = ?" for k in updates)
         vals = list(updates.values()) + [agent_id]
@@ -967,3 +1018,83 @@ class ChatStore:
                 (agent_id,),
             ).fetchall()
             return [self._row_to_swarm_msg(r) for r in rows]
+
+    @staticmethod
+    def _row_to_swarm_post(row: sqlite3.Row) -> SwarmBoardPost:
+        raw_kind = str(row["kind"] or "update")
+        valid_kinds = ("update", "artifact", "decision", "blocker", "handoff")
+        kind: SwarmBoardPostKind = (
+            raw_kind if raw_kind in valid_kinds else "update"
+        )  # type: ignore[assignment]
+        return SwarmBoardPost(
+            id=row["id"],
+            run_id=row["run_id"],
+            author_id=row["author_id"],
+            author_role=row["author_role"],
+            kind=kind,
+            mentions=json.loads(row["mentions_json"] or "[]"),
+            content=row["content"],
+            created_at=float(row["created_at"]),
+        )
+
+    def add_swarm_post(
+        self,
+        *,
+        run_id: str,
+        author_id: str,
+        author_role: str,
+        kind: str = "update",
+        mentions: list[str] | None = None,
+        content: str,
+    ) -> SwarmBoardPost:
+        now = time.time()
+        post_id = uuid.uuid4().hex[:12]
+        cleaned_mentions = [str(m).strip() for m in (mentions or []) if str(m).strip()][:16]
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO swarm_posts (id, run_id, author_id, author_role, kind, mentions_json, content, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    post_id,
+                    run_id,
+                    author_id,
+                    author_role,
+                    kind,
+                    json.dumps(cleaned_mentions),
+                    content,
+                    now,
+                ),
+            )
+            row = conn.execute("SELECT * FROM swarm_posts WHERE id = ?", (post_id,)).fetchone()
+            assert row is not None
+            return self._row_to_swarm_post(row)
+
+    def list_swarm_posts(
+        self,
+        run_id: str,
+        *,
+        since_id: str | None = None,
+        kind: str | None = None,
+        limit: int = 100,
+    ) -> list[SwarmBoardPost]:
+        clauses = ["run_id = ?"]
+        params: list[Any] = [run_id]
+        if kind:
+            clauses.append("kind = ?")
+            params.append(kind)
+        with self._connect() as conn:
+            if since_id:
+                ref = conn.execute(
+                    "SELECT created_at FROM swarm_posts WHERE id = ? AND run_id = ?",
+                    (since_id, run_id),
+                ).fetchone()
+                if ref is not None:
+                    clauses.append("created_at > ?")
+                    params.append(float(ref["created_at"]))
+            rows = conn.execute(
+                f"SELECT * FROM swarm_posts WHERE {' AND '.join(clauses)} ORDER BY created_at ASC LIMIT ?",
+                (*params, max(1, min(500, int(limit)))),
+            ).fetchall()
+            return [self._row_to_swarm_post(r) for r in rows]

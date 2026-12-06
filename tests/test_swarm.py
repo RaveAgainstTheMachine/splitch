@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import threading
 from contextlib import asynccontextmanager
@@ -11,9 +12,12 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
+from backend.router import app as router_mod
 from backend.router.chat_api import ChatStore, build_chat_router
 from backend.router.config import SplitchConfig
 from backend.router.settings_api import build_settings_router
@@ -87,7 +91,9 @@ def _make_chat_app(cluster: ClusterState, tmp_path: Path) -> FastAPI:
             await cluster._proxy_client.aclose()
 
     app = FastAPI(lifespan=_lifespan)
-    app.include_router(build_chat_router(cluster, tmp_path, tmp_path / "skills"))
+    chat_router = build_chat_router(cluster, tmp_path, tmp_path / "skills")
+    app.include_router(chat_router)
+    app.state.swarm_mgr = chat_router.swarm_mgr  # type: ignore[attr-defined]
     return app
 
 
@@ -603,6 +609,518 @@ def test_cancel_swarm_agent_endpoint_and_404(tmp_path: Path) -> None:
             assert r_ok.json()["agent"]["status"] == "cancelled"
     finally:
         release_worker.set()
+        srv.shutdown()
+        srv.server_close()
+        th.join(timeout=2.0)
+
+
+def test_swarm_dag_dependency_barrier_and_handoff(tmp_path: Path) -> None:
+    researcher_started = threading.Event()
+    release_researcher = threading.Event()
+    researcher_requests: list[dict[str, Any]] = []
+    coder_requests: list[dict[str, Any]] = []
+    lock = threading.Lock()
+
+    class _DagHandler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length") or "0")
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            msgs = body.get("messages") or []
+            sys_content = msgs[0].get("content", "") if msgs else ""
+
+            if "acting as 'Researcher'" in sys_content:
+                with lock:
+                    researcher_requests.append(body)
+                tool_msgs = [m for m in msgs if m.get("role") == "tool"]
+                if not tool_msgs:
+                    researcher_started.set()
+                    release_researcher.wait(timeout=5.0)
+                    delta = {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "call_art",
+                                "type": "function",
+                                "function": {
+                                    "name": "board_post",
+                                    "arguments": json.dumps(
+                                        {
+                                            "kind": "artifact",
+                                            "content": "OpenAPI schema v2",
+                                        }
+                                    ),
+                                },
+                            },
+                            {
+                                "index": 1,
+                                "id": "call_handoff",
+                                "type": "function",
+                                "function": {
+                                    "name": "board_post",
+                                    "arguments": json.dumps(
+                                        {
+                                            "kind": "handoff",
+                                            "content": "API schema v2 ready",
+                                        }
+                                    ),
+                                },
+                            },
+                        ]
+                    }
+                else:
+                    delta = {"content": "Researcher done"}
+            else:
+                with lock:
+                    coder_requests.append(body)
+                delta = {"content": "Coder implemented schema v2"}
+
+            sse = (
+                f"data: {json.dumps({'choices': [{'delta': delta}]})}\n\n"
+                "data: [DONE]\n\n"
+            ).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(sse)))
+            self.end_headers()
+            self.wfile.write(sse)
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _DagHandler)
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    try:
+        url = f"http://{srv.server_address[0]}:{srv.server_address[1]}"
+        cluster = ClusterState(SplitchConfig(), data_dir=tmp_path)
+        cluster.nodes["pc"] = _make_node("pc", url, "pc-model")
+
+        app = _make_chat_app(cluster, tmp_path)
+        swarm_mgr: SwarmManager = app.state.swarm_mgr
+        with TestClient(app) as tc:
+            conv_dict = tc.post(
+                "/api/chat/conversations",
+                json={"title": "DAG Test", "model": "pc-model", "swarm_enabled": True},
+            ).json()
+            conv = swarm_mgr.store.get_conversation(conv_dict["id"])
+            assert conv is not None
+
+            run = tc.portal.call(swarm_mgr.start_run, conv)
+            worker_a = tc.portal.call(
+                functools.partial(
+                    swarm_mgr.spawn_worker,
+                    run_id=run.id,
+                    conv=conv,
+                    role="Researcher",
+                    task="Research API contract",
+                    model="pc-model",
+                    node_id="pc",
+                )
+            )
+            assert researcher_started.wait(timeout=3.0)
+
+            worker_b = tc.portal.call(
+                functools.partial(
+                    swarm_mgr.spawn_worker,
+                    run_id=run.id,
+                    conv=conv,
+                    role="Coder",
+                    task="Implement API endpoints",
+                    model="pc-model",
+                    node_id="pc",
+                    depends_on=["Researcher"],
+                )
+            )
+            assert worker_b.status == "blocked"
+            # Give Coder's task a brief slice to reach the dependency barrier
+            tc.portal.call(asyncio.sleep, 0.1)
+            runs_mid = tc.get(f"/api/chat/conversations/{conv.id}/swarms").json()
+            coder_mid = next(a for a in runs_mid[0]["agents"] if a["id"] == worker_b.id)
+            assert coder_mid["status"] == "blocked"
+            assert coder_mid["depends_on"] == ["Researcher"]
+            assert coder_requests == []
+
+            # Unblock Researcher -> posts artifact + handoff -> finishes -> Coder unblocks
+            release_researcher.set()
+            agents_done = tc.portal.call(swarm_mgr.wait_agents, run.id, None, 10.0)
+            tc.portal.call(swarm_mgr.finish_run, run.id, "done")
+
+            by_id = {a.id: a for a in agents_done}
+            assert by_id[worker_a.id].status == "done"
+            assert by_id[worker_b.id].status == "done"
+            assert len(coder_requests) == 1
+
+            coder_prompt = next(
+                m["content"] for m in coder_requests[0]["messages"] if m["role"] == "user"
+            )
+            assert "[Handoff from @Researcher (artifact)]: OpenAPI schema v2" in coder_prompt
+            assert "[Handoff from @Researcher (handoff)]: API schema v2 ready" in coder_prompt
+
+            coder_msgs = tc.get(f"/api/chat/swarms/agents/{worker_b.id}/messages").json()
+            assert coder_msgs[0]["role"] == "user"
+            assert "[Handoff from @Researcher (handoff)]: API schema v2 ready" in coder_msgs[0]["content"]
+
+            board_posts = tc.get(f"/api/chat/swarm/{run.id}/board").json()
+            assert len(board_posts) == 2
+            assert {p["kind"] for p in board_posts} == {"artifact", "handoff"}
+    finally:
+        release_researcher.set()
+        srv.shutdown()
+        srv.server_close()
+        th.join(timeout=2.0)
+
+
+def test_swarm_mention_wake_steering_and_finish_lifecycle(tmp_path: Path) -> None:
+    coder_requests: list[dict[str, Any]] = []
+    lock = threading.Lock()
+
+    class _SteerHandler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length") or "0")
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            msgs = body.get("messages") or []
+            sys_content = msgs[0].get("content", "") if msgs else ""
+
+            if "acting as 'Researcher'" in sys_content:
+                tool_msgs = [m for m in msgs if m.get("role") == "tool"]
+                if not tool_msgs:
+                    delta = {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "call_mention_coder",
+                                "type": "function",
+                                "function": {
+                                    "name": "board_post",
+                                    "arguments": json.dumps(
+                                        {
+                                            "kind": "handoff",
+                                            "mentions": ["@Coder"],
+                                            "content": "Review auth token flow",
+                                        }
+                                    ),
+                                },
+                            }
+                        ]
+                    }
+                else:
+                    delta = {"content": "Mention sent"}
+            else:
+                with lock:
+                    coder_requests.append(body)
+                    turn_no = len(coder_requests)
+                delta = {"content": f"Coder turn {turn_no} complete"}
+
+            sse = (
+                f"data: {json.dumps({'choices': [{'delta': delta}]})}\n\n"
+                "data: [DONE]\n\n"
+            ).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(sse)))
+            self.end_headers()
+            self.wfile.write(sse)
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _SteerHandler)
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    try:
+        url = f"http://{srv.server_address[0]}:{srv.server_address[1]}"
+        cluster = ClusterState(SplitchConfig(), data_dir=tmp_path)
+        cluster.nodes["pc"] = _make_node("pc", url, "pc-model")
+
+        app = _make_chat_app(cluster, tmp_path)
+        swarm_mgr: SwarmManager = app.state.swarm_mgr
+        with TestClient(app) as tc:
+            conv_dict = tc.post(
+                "/api/chat/conversations",
+                json={"title": "Wake & Steer Test", "model": "pc-model", "swarm_enabled": True},
+            ).json()
+            conv = swarm_mgr.store.get_conversation(conv_dict["id"])
+            assert conv is not None
+
+            run = tc.portal.call(swarm_mgr.start_run, conv)
+            worker_b = tc.portal.call(
+                functools.partial(
+                    swarm_mgr.spawn_worker,
+                    run_id=run.id,
+                    conv=conv,
+                    role="Coder",
+                    task="Initialize coder context",
+                    model="pc-model",
+                    node_id="pc",
+                    keep_alive=True,
+                )
+            )
+            tc.portal.call(swarm_mgr.wait_agents, run.id, [worker_b.id], 10.0)
+            b_rec = swarm_mgr.store.get_swarm_agent(worker_b.id)
+            assert b_rec is not None and b_rec.status == "waiting"
+            assert len(coder_requests) == 1
+
+            # Researcher posts to board with @Coder mention -> wakes waiting Coder
+            worker_a = tc.portal.call(
+                functools.partial(
+                    swarm_mgr.spawn_worker,
+                    run_id=run.id,
+                    conv=conv,
+                    role="Researcher",
+                    task="Notify Coder via board_post",
+                    model="pc-model",
+                    node_id="pc",
+                    keep_alive=False,
+                )
+            )
+            tc.portal.call(swarm_mgr.wait_agents, run.id, [worker_a.id, worker_b.id], 10.0)
+            b_after_mention = swarm_mgr.store.get_swarm_agent(worker_b.id)
+            assert b_after_mention is not None and b_after_mention.status == "waiting"
+            assert b_after_mention.result == "Coder turn 2 complete"
+            assert len(coder_requests) == 2
+            assert any(
+                "[Board handoff from @Researcher]: Review auth token flow" in (m.get("content") or "")
+                for m in coder_requests[1]["messages"]
+                if m["role"] == "user"
+            )
+
+            # Empty steering rejected (400); wrong run rejected (404)
+            assert (
+                tc.post(
+                    f"/api/chat/swarm/{run.id}/agents/{worker_b.id}/message",
+                    json={"content": "   "},
+                ).status_code
+                == 400
+            )
+            assert (
+                tc.post(
+                    f"/api/chat/swarm/wrong_run/agents/{worker_b.id}/message",
+                    json={"content": "hello"},
+                ).status_code
+                == 404
+            )
+
+            # Direct steering via REST endpoint preserves full history and returns to waiting
+            r_steer = tc.post(
+                f"/api/chat/swarm/{run.id}/agents/{worker_b.id}/message",
+                json={"content": "Add unit tests for token expiry"},
+            )
+            assert r_steer.status_code == 200
+            tc.portal.call(swarm_mgr.wait_agents, run.id, [worker_b.id], 10.0)
+
+            b_after_steer = swarm_mgr.store.get_swarm_agent(worker_b.id)
+            assert b_after_steer is not None and b_after_steer.status == "waiting"
+            assert b_after_steer.result == "Coder turn 3 complete"
+            assert len(coder_requests) == 3
+
+            turn3_msgs = coder_requests[2]["messages"]
+            turn3_roles = [m["role"] for m in turn3_msgs]
+            assert turn3_roles == ["system", "user", "assistant", "user", "assistant", "user"]
+            assert turn3_msgs[1]["content"] == "Initialize coder context"
+            assert "[Board handoff from @Researcher]: Review auth token flow" in turn3_msgs[3]["content"]
+            assert turn3_msgs[5]["content"] == "Add unit tests for token expiry"
+
+            # Also verify POST /api/chat/swarm/{run_id}/board + GET filtering
+            r_board_post = tc.post(
+                f"/api/chat/swarm/{run.id}/board",
+                json={"content": "Release decision approved", "kind": "decision", "mentions": ["@Coder"]},
+            )
+            assert r_board_post.status_code == 200
+            tc.portal.call(swarm_mgr.wait_agents, run.id, [worker_b.id], 10.0)
+            assert len(coder_requests) == 4
+
+            all_posts = tc.get(f"/api/chat/swarm/{run.id}/board").json()
+            assert len(all_posts) == 2
+            assert all_posts[0]["kind"] == "handoff"
+            assert all_posts[0]["mentions"] == ["@Coder"]
+            assert all_posts[1]["kind"] == "decision"
+            assert all_posts[1]["author_role"] == "User"
+
+            decision_posts = tc.get(
+                f"/api/chat/swarm/{run.id}/board", params={"kind": "decision"}
+            ).json()
+            assert len(decision_posts) == 1
+            assert decision_posts[0]["id"] == all_posts[1]["id"]
+
+            since_posts = tc.get(
+                f"/api/chat/swarm/{run.id}/board", params={"since_id": all_posts[0]["id"]}
+            ).json()
+            assert len(since_posts) == 1
+            assert since_posts[0]["id"] == all_posts[1]["id"]
+
+            # Clean finish_run terminates keep_alive worker cleanly with zero dangling tasks
+            tc.portal.call(swarm_mgr.finish_run, run.id, "done")
+            final_b = swarm_mgr.store.get_swarm_agent(worker_b.id)
+            assert final_b is not None and final_b.status == "done"
+            for aid in (worker_a.id, worker_b.id):
+                task = swarm_mgr._tasks[aid]
+                assert task.done()
+                assert not task.cancelled()
+                assert task.exception() is None
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        th.join(timeout=2.0)
+
+
+def test_swarm_websocket_auth_snapshot_and_live_frames(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    turn_counter = 0
+    lock = threading.Lock()
+
+    class _WsHandler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            nonlocal turn_counter
+            length = int(self.headers.get("Content-Length") or "0")
+            _ = self.rfile.read(length)
+            with lock:
+                turn_counter += 1
+                n = turn_counter
+            sse = (
+                f"data: {json.dumps({'choices': [{'delta': {'content': f'WS worker reply #{n}'}}]})}\n\n"
+                "data: [DONE]\n\n"
+            ).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(sse)))
+            self.end_headers()
+            self.wfile.write(sse)
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _WsHandler)
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    monkeypatch.setattr(router_mod, "API_KEY", "swarm-ws-secret")
+    monkeypatch.setattr(router_mod, "API_KEY_HASH", "")
+    old_nodes = dict(router_mod.cluster.nodes)
+    old_client = router_mod.cluster._proxy_client
+    router_mod.cluster.nodes.clear()
+    router_mod.cluster.nodes["pc"] = _make_node(
+        "pc", f"http://{srv.server_address[0]}:{srv.server_address[1]}", "pc-model"
+    )
+    conv_id = ""
+    run_id = ""
+    swarm_mgr: SwarmManager = router_mod._chat_router.swarm_mgr  # type: ignore[attr-defined]
+    auth_headers = {"Authorization": "Bearer swarm-ws-secret"}
+
+    try:
+        with TestClient(router_mod.app) as tc:
+            router_mod.cluster.nodes.clear()
+            router_mod.cluster.nodes["pc"] = _make_node(
+                "pc", f"http://{srv.server_address[0]}:{srv.server_address[1]}", "pc-model"
+            )
+            conv_dict = tc.post(
+                "/api/chat/conversations",
+                json={"title": "WS Swarm Test", "model": "pc-model", "swarm_enabled": True},
+                headers=auth_headers,
+            ).json()
+            conv_id = conv_dict["id"]
+            conv = swarm_mgr.store.get_conversation(conv_id)
+            assert conv is not None
+
+            run = tc.portal.call(swarm_mgr.start_run, conv)
+            run_id = run.id
+            coder = tc.portal.call(
+                functools.partial(
+                    swarm_mgr.spawn_worker,
+                    run_id=run_id,
+                    conv=conv,
+                    role="Coder",
+                    task="Stand by for WS",
+                    model="pc-model",
+                    node_id="pc",
+                    keep_alive=True,
+                )
+            )
+            tc.portal.call(swarm_mgr.wait_agents, run_id, [coder.id], 10.0)
+            tc.post(
+                f"/api/chat/swarm/{run_id}/board",
+                json={"content": "Seeded WS post", "kind": "update"},
+                headers=auth_headers,
+            )
+
+            # Unauthenticated / wrong-token WebSocket connections must close with 1008
+            with (
+                pytest.raises(WebSocketDisconnect) as exc_missing,
+                tc.websocket_connect(f"/ws/swarm/{run_id}"),
+            ):
+                pass
+            assert exc_missing.value.code == 1008
+
+            with (
+                pytest.raises(WebSocketDisconnect) as exc_bad,
+                tc.websocket_connect(f"/ws/swarm/{run_id}?token=wrong-token"),
+            ):
+                pass
+            assert exc_bad.value.code == 1008
+
+            # Authenticated WS receives initial snapshot + live board_post + live agent_state
+            with tc.websocket_connect(f"/ws/swarm/{run_id}?token=swarm-ws-secret") as ws:
+                snap = ws.receive_json()
+                assert snap["event"] == "snapshot"
+                assert snap["run_id"] == run_id
+                assert len(snap["data"]["agents"]) == 1
+                assert snap["data"]["agents"][0]["id"] == coder.id
+                assert len(snap["data"]["posts"]) == 1
+                assert snap["data"]["posts"][0]["content"] == "Seeded WS post"
+
+                r_post = tc.post(
+                    f"/api/chat/swarm/{run_id}/board",
+                    json={"content": "Live WS board broadcast", "kind": "update"},
+                    headers=auth_headers,
+                )
+                assert r_post.status_code == 200
+                board_frame = ws.receive_json()
+                assert board_frame["event"] == "board_post"
+                assert board_frame["run_id"] == run_id
+                assert board_frame["data"]["content"] == "Live WS board broadcast"
+
+                r_steer = tc.post(
+                    f"/api/chat/swarm/{run_id}/agents/{coder.id}/message",
+                    json={"content": "Run steered WS turn"},
+                    headers=auth_headers,
+                )
+                assert r_steer.status_code == 200
+                tc.portal.call(swarm_mgr.wait_agents, run_id, [coder.id], 10.0)
+
+                seen_states: list[dict[str, Any]] = []
+                for _ in range(12):
+                    frame = ws.receive_json()
+                    assert frame["run_id"] == run_id
+                    if frame["event"] == "agent_state":
+                        seen_states.append(frame)
+                        if (
+                            frame["agent_id"] == coder.id
+                            and frame["data"].get("status") == "waiting"
+                            and frame["data"].get("result") == "WS worker reply #2"
+                        ):
+                            break
+                assert any(
+                    f["agent_id"] == coder.id and f["data"].get("status") == "running"
+                    for f in seen_states
+                )
+                assert any(
+                    f["agent_id"] == coder.id
+                    and f["data"].get("status") == "waiting"
+                    and f["data"].get("result") == "WS worker reply #2"
+                    for f in seen_states
+                )
+
+            tc.portal.call(swarm_mgr.finish_run, run_id, "done")
+            if conv_id:
+                tc.delete(f"/api/chat/conversations/{conv_id}", headers=auth_headers)
+                tc.post(
+                    "/api/chat/conversations/bulk-permanent-delete",
+                    json={"ids": [conv_id]},
+                    headers=auth_headers,
+                )
+    finally:
+        router_mod.cluster.nodes.clear()
+        router_mod.cluster.nodes.update(old_nodes)
+        router_mod.cluster._proxy_client = old_client
         srv.shutdown()
         srv.server_close()
         th.join(timeout=2.0)

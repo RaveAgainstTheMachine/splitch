@@ -408,15 +408,14 @@ async def _security_and_auth_middleware(request: Request, call_next):
 _media_router, _media_service = build_media_router(cluster, DATA_DIR)
 _memory_store = MemoryStore(DATA_DIR / "chats.db")
 app.include_router(_media_router)
-app.include_router(
-    build_chat_router(
-        cluster,
-        DATA_DIR,
-        SKILLS_DIR,
-        media_service=_media_service,
-        memory_store=_memory_store,
-    )
+_chat_router = build_chat_router(
+    cluster,
+    DATA_DIR,
+    SKILLS_DIR,
+    media_service=_media_service,
+    memory_store=_memory_store,
 )
+app.include_router(_chat_router)
 app.include_router(build_memory_router(DATA_DIR, store=_memory_store, cluster=cluster))
 app.include_router(build_models_router(cluster, DATA_DIR))
 app.include_router(build_strata_router(cluster))
@@ -1155,6 +1154,31 @@ async def ws_status(websocket: WebSocket) -> None:
         pass
     finally:
         cluster.unregister_ws(websocket)
+
+
+@app.websocket("/ws/swarm/{run_id}")
+async def ws_swarm_run(websocket: WebSocket, run_id: str) -> None:
+    if _auth_enabled():
+        tok = websocket.query_params.get("token", "").strip()
+        cookie_tok = websocket.cookies.get(SESSION_COOKIE_NAME, "").strip()
+        ok_query = bool(tok and _verify_api_key(tok))
+        ok_cookie = bool(
+            cookie_tok and hmac.compare_digest(cookie_tok, _session_cookie_token())
+        )
+        if not (ok_query or ok_cookie):
+            await websocket.close(code=1008)
+            return
+    await websocket.accept()
+    swarm_mgr = _chat_router.swarm_mgr  # type: ignore[attr-defined]
+    swarm_mgr.register_ws(run_id, websocket)
+    try:
+        await websocket.send_json(await swarm_mgr.build_ws_snapshot(run_id))
+        while True:
+            await websocket.receive_text()
+    except WebSocketDisconnect:
+        pass
+    finally:
+        swarm_mgr.unregister_ws(run_id, websocket)
 
 
 @app.api_route("/favicon.svg", methods=["GET", "HEAD"], include_in_schema=False)

@@ -90,6 +90,9 @@ curl -X POST http://localhost:8080/api/nodes \
 | `POST` | `/api/chat/conversations/{conv_id}/send` | Send user message (`content`, optional `images[]`, `temperature`) and stream SSE events. |
 | `POST` | `/api/chat/approvals/{approval_id}` | Resolve a pending HITL tool approval (`{"approved": true | false}`). |
 | `POST` | `/api/chat/swarms/agents/{agent_id}/cancel` | Cancel an active Swarm worker agent. |
+| `POST` | `/api/chat/swarm/{run_id}/agents/{agent_id}/message` | Steer a waiting or completed Swarm worker agent with a follow-up message. |
+| `GET` / `POST` | `/api/chat/swarm/{run_id}/board` | List or post messages (`update`, `artifact`, `decision`, `blocker`, `handoff`) on the shared swarm blackboard. |
+| `WS` | `/ws/swarm/{run_id}` | Multiplexed WebSocket streaming live Swarm worker tokens, tool calls, board posts, and snapshots. |
 | `GET` | `/api/chat/swarms/agents/{agent_id}/messages` | Fetch message/tool transcript for a Swarm worker agent. |
 
 #### SSE Events Emitted by `POST /api/chat/conversations/{conv_id}/send`

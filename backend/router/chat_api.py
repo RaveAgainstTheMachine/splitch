@@ -76,6 +76,10 @@ from backend.shared.models import (
     MemoryCreateRequest,
     ScopedExtensionsConfig,
     ScopeRule,
+    SwarmAgentRecord,
+    SwarmAgentSteerRequest,
+    SwarmBoardPost,
+    SwarmBoardPostCreate,
     SwarmRunRecord,
     SwarmWorkerMessage,
     TraceEntry,
@@ -170,6 +174,43 @@ def build_chat_router(
         if not rec:
             raise HTTPException(status_code=404, detail="Swarm agent not found")
         return {"ok": True, "agent": rec.model_dump()}
+
+    @router.post("/swarm/{run_id}/agents/{agent_id}/message", response_model=SwarmAgentRecord)
+    async def steer_swarm_agent(
+        run_id: str, agent_id: str, req: SwarmAgentSteerRequest
+    ) -> SwarmAgentRecord:
+        text = req.content.strip()
+        if not text:
+            raise HTTPException(status_code=400, detail="Steering message cannot be empty")
+        rec = await asyncio.to_thread(store.get_swarm_agent, agent_id)
+        if rec is None or rec.run_id != run_id:
+            raise HTTPException(status_code=404, detail="Swarm agent not found in run")
+        updated = await swarm_mgr.steer_agent(agent_id, text)
+        if updated is None:
+            raise HTTPException(status_code=404, detail="Swarm agent not found")
+        return updated
+
+    @router.get("/swarm/{run_id}/board", response_model=list[SwarmBoardPost])
+    async def list_swarm_board(
+        run_id: str, since_id: str | None = None, kind: str | None = None
+    ) -> list[SwarmBoardPost]:
+        return await asyncio.to_thread(
+            store.list_swarm_posts, run_id, since_id=since_id, kind=kind
+        )
+
+    @router.post("/swarm/{run_id}/board", response_model=SwarmBoardPost)
+    async def post_swarm_board(run_id: str, req: SwarmBoardPostCreate) -> SwarmBoardPost:
+        text = req.content.strip()
+        if not text:
+            raise HTTPException(status_code=400, detail="Board post cannot be empty")
+        return await swarm_mgr.post_to_board(
+            run_id=run_id,
+            author_id="user",
+            author_role="User",
+            content=text,
+            kind=req.kind,
+            mentions=req.mentions,
+        )
 
     @router.post("/conversations/bulk-delete", response_model=ConversationBulkResponse)
     async def bulk_delete_conversations(
@@ -991,6 +1032,12 @@ def build_chat_router(
                                     model=str(parsed_args.get("model") or "auto"),
                                     node_id=str(parsed_args.get("node_id") or ""),
                                     readonly=bool(parsed_args.get("readonly", True)),
+                                    depends_on=[
+                                        str(d)
+                                        for d in (parsed_args.get("depends_on") or [])
+                                        if str(d).strip()
+                                    ],
+                                    keep_alive=bool(parsed_args.get("keep_alive", False)),
                                     mcp_map=mcp_map,
                                     mcp_tools=mcp_tools_only,
                                 )
@@ -1312,4 +1359,5 @@ def build_chat_router(
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
+    router.swarm_mgr = swarm_mgr  # type: ignore[attr-defined]
     return router
