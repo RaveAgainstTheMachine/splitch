@@ -69,10 +69,22 @@ _EXT_LANG: dict[str, str] = {
 
 
 def _run_git(ws_root: Path, args: list[str], timeout: float = 8.0) -> tuple[int, str, str]:
+    git_env = dict(os.environ)
+    git_env["GIT_CONFIG_GLOBAL"] = os.devnull
+    git_env["GIT_CONFIG_SYSTEM"] = os.devnull
+    git_env["GIT_TERMINAL_PROMPT"] = "0"
     try:
         proc = subprocess.run(
-            ["git", *args],
+            [
+                "git",
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+                *args,
+            ],
             cwd=str(ws_root),
+            env=git_env,
             capture_output=True,
             text=True,
             timeout=timeout,

@@ -19,7 +19,7 @@ import socket
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any, ClassVar
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, urljoin, urlparse
 
 import httpx
 
@@ -448,27 +448,63 @@ async def execute_web_fetch(url: str) -> tuple[bool, str]:
 
     try:
         async with httpx.AsyncClient(
-            timeout=12.0, follow_redirects=True, headers={"User-Agent": USER_AGENT}
+            timeout=12.0, follow_redirects=False, headers={"User-Agent": USER_AGENT}
         ) as client:
             r: httpx.Response | None = None
+            raw_bytes = b""
+            final_url = clean_url
+            ctype = ""
             last_exc: httpx.HTTPError | None = None
             for target_url in candidates:
                 try:
-                    resp = await client.get(target_url)
-                    resp.raise_for_status()
-                    r = resp
-                    break
+                    current_url = target_url
+                    for _hop in range(6):
+                        hop_ok, hop_reason = await asyncio.to_thread(_is_public_url, current_url)
+                        if not hop_ok:
+                            return False, f"Redirect blocked: {hop_reason}"
+                        if hasattr(client, "stream"):
+                            async with client.stream("GET", current_url) as resp:
+                                if resp.status_code in (301, 302, 303, 307, 308):
+                                    loc = resp.headers.get("location", "").strip()
+                                    if not loc:
+                                        return False, f"Fetch failed: HTTP {resp.status_code} without Location"
+                                    current_url = urljoin(current_url, loc)
+                                    continue
+                                resp.raise_for_status()
+                                buf = bytearray()
+                                async for chunk in resp.aiter_bytes():
+                                    buf.extend(chunk)
+                                    if len(buf) >= 200_000:
+                                        break
+                                raw_bytes = bytes(buf[:200_000])
+                                final_url = str(resp.url)
+                                ctype = resp.headers.get("content-type", "").lower()
+                                r = resp
+                                break
+                        else:
+                            resp = await client.get(current_url)
+                            if resp.status_code in (301, 302, 303, 307, 308):
+                                loc = resp.headers.get("location", "").strip()
+                                if not loc:
+                                    return False, f"Fetch failed: HTTP {resp.status_code} without Location"
+                                current_url = urljoin(current_url, loc)
+                                continue
+                            resp.raise_for_status()
+                            raw_bytes = resp.content[:200_000]
+                            final_url = str(resp.url)
+                            ctype = resp.headers.get("content-type", "").lower()
+                            r = resp
+                            break
+                    if r is not None:
+                        break
+                    return False, "Fetch failed: Too many redirects"
                 except httpx.HTTPError as exc:
                     last_exc = exc
                     continue
             if r is None:
                 assert last_exc is not None
                 raise last_exc
-            final_ok, final_reason = await asyncio.to_thread(_is_public_url, str(r.url))
-            if not final_ok:
-                return False, f"Redirect blocked: {final_reason}"
-            ctype = r.headers.get("content-type", "").lower()
-            raw = r.text[:200_000]
+            raw = raw_bytes.decode("utf-8", errors="replace")
             if "html" in ctype:
                 parser = _ReadableTextExtractor()
                 parser.feed(raw)
@@ -477,6 +513,6 @@ async def execute_web_fetch(url: str) -> tuple[bool, str]:
                 extracted = raw
             if len(extracted) > 10_000:
                 extracted = extracted[:10_000] + "\n... (truncated)"
-            return True, f"Fetched {r.url}:\n\n{extracted or '(empty page)'}"
+            return True, f"Fetched {final_url}:\n\n{extracted or '(empty page)'}"
     except httpx.HTTPError as exc:
         return False, f"Fetch failed: {exc}"

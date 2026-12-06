@@ -636,6 +636,7 @@ def build_chat_router(
             seen_file_memories: set[str] = set()
             consecutive_loop_guards = 0
             disable_tools_next_round = False
+            turn_read_local = False
 
             try:
                 for _round in range(max_rounds):
@@ -1140,6 +1141,13 @@ def build_chat_router(
                                 is_external_mcp = True
                                 external_mcp_target = _m_srv.egress_target or _m_srv.url or _m_srv.id
 
+                        has_local_file_reads = turn_read_local or any(
+                            m.get("role") == "tool"
+                            and m.get("name") in ("read_file", "grep_search")
+                            for m in openai_msgs
+                        )
+                        if t_name in ("read_file", "grep_search"):
+                            turn_read_local = True
                         needs_approval = not (
                             active_conv.agent_mode == "plan"
                             and t_name in APPROVAL_REQUIRED_TOOLS
@@ -1149,6 +1157,7 @@ def build_chat_router(
                             is_external_mcp=is_external_mcp,
                             conv_auto_approve=conv.auto_approve,
                             router_cfg=cluster.config.router,
+                            has_local_file_reads=has_local_file_reads,
                         )
                         approved = True
                         if needs_approval:

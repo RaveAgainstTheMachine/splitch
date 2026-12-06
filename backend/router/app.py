@@ -202,8 +202,44 @@ def _client_ip(request: Request) -> str:
     if is_trusted_proxy(peer, config.security.trusted_proxies):
         xff = request.headers.get("x-forwarded-for", "").strip()
         if xff:
-            return xff.split(",")[0].strip()
+            hops = [h.strip() for h in xff.split(",") if h.strip()]
+            for hop in reversed(hops):
+                if not is_trusted_proxy(hop, config.security.trusted_proxies):
+                    return hop
+            if hops:
+                return hops[0]
     return peer or "unknown"
+
+
+def _is_valid_ws_request(websocket: WebSocket) -> bool:
+    host = websocket.headers.get("host", "")
+    extra_hosts: list[str] = []
+    if config.router.public_url:
+        pu_host = urlparse(config.router.public_url).hostname
+        if pu_host:
+            extra_hosts.append(pu_host)
+    for orig in _EXTRA_ORIGINS:
+        oh = urlparse(orig).hostname
+        if oh:
+            extra_hosts.append(oh)
+    if not is_allowed_host_header(host, extra_hosts=extra_hosts):
+        return False
+    origin = websocket.headers.get("origin", "").strip()
+    if not origin:
+        return True
+    parsed_origin = urlparse(origin)
+    if parsed_origin.scheme not in ("http", "https") or not parsed_origin.netloc:
+        return False
+    req_host = host.strip().lower()
+    if parsed_origin.netloc.lower() == req_host:
+        return True
+    origin_base = f"{parsed_origin.scheme.lower()}://{parsed_origin.netloc.lower()}"
+    allowed_set = {
+        o.strip().rstrip("/").lower()
+        for o in [*config.security.allowed_origins, *_EXTRA_ORIGINS]
+        if o.strip()
+    }
+    return origin_base in allowed_set
 
 
 def _is_forbidden_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
@@ -1181,6 +1217,9 @@ async def browse_node_workspace(node_id: str, subpath: str = "") -> WorkspaceDir
 
 @app.websocket("/ws/status")
 async def ws_status(websocket: WebSocket) -> None:
+    if not _is_valid_ws_request(websocket):
+        await websocket.close(code=1008)
+        return
     if _auth_enabled():
         tok = websocket.query_params.get("token", "").strip()
         cookie_tok = websocket.cookies.get(SESSION_COOKIE_NAME, "").strip()
@@ -1203,6 +1242,9 @@ async def ws_status(websocket: WebSocket) -> None:
 
 @app.websocket("/ws/swarm/{run_id}")
 async def ws_swarm_run(websocket: WebSocket, run_id: str) -> None:
+    if not _is_valid_ws_request(websocket):
+        await websocket.close(code=1008)
+        return
     if _auth_enabled():
         tok = websocket.query_params.get("token", "").strip()
         cookie_tok = websocket.cookies.get(SESSION_COOKIE_NAME, "").strip()

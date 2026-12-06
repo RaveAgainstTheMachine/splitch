@@ -3,6 +3,21 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.39.2] - 2026-12-06
+
+### Security Hardening Batch
+- **`.git` Sandbox Escape & Host Git Isolation (`backend/agent/tools.py`, `backend/agent/workspace_git.py`):**
+  - Mounted `.git/` read-only (`--ro-bind`) inside Linux `bwrap`, blocked `write_file`/`edit_file` writes into `.git/**`, and hardened host `_run_git` with `-c core.fsmonitor=false -c core.hooksPath=/dev/null` and `/dev/null` global/system git config env vars.
+- **`bwrap` PID / IPC / UTS Namespace & Capability Drop (`backend/agent/tools.py`):**
+  - Added `--unshare-pid --unshare-ipc --unshare-uts --cap-drop ALL` to `bwrap` execution and probe commands.
+- **Zero-Click Exfiltration & SSRF Hardening (`backend/agent/tools.py`, `backend/router/web_search.py`, `backend/router/chat_context.py`, `backend/router/chat_api.py`):**
+  - Added sensitive-file denylist (`.env*`, `*.pem`, `*.key`, `id_rsa*`, `id_ed25519*`, `.master.key`, `secrets.enc`, etc.) and 4 MiB streaming line-slice cap to `read_file`.
+  - Replaced `follow_redirects=True` in `execute_web_fetch` with manual per-hop redirect SSRF validation + 200 KB streaming byte cap, and taint-gated `web_fetch` approval after local file reads or when URLs contain query strings.
+- **`turbo_safe` & Denylist Hardening (`backend/router/chat_context.py`):**
+  - Rejected shell metacharacters (`;`, `&&`, `||`, `|`, `$(`, `` ` ``, redirections) and dangerous flags (`rg --pre`, `pytest -p`, `git -c`, `find -exec`, `python -c`) in `turbo_safe`, and normalized whitespace/flag-order (`rm -fr`) in denylist matching.
+- **WebSocket Guards, Right-to-Left `X-Forwarded-For` & Dead Wildcard Removal (`backend/router/app.py`, `backend/shared/secrets.py`):**
+  - Enforced `is_allowed_host_header` and `Origin` checks on `/ws/status` and `/ws/swarm/{run_id}`, walked `X-Forwarded-For` right-to-left skipping `trusted_proxies`, and removed unused `ANY:*` signature verification.
+
 ## [0.39.1] - 2026-12-06
 
 ### Antigravity-Style Live Execution Steps Checklist

@@ -9,6 +9,7 @@ import asyncio
 import contextlib
 import json
 import re
+import shlex
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -170,20 +171,64 @@ def adjust_reasoning_effort_on_error(
     return updated
 
 
-def matches_cmd_prefix_or_pattern(cmd: str, entries: list[str], *, anywhere: bool) -> bool:
-    low = cmd.strip().lower()
+_SHELL_META_RE = re.compile(r"[;&|`><\n\r]|\$\(|\$\{")
+_DANGEROUS_ALLOWLIST_FLAGS: dict[str, tuple[str, ...]] = {
+    "rg": ("--pre", "--pre-glob"),
+    "pytest": ("-p",),
+    "git": ("-c", "--exec-path", "--git-dir", "--work-tree", "--upload-pack"),
+    "find": ("-exec", "-execdir", "-ok", "-okdir"),
+    "python": ("-c", "-m"),
+    "python3": ("-c", "-m"),
+}
+
+
+def _norm_ws(s: str) -> str:
+    return " ".join(s.strip().lower().split())
+
+
+def matches_cmd_prefix_or_pattern(
+    cmd: str, entries: list[str], *, anywhere: bool = False
+) -> bool:
+    low = _norm_ws(cmd)
     if not low:
         return False
     for pat in entries:
-        p = pat.strip().lower()
+        p = _norm_ws(pat)
         if not p:
             continue
         if anywhere:
             if p in low:
                 return True
-        elif low == p or low.startswith((f"{p} ", f"{p}\t")):
+            if p == "rm -rf" and any(
+                alt in low for alt in ("rm -fr", "rm -r -f", "rm -f -r")
+            ):
+                return True
+        elif low == p or low.startswith(f"{p} "):
             return True
     return False
+
+
+def _is_turbo_safe_command(cmd_str: str, allowlist: list[str]) -> bool:
+    if not cmd_str or _SHELL_META_RE.search(cmd_str):
+        return False
+    try:
+        tokens = shlex.split(cmd_str)
+    except ValueError:
+        return False
+    if not tokens:
+        return False
+    if not matches_cmd_prefix_or_pattern(cmd_str, allowlist, anywhere=False):
+        return False
+    prog = Path(tokens[0]).name.lower()
+    blocked_flags = _DANGEROUS_ALLOWLIST_FLAGS.get(prog, ())
+    for tok in tokens[1:]:
+        low_tok = tok.lower()
+        for bf in blocked_flags:
+            if low_tok == bf or low_tok.startswith(f"{bf}="):
+                return False
+            if bf.startswith("-") and len(bf) == 2 and low_tok.startswith(bf):
+                return False
+    return True
 
 
 def requires_tool_approval(
@@ -193,11 +238,17 @@ def requires_tool_approval(
     is_external_mcp: bool,
     conv_auto_approve: bool,
     router_cfg: Any,
+    has_local_file_reads: bool = False,
 ) -> bool:
     """Evaluate tiered approval policy + shell allow/denylist (denylist always wins)."""
     policy = getattr(router_cfg, "approval_policy", "ask")
     if is_external_mcp:
         return not (conv_auto_approve or policy == "full_auto")
+    if tool_name == "web_fetch":
+        if conv_auto_approve or policy == "full_auto":
+            return False
+        url_str = str(parsed_args.get("url") or "")
+        return has_local_file_reads or ("?" in url_str)
     if tool_name not in APPROVAL_REQUIRED_TOOLS:
         return False
     if tool_name == "run_command":
@@ -209,7 +260,7 @@ def requires_tool_approval(
             return False
         if policy == "turbo_safe":
             allowlist = list(getattr(router_cfg, "shell_allowlist", []) or [])
-            return not matches_cmd_prefix_or_pattern(cmd_str, allowlist, anywhere=False)
+            return not _is_turbo_safe_command(cmd_str, allowlist)
         return True
     return not (conv_auto_approve or policy in ("auto_edits", "turbo_safe", "full_auto"))
 

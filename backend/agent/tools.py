@@ -168,6 +168,43 @@ def run_post_edit_verification(target: Path, ws_root: Path) -> dict[str, str | b
     return {"checked": False, "ok": True, "checker": "none", "output": ""}
 
 
+_SENSITIVE_READ_NAMES = frozenset({
+    ".env",
+    ".master.key",
+    "secrets.enc",
+    ".netrc",
+    ".npmrc",
+    ".pypirc",
+    "credentials.json",
+})
+_SENSITIVE_READ_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".jks")
+_SENSITIVE_READ_PREFIXES = (".env.", "id_rsa", "id_ed25519", "id_ecdsa")
+_READ_FILE_SCAN_BYTES = 4 * 1024 * 1024
+
+
+def _is_protected_git_path(target: Path, ws_root: Path) -> bool:
+    try:
+        rel_parts = target.resolve().relative_to(ws_root.resolve()).parts
+    except ValueError:
+        return False
+    return ".git" in rel_parts
+
+
+def _is_sensitive_read_path(target: Path, ws_root: Path) -> bool:
+    if os.environ.get("SPLITCH_ALLOW_SENSITIVE_READS", "").strip() == "1":
+        return False
+    name = target.name.lower()
+    if name in _SENSITIVE_READ_NAMES or name.startswith(_SENSITIVE_READ_PREFIXES):
+        return True
+    if name.endswith(_SENSITIVE_READ_SUFFIXES):
+        return True
+    try:
+        rel_parts = [p.lower() for p in target.resolve().relative_to(ws_root.resolve()).parts]
+    except ValueError:
+        return False
+    return ".aws" in rel_parts and "credentials" in rel_parts
+
+
 def exec_fs_tool(req: ToolExecRequest, workspace_root: str) -> ToolExecResponse:
     ws_root, _ = resolve_workspace_path(workspace_root, req.workspace_subpath)
     args = req.arguments
@@ -196,10 +233,22 @@ def exec_fs_tool(req: ToolExecRequest, workspace_root: str) -> ToolExecResponse:
         _, target = resolve_workspace_path(workspace_root, req.workspace_subpath, rel)
         if not target.is_file():
             return ToolExecResponse(ok=False, output=f"File not found: {rel}")
-        raw_lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
+        if _is_sensitive_read_path(target, ws_root):
+            return ToolExecResponse(
+                ok=False,
+                output=f"Refusing to read sensitive credential/key file: {rel}",
+            )
         start = max(1, int(args.get("start_line") or 1))
-        end = min(len(raw_lines), int(args.get("end_line") or (start + 249)))
-        numbered = [f"{i}: {raw_lines[i - 1]}" for i in range(start, end + 1)]
+        end = max(start, int(args.get("end_line") or (start + 249)))
+        numbered: list[str] = []
+        bytes_scanned = 0
+        with target.open("r", encoding="utf-8", errors="replace") as fh:
+            for idx, line in enumerate(fh, 1):
+                bytes_scanned += len(line.encode("utf-8", errors="replace"))
+                if idx >= start:
+                    numbered.append(f"{idx}: {line.rstrip(chr(10) + chr(13))}")
+                if idx >= end or bytes_scanned >= _READ_FILE_SCAN_BYTES:
+                    break
         text = "\n".join(numbered)
         if len(text) > 30_000:
             text = text[:30_000] + "\n... (truncated)"
@@ -211,6 +260,11 @@ def exec_fs_tool(req: ToolExecRequest, workspace_root: str) -> ToolExecResponse:
         if not rel:
             return ToolExecResponse(ok=False, output="Missing 'path' argument")
         _, target = resolve_workspace_path(workspace_root, req.workspace_subpath, rel)
+        if _is_protected_git_path(target, ws_root):
+            return ToolExecResponse(
+                ok=False,
+                output="Refusing to modify protected .git metadata directory",
+            )
         old_text = target.read_text(encoding="utf-8", errors="replace") if target.is_file() else ""
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding="utf-8")
@@ -243,6 +297,11 @@ def exec_fs_tool(req: ToolExecRequest, workspace_root: str) -> ToolExecResponse:
         if not rel or not target_str:
             return ToolExecResponse(ok=False, output="Missing 'path' or 'target' argument")
         _, target = resolve_workspace_path(workspace_root, req.workspace_subpath, rel)
+        if _is_protected_git_path(target, ws_root):
+            return ToolExecResponse(
+                ok=False,
+                output="Refusing to modify protected .git metadata directory",
+            )
         if not target.is_file():
             return ToolExecResponse(ok=False, output=f"File not found: {rel}")
         old_text = target.read_text(encoding="utf-8", errors="replace")
@@ -382,6 +441,11 @@ def _probe_bwrap_works() -> bool:
                 "/proc",
                 "--tmpfs",
                 "/tmp",
+                "--unshare-pid",
+                "--unshare-ipc",
+                "--unshare-uts",
+                "--cap-drop",
+                "ALL",
                 "--unshare-net",
                 "--",
                 "/bin/sh",
@@ -501,6 +565,10 @@ def _append_bwrap_post_ws_masks(argv: list[str], ws_root: Path) -> None:
         if data_res.is_dir() and data_res != ws_res and data_res.is_relative_to(ws_res):
             argv.extend(["--tmpfs", str(data_res)])
 
+    git_dir = ws_res / ".git"
+    if git_dir.exists():
+        argv.extend(["--ro-bind", str(git_dir), str(git_dir)])
+
 
 def build_sandboxed_command(
     cmd: str,
@@ -546,7 +614,16 @@ def build_sandboxed_command(
             _append_bwrap_read_masks(argv, ws_res)
             argv.extend(["--bind", str(ws_res), str(ws_res)])
             _append_bwrap_post_ws_masks(argv, ws_res)
-            argv.extend(["--chdir", str(cwd_res), "--die-with-parent"])
+            argv.extend([
+                "--unshare-pid",
+                "--unshare-ipc",
+                "--unshare-uts",
+                "--cap-drop",
+                "ALL",
+                "--chdir",
+                str(cwd_res),
+                "--die-with-parent",
+            ])
             if not allow_net:
                 argv.append("--unshare-net")
             argv.extend(["--", "/bin/sh", "-c", cmd])

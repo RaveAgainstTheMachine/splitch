@@ -662,7 +662,7 @@ def verify_agent_request_ed25519(
         actual_hash = hashlib.sha256(body).hexdigest()
         if body_hdr and not hmac.compare_digest(body_hdr, actual_hash):
             return False
-        for cand_m, cand_p in ((method.upper(), path), ("ANY", "*")):
+        for cand_m, cand_p in ((method.upper(), path),):
             msg = f"req2:{ts_val}:{nonce_clean}:{cand_m}:{cand_p}:{actual_hash}".encode()
             try:
                 pub.verify(sig_bytes, msg)
@@ -678,7 +678,7 @@ def verify_agent_request_ed25519(
         return False
 
     # Legacy `req:` verification for rolling node upgrades (when no nonce/body-hash header sent)
-    for cand_m, cand_p in ((method.upper(), path), ("ANY", "*")):
+    for cand_m, cand_p in ((method.upper(), path),):
         msg = f"req:{ts_val}:{cand_m}:{cand_p}".encode()
         try:
             pub.verify(sig_bytes, msg)
