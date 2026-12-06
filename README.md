@@ -18,6 +18,7 @@
 
 <p align="center">
   <a href="#core-pillars">Core Pillars</a> •
+  <a href="#benchmarks">Benchmarks</a> •
   <a href="#screenshots">Screenshots</a> •
   <a href="#quickstart">Quickstart</a> •
   <a href="#security">Security</a> •
@@ -41,6 +42,21 @@
 | :--- | :--- |
 | **Core / Stable** | OpenAI `/v1/chat/completions` & `/v1/responses`, Anthropic `/v1/messages`, GPU Auto-Yield & failover, `llama-server` & `mlx-lm` management, `hf_xet` + HTTP model pulls, Agent Chat with `bwrap`/Seatbelt sandboxed tools, AES-GCM vault & Ed25519 signing |
 | **Beta / Experimental** | Multi-node Swarm orchestration, Strata Sparse MoE streaming, Media Studio (`sd-server` / ComfyUI / Jeveration 1-pass), MCP/Skills auto-discovery (`suggest_mcp` / `suggest_skill`), cross-OS tray & live theme icon sync |
+
+<a id="benchmarks"></a>
+
+### Live Cluster Benchmarks (`v0.38.0`)
+
+Measured empirically on a live 2-node cluster (**RTX 4090 24 GB** running 27B `Q4_K_M` + **Apple M4 12 GB** running 9B `Q4_K_M` via `llama-server`):
+
+| Benchmark | Measured Result |
+| :--- | :--- |
+| **Same-GPU Concurrency (RTX 4090, 27B)** | **1 stream:** 39.27 tok/s (191.1 ms TTFT) → **2 streams:** 72.34 tok/s (1.84x) → **4 streams:** **125.22 tok/s** (**3.19x**, 331.9 ms avg TTFT) |
+| **Unified Memory (Apple M4 12 GB, 9B)** | **1 stream:** 15.28 tok/s → **2 streams:** **21.28 tok/s** (1.39x) |
+| **Gaming-Mode Auto-Yield & Recovery** | **28.3 ms** yield → seamless spillover to standby node (435.0 ms TTFT) → **18.3 ms** recovery (70.0 ms warm TTFT) |
+| **Tool-Calling & JSON Eval (`/api/bench/run`)** | **100% pass** on both 27B (RTX 4090) and 9B (Apple M4) |
+
+Full methodology, multi-node split tables, and reproduction commands: **[Live Benchmarks](docs/wiki/Benchmarks.md)**.
 
 ---
 

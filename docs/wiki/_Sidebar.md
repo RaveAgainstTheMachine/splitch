@@ -9,6 +9,7 @@
 - **[Clients & Integrations](Clients-and-Integrations.md)**
 - **[HTTPS & Reverse Proxies](HTTPS-and-Reverse-Proxies.md)**
 - **[API Reference](API-Reference.md)**
+- **[Live Benchmarks](Benchmarks.md)**
 - **[Security & Troubleshooting](Security-and-Troubleshooting.md)**
 
 ---
