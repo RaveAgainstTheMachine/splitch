@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Components } from "react-markdown";
 import {
+  Columns2,
   Cpu,
   Download,
   FileText,
@@ -10,6 +11,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   PanelRightOpen,
+  Radio,
   Zap
 } from "lucide-react";
 import { ArtifactSplitPane, type InspectedArtifact } from "./ArtifactPreview";
@@ -23,6 +25,7 @@ import { ChatComposer, DEFAULT_SAMPLING, type SamplingConfig } from "./chat/Chat
 import { ContextMemoryDialog, WorkspaceBrowserDialog } from "./chat/ChatDialogs";
 import { ChatMessageList } from "./chat/ChatMessageList";
 import { ChatSidebar, type SidebarMode } from "./chat/ChatSidebar";
+import { SecondaryChatPane } from "./chat/SecondaryChatPane";
 import { SwarmInspectorPane } from "./chat/SwarmInspectorPane";
 import { SwarmTileGrid } from "./chat/SwarmTileGrid";
 import { WorkspaceViewerPane, type WorkspaceInspectTarget } from "./chat/WorkspaceViewerPane";
@@ -120,6 +123,10 @@ export function ChatTab({
   const [swarmLiveText, setSwarmLiveText] = useState<Record<string, string>>({});
   const [swarmLiveReasoning, setSwarmLiveReasoning] = useState<Record<string, string>>({});
   const [swarmLayout, setSwarmLayout] = useState<"single" | "split" | "tile">("single");
+  const [chatLayout, setChatLayout] = useState<"single" | "split" | "tile">("single");
+  const [secondaryPaneIds, setSecondaryPaneIds] = useState<string[]>([]);
+  const [focusedPaneIdx, setFocusedPaneIdx] = useState<number>(0);
+  const [broadcastMode, setBroadcastMode] = useState<boolean>(false);
   const [swarmSplitWidth, setSwarmSplitWidth] = useState<number>(() => {
     try {
       const saved = Number(localStorage.getItem("splitch_swarm_split_width"));
@@ -1791,6 +1798,45 @@ export function ChatTab({
     }
   };
 
+  const setChatLayoutMode = async (mode: "single" | "split" | "tile") => {
+    setChatLayout(mode);
+    if (mode === "single") {
+      setFocusedPaneIdx(0);
+      return;
+    }
+    const desiredExtra = mode === "split" ? 1 : 3;
+    const current = secondaryPaneIds.filter((id) => id && id !== activeId);
+    if (current.length >= desiredExtra) {
+      setSecondaryPaneIds(current.slice(0, desiredExtra));
+      return;
+    }
+    const pool = conversations
+      .map((c) => c.id)
+      .filter((id) => id !== activeId && !current.includes(id));
+    const next = [...current];
+    while (next.length < desiredExtra) {
+      if (pool.length > 0) {
+        const candidate = pool.shift();
+        if (candidate) next.push(candidate);
+        continue;
+      }
+      try {
+        const res = await fetch("/api/chat/conversations", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ title: `Split Chat ${next.length + 1}` })
+        });
+        if (!res.ok) break;
+        const created = (await res.json()) as ConversationSummary;
+        setConversations((prev) => [created, ...prev]);
+        next.push(created.id);
+      } catch {
+        break;
+      }
+    }
+    setSecondaryPaneIds(next);
+  };
+
   const handleSubmit = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (streaming) return;
@@ -1801,6 +1847,13 @@ export function ChatTab({
     setComposerText("");
     setAttachedImages([]);
     setAttachedMentions([]);
+    if (broadcastMode && chatLayout !== "single" && secondaryPaneIds.length > 0) {
+      window.dispatchEvent(
+        new CustomEvent("splitch:broadcast-prompt", {
+          detail: { text, images: imgs, mentions }
+        })
+      );
+    }
     void sendPrompt(text, imgs, undefined, mentions);
   };
 
@@ -2260,6 +2313,42 @@ export function ChatTab({
               </button>
             )}
 
+            <div className="chat-layout-group" role="group" aria-label="Chat pane layout">
+              {(["single", "split", "tile"] as const).map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  className={`btn btn--sm ${chatLayout === mode ? "btn--accent" : "btn--ghost"}`}
+                  onClick={() => void setChatLayoutMode(mode)}
+                  aria-pressed={chatLayout === mode}
+                  title={
+                    mode === "single"
+                      ? "Single chat pane"
+                      : mode === "split"
+                        ? "Split 2 independent chats side-by-side"
+                        : "Tile up to 4 independent chats"
+                  }
+                >
+                  {mode === "split" && <Columns2 size={12} aria-hidden="true" />}
+                  {mode === "tile" && <LayoutGrid size={12} aria-hidden="true" />}
+                  {mode === "single" ? "Single" : mode === "split" ? "Split" : "Tile"}
+                </button>
+              ))}
+            </div>
+
+            {chatLayout !== "single" && (
+              <button
+                type="button"
+                className={`btn btn--sm ${broadcastMode ? "btn--accent" : "btn--ghost"}`}
+                onClick={() => setBroadcastMode((v) => !v)}
+                aria-pressed={broadcastMode}
+                title="Broadcast prompt to all open chat panes simultaneously"
+              >
+                <Radio size={12} aria-hidden="true" />
+                Broadcast
+              </button>
+            )}
+
             {latestSwarmRun && (
               <div className="swarm-layout-group" role="group" aria-label="Swarm layout">
                 {(["single", "split", "tile"] as const).map((mode) => (
@@ -2357,8 +2446,23 @@ export function ChatTab({
             onOpenWorktreeDiff={(_wtSub, filePath) => void openWorkspaceDiff(filePath, false)}
           />
         ) : (
-          <div className={swarmLayout === "split" && latestSwarmRun ? "chat-swarm-split" : "chat-swarm-single"}>
-            <div className="chat-swarm-split__thread">
+          <div
+            className={
+              swarmLayout === "split" && latestSwarmRun
+                ? "chat-swarm-split"
+                : chatLayout !== "single" && secondaryPaneIds.length > 0
+                  ? chatLayout === "tile"
+                    ? "chat-multi-tile"
+                    : "chat-multi-split"
+                  : "chat-swarm-single"
+            }
+          >
+            <div
+              className={`chat-swarm-split__thread ${
+                chatLayout !== "single" && focusedPaneIdx === 0 ? "chat-pane-primary--focused" : ""
+              }`}
+              onMouseDown={() => setFocusedPaneIdx(0)}
+            >
               <ChatMessageList
           activeId={activeId}
           activeConv={activeConv}
@@ -2422,7 +2526,7 @@ export function ChatTab({
           }}
         />
             </div>
-            {swarmLayout === "split" && latestSwarmRun && (
+            {swarmLayout === "split" && latestSwarmRun ? (
               <>
                 <div
                   className="chat-splitter"
@@ -2480,6 +2584,32 @@ export function ChatTab({
                   />
                 </div>
               </>
+            ) : (
+              chatLayout !== "single" &&
+              secondaryPaneIds.map((pid, idx) => (
+                <SecondaryChatPane
+                  key={`${pid}:${idx}`}
+                  convId={pid}
+                  conversations={conversations}
+                  snapshot={snapshot}
+                  focused={focusedPaneIdx === idx + 1}
+                  onFocus={() => setFocusedPaneIdx(idx + 1)}
+                  onChangeConv={(nextId) =>
+                    setSecondaryPaneIds((prev) =>
+                      prev.map((oldId, i) => (i === idx ? nextId : oldId))
+                    )
+                  }
+                  onClose={() => {
+                    const remaining = secondaryPaneIds.filter((_, i) => i !== idx);
+                    setSecondaryPaneIds(remaining);
+                    if (remaining.length === 0) {
+                      setChatLayout("single");
+                      setFocusedPaneIdx(0);
+                    }
+                  }}
+                  onError={onError}
+                />
+              ))
             )}
           </div>
         )}

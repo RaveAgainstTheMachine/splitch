@@ -57,7 +57,7 @@ from backend.router.chat_store import APPROVAL_REQUIRED_TOOLS, ChatStore
 from backend.router.media_api import MediaService
 from backend.router.memory_distiller import MemoryDistillScheduler
 from backend.router.memory_store import MemoryStore
-from backend.router.policy import resolve_route
+from backend.router.policy import estimate_node_model_vram_mb, resolve_route
 from backend.router.swarm import SwarmManager
 from backend.router.telemetry import ClusterState
 from backend.router.web_search import execute_web_fetch, execute_web_search
@@ -686,6 +686,8 @@ def build_chat_router(
                             guards=cluster.config.guards,
                             heavy_char_threshold=cluster.config.router.auto_heavy_char_threshold,
                             exclude_nodes=exclude_nodes or None,
+                            reserved_vram_mb=cluster.reserved_vram_mb,
+                            active_model_slots=cluster.active_model_slots,
                         )
                         if decision is None:
                             if last_err_msg:
@@ -789,7 +791,11 @@ def build_chat_router(
                         status_code = 200
                         retry_next_node = False
 
-                        decision.node.in_flight += 1
+                        cluster.acquire_gpu_slot(
+                            decision.node,
+                            decision.target_model,
+                            estimate_node_model_vram_mb(decision.node, decision.target_model),
+                        )
                         try:
                             for attempt in range(2):
                                 target_url, upstream_auth = cluster.resolve_upstream_target(
@@ -940,7 +946,7 @@ def build_chat_router(
                                 return
                         finally:
                             decision.node.last_splitch_work_ts = time.time()
-                            decision.node.in_flight = max(0, decision.node.in_flight - 1)
+                            cluster.release_gpu_slot(decision.node, decision.target_model)
 
                         if upstream_ok or not retry_next_node:
                             break

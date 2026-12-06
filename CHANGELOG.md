@@ -3,6 +3,16 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.37.0] - 2026-12-06
+
+### Features (Independent Multi-Pane Chat & Same-GPU Multi-Agent Fit)
+- **Independent Multi-Pane Chat (`dashboard/src/components/chat/SecondaryChatPane.tsx`, `ChatTab.tsx`, `dashboard/src/styles/chat.css`):**
+  - Added an always-visible **`Single | Split | Tile`** layout toggle in the chat header (1, 2 side-by-side, or 2×2 up to 4 independent conversations/models/nodes) even without an active swarm.
+  - Added per-pane conversation, model, and node selectors in `SecondaryChatPane` plus a **Broadcast** toggle to dispatch prompts simultaneously across all open panes (including all panes targeting the same model/GPU).
+- **Same-GPU Multi-Agent Fit & Slot Admission (`backend/router/telemetry.py`, `backend/router/policy.py`, `backend/router/swarm.py`, `backend/router/chat_api.py`):**
+  - Added `ClusterState.acquire_gpu_slot()` / `release_gpu_slot()` tracking `active_model_slots` and `reserved_vram_mb` per `(node_id, model)`.
+  - Multiple concurrent chats or swarm workers targeting the same loaded/reserved model co-locate on the same GPU with zero extra VRAM reservation; different unloaded models co-locate on the same GPU when `vram_free_mb - pending_other` fits, spilling to secondary nodes only when VRAM would overflow.
+
 ## [0.36.1] - 2026-12-06
 
 ### Improvements

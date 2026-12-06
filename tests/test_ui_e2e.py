@@ -850,6 +850,38 @@ async def test_ui_confirm_delete_trash_bulk_and_pin_e2e(tmp_path: Path) -> None:
                 await eval_js("document.querySelector('dialog[open] button[aria-label=\"Close\"]')?.click() || document.querySelector('dialog[open]')?.close()")
                 await wait_until("!document.querySelector('dialog[open]')")
 
+                # Test Independent Multi-Pane Chat (Single | Split | Tile + Broadcast) WITHOUT active swarm
+                await wait_until("Boolean(document.querySelector('.chat-layout-group'))")
+                await eval_js(
+                    "Array.from(document.querySelectorAll('.chat-layout-group button'))"
+                    ".find(b => (b.textContent || '').trim() === 'Split').click()"
+                )
+                await wait_until(
+                    "Boolean(document.querySelector('.chat-multi-split')) && "
+                    "document.querySelectorAll('.chat-pane-card').length === 1"
+                )
+                await eval_js(
+                    "Array.from(document.querySelectorAll('.chat-layout-group button'))"
+                    ".find(b => (b.textContent || '').trim() === 'Tile').click()"
+                )
+                await wait_until(
+                    "Boolean(document.querySelector('.chat-multi-tile')) && "
+                    "document.querySelectorAll('.chat-pane-card').length >= 2"
+                )
+                await eval_js(
+                    "Array.from(document.querySelectorAll('button'))"
+                    ".find(b => (b.textContent || '').includes('Broadcast')).click()"
+                )
+                await wait_until(
+                    "Array.from(document.querySelectorAll('button'))"
+                    ".find(b => (b.textContent || '').includes('Broadcast'))?.getAttribute('aria-pressed') === 'true'"
+                )
+                await eval_js(
+                    "Array.from(document.querySelectorAll('.chat-layout-group button'))"
+                    ".find(b => (b.textContent || '').trim() === 'Single').click()"
+                )
+                await wait_until("!document.querySelector('.chat-pane-card')")
+
                 await eval_js("document.querySelector('.endpoint-pill--btn').click()")
                 await wait_until("Boolean(document.querySelector('dialog.settings-dialog[open]'))")
                 await eval_js(

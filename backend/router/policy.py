@@ -132,6 +132,12 @@ def is_splitch_recently_active(
     return node.last_splitch_work_ts > 0.0 and (time.time() - node.last_splitch_work_ts) < grace_s
 
 
+def estimate_node_model_vram_mb(node: NodeStatus, target_model: str) -> float:
+    _ = node
+    est = estimate_model_vram_mb(target_model)
+    return float(est) if est is not None and est > 0 else 0.0
+
+
 def check_node_eligibility(
     node: NodeStatus | None,
     target_model: str,
@@ -139,6 +145,8 @@ def check_node_eligibility(
     guards: GuardConfig,
     *,
     exclude_nodes: set[str] | None = None,
+    reserved_vram_mb: dict[tuple[str, str], float] | None = None,
+    active_model_slots: dict[tuple[str, str], int] | None = None,
 ) -> str | None:
     """Returns None if eligible, or a concise machine-readable block reason."""
     if node is None:
@@ -159,6 +167,9 @@ def check_node_eligibility(
         m.id == target_model and m.status == "loaded"
         for m in (*t.models, *t.strata_models)
     )
+    model_reserved = bool(
+        active_model_slots and active_model_slots.get((node.node_id, target_model), 0) > 0
+    )
 
     if node.role == "gpu":
         non_llm_mb, gpu_util, vram_total, vram_free = watched_gpu_metrics(node)
@@ -168,10 +179,16 @@ def check_node_eligibility(
             return f"{node.node_id}_gpu_busy"
         if node.yield_on_gaming and node.yield_until_ts > time.time():
             return f"{node.node_id}_gpu_cooldown"
-        if not model_loaded and vram_total > 0:
-            est_vram_mb = estimate_model_vram_mb(target_model) or 0.0
+        if not model_loaded and not model_reserved and vram_total > 0:
+            est_vram_mb = estimate_node_model_vram_mb(node, target_model)
+            pending_other = sum(
+                v
+                for (nid, mid), v in (reserved_vram_mb or {}).items()
+                if nid == node.node_id and mid != target_model
+            )
+            effective_free = max(0.0, vram_free - pending_other)
             required_free_mb = max(float(guards.min_vram_free_mb), est_vram_mb)
-            if vram_free < required_free_mb:
+            if effective_free < required_free_mb:
                 return f"{node.node_id}_vram_low"
 
     if not t.storage_mounted:
@@ -209,6 +226,8 @@ def resolve_route(
     guards: GuardConfig,
     heavy_char_threshold: int = 12000,
     exclude_nodes: set[str] | None = None,
+    reserved_vram_mb: dict[tuple[str, str], float] | None = None,
+    active_model_slots: dict[tuple[str, str], int] | None = None,
 ) -> tuple[RouteDecision | None, list[str]]:
     """
     Resolve target (node, model) for an incoming OpenAI/infill request.
@@ -223,7 +242,13 @@ def resolve_route(
         if prefix in nodes:
             node = nodes[prefix]
             block = check_node_eligibility(
-                node, real_model, control, guards, exclude_nodes=exclude_nodes
+                node,
+                real_model,
+                control,
+                guards,
+                exclude_nodes=exclude_nodes,
+                reserved_vram_mb=reserved_vram_mb,
+                active_model_slots=active_model_slots,
             )
             if block is None:
                 return RouteDecision(
@@ -246,7 +271,13 @@ def resolve_route(
     if alias_cfg is not None:
         primary_node = nodes.get(alias_cfg.primary_node)
         primary_block = check_node_eligibility(
-            primary_node, alias_cfg.primary_model, control, guards, exclude_nodes=exclude_nodes
+            primary_node,
+            alias_cfg.primary_model,
+            control,
+            guards,
+            exclude_nodes=exclude_nodes,
+            reserved_vram_mb=reserved_vram_mb,
+            active_model_slots=active_model_slots,
         )
         if primary_block is None and primary_node is not None:
             return (
@@ -265,7 +296,13 @@ def resolve_route(
         if alias_cfg.fallback_node and alias_cfg.fallback_model:
             fb_node = nodes.get(alias_cfg.fallback_node)
             fb_block = check_node_eligibility(
-                fb_node, alias_cfg.fallback_model, control, guards, exclude_nodes=exclude_nodes
+                fb_node,
+                alias_cfg.fallback_model,
+                control,
+                guards,
+                exclude_nodes=exclude_nodes,
+                reserved_vram_mb=reserved_vram_mb,
+                active_model_slots=active_model_slots,
             )
             if fb_block is None and fb_node is not None:
                 return (
@@ -286,18 +323,27 @@ def resolve_route(
     # 3. Direct model ID lookup across online nodes (prefer loaded, lowest in_flight)
     direct_candidates: list[tuple[int, int, NodeStatus, bool]] = []
     for node in nodes.values():
-        block = check_node_eligibility(node, req, control, guards, exclude_nodes=exclude_nodes)
+        block = check_node_eligibility(
+            node,
+            req,
+            control,
+            guards,
+            exclude_nodes=exclude_nodes,
+            reserved_vram_mb=reserved_vram_mb,
+            active_model_slots=active_model_slots,
+        )
         if block is not None:
             reasons.append(f"{node.node_id}:{block}")
             continue
         assert node.telemetry is not None
         known_primary = [m for m in node.telemetry.models if m.id == req]
         known_strata = [m for m in node.telemetry.strata_models if m.id == req]
+        is_reserved = bool(active_model_slots and active_model_slots.get((node.node_id, req), 0) > 0)
         if known_primary:
-            loaded_rank = 0 if known_primary[0].status == "loaded" else 1
+            loaded_rank = 0 if (known_primary[0].status == "loaded" or is_reserved) else 1
             direct_candidates.append((loaded_rank, node.in_flight, node, False))
         elif known_strata:
-            loaded_rank = 0 if known_strata[0].status == "loaded" else 1
+            loaded_rank = 0 if (known_strata[0].status == "loaded" or is_reserved) else 1
             direct_candidates.append((loaded_rank, node.in_flight, node, True))
 
     if direct_candidates:
@@ -318,7 +364,16 @@ def resolve_route(
     eligible_any = [
         n
         for n in nodes.values()
-        if check_node_eligibility(n, req, control, guards, exclude_nodes=exclude_nodes) is None
+        if check_node_eligibility(
+            n,
+            req,
+            control,
+            guards,
+            exclude_nodes=exclude_nodes,
+            reserved_vram_mb=reserved_vram_mb,
+            active_model_slots=active_model_slots,
+        )
+        is None
     ]
     if eligible_any:
         eligible_any.sort(key=lambda n: n.in_flight)

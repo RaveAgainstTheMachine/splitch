@@ -18,7 +18,7 @@ from backend.router.chat_store import (
     WORKSPACE_TOOLS_SCHEMA,
     ChatStore,
 )
-from backend.router.policy import resolve_route
+from backend.router.policy import estimate_node_model_vram_mb, resolve_route
 from backend.router.telemetry import ClusterState
 from backend.router.web_search import WEB_TOOLS_SCHEMA, execute_web_fetch, execute_web_search
 from backend.shared.models import (
@@ -873,6 +873,8 @@ class SwarmManager:
                     control=self.cluster.control,
                     guards=self.cluster.config.guards,
                     heavy_char_threshold=self.cluster.config.router.auto_heavy_char_threshold,
+                    reserved_vram_mb=self.cluster.reserved_vram_mb,
+                    active_model_slots=self.cluster.active_model_slots,
                 )
                 if decision is None:
                     raise RuntimeError(f"No eligible node for worker '{agent.role}': {skip_reasons}")
@@ -897,7 +899,11 @@ class SwarmManager:
                 comp_tokens_real: int | None = None
 
                 async with sem, self._get_node_semaphore(decision.node.node_id):
-                    decision.node.in_flight += 1
+                    self.cluster.acquire_gpu_slot(
+                        decision.node,
+                        decision.target_model,
+                        estimate_node_model_vram_mb(decision.node, decision.target_model),
+                    )
                     try:
                         for attempt in range(2):
                             target_url, upstream_auth = self.cluster.resolve_upstream_target(
@@ -967,7 +973,7 @@ class SwarmManager:
                                 break
                     finally:
                         decision.node.last_splitch_work_ts = time.time()
-                        decision.node.in_flight = max(0, decision.node.in_flight - 1)
+                        self.cluster.release_gpu_slot(decision.node, decision.target_model)
 
                 elapsed_s = max(0.01, time.perf_counter() - started)
                 final_tokens = comp_tokens_real if comp_tokens_real is not None else approx_tokens

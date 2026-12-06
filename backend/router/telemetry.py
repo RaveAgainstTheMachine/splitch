@@ -129,6 +129,35 @@ class ClusterState:
         self._poll_task: asyncio.Task | None = None
         self.update_summary: UpdateSummary | None = None
         self._update_check_task: asyncio.Task | None = None
+        self.active_model_slots: dict[tuple[str, str], int] = {}
+        self.reserved_vram_mb: dict[tuple[str, str], float] = {}
+
+    def acquire_gpu_slot(
+        self, node: NodeStatus, target_model: str, est_vram_mb: float = 0.0
+    ) -> None:
+        key = (node.node_id, target_model)
+        self.active_model_slots[key] = self.active_model_slots.get(key, 0) + 1
+        node.in_flight += 1
+        t = node.telemetry
+        already_loaded = bool(
+            t is not None
+            and any(
+                m.id == target_model and m.status == "loaded"
+                for m in (*t.models, *t.strata_models)
+            )
+        )
+        if not already_loaded and est_vram_mb > 0 and key not in self.reserved_vram_mb:
+            self.reserved_vram_mb[key] = est_vram_mb
+
+    def release_gpu_slot(self, node: NodeStatus, target_model: str) -> None:
+        key = (node.node_id, target_model)
+        cur = self.active_model_slots.get(key, 0)
+        if cur <= 1:
+            self.active_model_slots.pop(key, None)
+            self.reserved_vram_mb.pop(key, None)
+        else:
+            self.active_model_slots[key] = cur - 1
+        node.in_flight = max(0, node.in_flight - 1)
 
     def agent_auth(self) -> httpx.Auth:
         return AgentEd25519Auth(self)
