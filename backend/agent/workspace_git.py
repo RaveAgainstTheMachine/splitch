@@ -70,8 +70,9 @@ _EXT_LANG: dict[str, str] = {
 
 def _run_git(ws_root: Path, args: list[str], timeout: float = 15.0) -> tuple[int, str, str]:
     git_env = dict(os.environ)
-    git_env["GIT_CONFIG_GLOBAL"] = os.devnull
-    git_env["GIT_CONFIG_NOSYSTEM"] = "1"
+    if os.name != "nt":
+        git_env["GIT_CONFIG_GLOBAL"] = os.devnull
+        git_env["GIT_CONFIG_NOSYSTEM"] = "1"
     git_env["GIT_TERMINAL_PROMPT"] = "0"
     try:
         proc = subprocess.run(
