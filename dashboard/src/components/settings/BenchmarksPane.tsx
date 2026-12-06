@@ -107,9 +107,21 @@ export function BenchmarksPane({
         </div>
 
         <div className="settings-subcard">
-          <span className="muted" style={{ fontSize: "0.76rem", fontWeight: 600 }}>
-            Target Models / Aliases (select one or more to compare)
-          </span>
+          <div className="panel-head" style={{ marginBottom: "0.35rem" }}>
+            <span className="muted" style={{ fontSize: "0.76rem", fontWeight: 600 }}>
+              Target Models / Aliases (select one or more to compare)
+            </span>
+            {availableModels.includes("coder") && availableModels.includes("fast") && (
+              <button
+                type="button"
+                className="btn btn--sm btn--ghost"
+                onClick={() => setBenchModels(["coder", "fast"])}
+                title="Select primary GPU (coder) and fast/standby (fast) aliases"
+              >
+                Multi-Node (coder + fast)
+              </button>
+            )}
+          </div>
           <div className="client-pill-row" role="group" aria-label="Benchmark targets">
             {availableModels.map((m) => {
               const selected = benchModels.includes(m);
@@ -149,13 +161,27 @@ export function BenchmarksPane({
           </label>
           <label className="media-field">
             <span>Concurrency (parallel streams)</span>
-            <input
-              type="number"
-              min={1}
-              max={8}
-              value={benchConcurrency}
-              onChange={(e) => setBenchConcurrency(Number(e.target.value))}
-            />
+            <div style={{ display: "flex", gap: "0.35rem", alignItems: "center" }}>
+              <input
+                type="number"
+                min={1}
+                max={8}
+                value={benchConcurrency}
+                onChange={(e) => setBenchConcurrency(Number(e.target.value))}
+                style={{ flex: 1 }}
+              />
+              {[1, 2, 4].map((n) => (
+                <button
+                  key={n}
+                  type="button"
+                  className={`btn btn--sm ${benchConcurrency === n ? "btn--accent" : "btn--ghost"}`}
+                  onClick={() => setBenchConcurrency(n)}
+                  aria-pressed={benchConcurrency === n}
+                >
+                  {n}x
+                </button>
+              ))}
+            </div>
           </label>
         </div>
 

@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import os
 import secrets
 import time
 import uuid
@@ -1011,11 +1012,17 @@ def build_chat_router(
                     }
                     if kv_restored_info:
                         assistant_meta["kv_cache"] = kv_restored_info
+                    raw_kv_min = os.environ.get("SPLITCH_KV_SAVE_MIN_TOKENS", "1024").strip()
+                    try:
+                        kv_save_min_tokens = max(128, int(raw_kv_min or "1024"))
+                    except ValueError:
+                        kv_save_min_tokens = 1024
                     if (
                         is_llama_primary
-                        and final_prompt_tokens >= 2048
+                        and final_prompt_tokens >= kv_save_min_tokens
                         and not assembled_tools
                     ):
+                        assistant_meta["kv_save_scheduled"] = True
                         _kv_node_url = decision.node.agent_url
                         _kv_model = decision.target_model
                         _kv_conv_id = conv_id

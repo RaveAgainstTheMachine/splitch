@@ -3,6 +3,19 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.39.0] - 2026-12-06
+
+### Benchmarking, KV-Cache Persistence, Model Compare & Wiki Sync
+- **True-Streaming `/api/bench/run` (`backend/shared/bench.py`, `backend/router/app.py`):**
+  - Added `StreamingASGITransport` to stream ASGI SSE chunks incrementally instead of buffering the full response, fixing the `duration_ms - ttft_ms = 1 ms` artifact (`96000.0 tok/s`) and separating `usage.completion_tokens` from streamed chunk counting.
+  - Added `1x | 2x | 4x` concurrency presets and a `Multi-Node (coder + fast)` quick-select button in `BenchmarksPane.tsx`.
+- **KV-Cache Prefix Persistence (`backend/router/chat_api.py`):**
+  - Lowered default auto-save threshold to `1024` prompt tokens (configurable via `SPLITCH_KV_SAVE_MIN_TOKENS`) and recorded `kv_save_scheduled: true` in assistant message metadata.
+- **1-Click Split-Pane Model Compare (`dashboard/src/components/ChatTab.tsx`):**
+  - Added a **Compare** action beside `Single | Split | Tile` that switches to Split mode with two distinct models/nodes (`coder` vs `fast`) and enables `Broadcast` in one click.
+- **Documentation & Distribution (`docs/wiki/Benchmarks.md`, `scripts/sync-wiki.sh`):**
+  - Published live `v0.38.0` multi-node cluster benchmarks in `docs/wiki/Benchmarks.md` and `README.md`, and added `scripts/sync-wiki.sh` for GitHub Wiki synchronization.
+
 ## [0.38.0] - 2026-12-06
 
 ### UI/UX & Ergonomics Overhaul

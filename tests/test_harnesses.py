@@ -10,6 +10,7 @@ End-to-end tests for Splitch's 3 Harnesses:
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from typing import Any
@@ -434,3 +435,196 @@ async def test_harness_2_and_3_live_router_anthropic_and_bench() -> None:
         cluster.nodes.update(old_nodes)
         cluster.aliases.clear()
         cluster.aliases.update(old_aliases)
+
+
+@pytest.mark.asyncio
+async def test_streaming_asgi_transport_measures_real_ttft_and_no_double_count():
+    from starlette.applications import Starlette
+    from starlette.responses import JSONResponse, StreamingResponse
+    from starlette.routing import Route
+
+    from backend.shared.bench import StreamingASGITransport
+
+    async def chat_ep(_request):
+        async def gen():
+            for i in range(4):
+                await asyncio.sleep(0.03)
+                yield (
+                    "data: "
+                    + json.dumps({"choices": [{"delta": {"content": f"tok{i} "}}]})
+                    + "\n\n"
+                ).encode("utf-8")
+            yield (
+                "data: "
+                + json.dumps({"choices": [], "usage": {"prompt_tokens": 12, "completion_tokens": 4}})
+                + "\n\n"
+            ).encode("utf-8")
+            yield b"data: [DONE]\n\n"
+
+        return StreamingResponse(
+            gen(),
+            media_type="text/event-stream",
+            headers={"x-splitch-node": "node-a", "x-splitch-model": "demo-9b"},
+        )
+
+    async def err_ep(_request):
+        return JSONResponse({"ok": True})
+
+    asgi_app = Starlette(
+        routes=[
+            Route("/v1/chat/completions", chat_ep, methods=["POST"]),
+            Route("/health", err_ep, methods=["GET"]),
+        ]
+    )
+
+    transport = StreamingASGITransport(app=asgi_app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://splitch.internal") as client:
+        report = await run_benchmark_suite(
+            BenchRunRequest(
+                models=["demo-9b"],
+                max_tokens=16,
+                concurrency=1,
+                include_tool_eval=False,
+                include_json_eval=False,
+            ),
+            router_url="http://splitch.internal",
+            client=client,
+        )
+
+    assert len(report.results) == 1
+    res = report.results[0]
+    assert res.ok is True
+    assert res.completion_tokens == 4
+    assert res.ttft_ms is not None
+    assert res.duration_ms - res.ttft_ms >= 40.0
+    assert res.tg_tokens_per_sec is not None and res.tg_tokens_per_sec < 200.0
+
+
+@pytest.mark.asyncio
+async def test_bench_1token_instant_response_falls_back_to_duration_ms() -> None:
+    """Adversarial check: 1-token instant response (avg_dur - avg_ttft < 5.0 ms) falls back to avg_dur."""
+    from starlette.applications import Starlette
+    from starlette.responses import StreamingResponse
+    from starlette.routing import Route
+
+    async def one_token_ep(_request: Any) -> StreamingResponse:
+        async def gen():
+            await asyncio.sleep(0.035)
+            yield (
+                "data: "
+                + json.dumps({"choices": [{"delta": {"content": "ok"}}]})
+                + "\n\n"
+            ).encode("utf-8")
+            yield (
+                "data: "
+                + json.dumps({"choices": [], "usage": {"prompt_tokens": 10, "completion_tokens": 1}})
+                + "\n\n"
+            ).encode("utf-8")
+            yield b"data: [DONE]\n\n"
+
+        return StreamingResponse(
+            gen(),
+            media_type="text/event-stream",
+            headers={"x-splitch-node": "node-a", "x-splitch-model": "demo-1tok"},
+        )
+
+    asgi_app = Starlette(routes=[Route("/v1/chat/completions", one_token_ep, methods=["POST"])])
+    transport = httpx.ASGITransport(app=asgi_app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://splitch.internal") as client:
+        report = await run_benchmark_suite(
+            BenchRunRequest(
+                models=["demo-1tok"],
+                max_tokens=8,
+                concurrency=1,
+                include_tool_eval=False,
+                include_json_eval=False,
+            ),
+            router_url="http://splitch.internal",
+            client=client,
+        )
+
+    assert len(report.results) == 1
+    res = report.results[0]
+    assert res.ok is True
+    assert res.completion_tokens == 1
+    assert res.duration_ms is not None and res.duration_ms >= 25.0
+    assert res.ttft_ms is not None
+    assert res.duration_ms - res.ttft_ms < 5.0
+    # Without the <5.0ms fallback to avg_dur, gen_s clamps to 0.001s and tg_tps inflates to 1000.0
+    assert res.tg_tokens_per_sec is not None and res.tg_tokens_per_sec < 60.0
+
+
+@pytest.mark.asyncio
+async def test_streaming_asgi_transport_error_propagation_and_close_cleanup() -> None:
+    """Adversarial check: StreamingASGITransport preserves POST body + delayed stream, propagates errors, and cleans up on close."""
+    from starlette.applications import Starlette
+    from starlette.responses import StreamingResponse
+    from starlette.routing import Route
+
+    from backend.shared.bench import StreamingASGITransport
+
+    cleaned_up = asyncio.Event()
+
+    async def post_stream_ep(request: Any) -> StreamingResponse:
+        payload = await request.json()
+        assert payload["stream"] is True
+
+        async def gen():
+            for i in range(3):
+                await asyncio.sleep(0.02)
+                yield f"chunk-{i}\n".encode()
+
+        return StreamingResponse(gen(), media_type="text/plain")
+
+    async def pre_start_err_ep(_request: Any) -> StreamingResponse:
+        raise RuntimeError("pre_start_boom")
+
+    async def mid_stream_err_ep(_request: Any) -> StreamingResponse:
+        async def gen():
+            yield b"first-chunk\n"
+            await asyncio.sleep(0.01)
+            raise RuntimeError("mid_stream_boom")
+
+        return StreamingResponse(gen(), media_type="text/plain")
+
+    async def slow_cleanup_ep(_request: Any) -> StreamingResponse:
+        async def gen():
+            try:
+                yield b"first\n"
+                await asyncio.sleep(5.0)
+                yield b"unreachable\n"
+            finally:
+                cleaned_up.set()
+
+        return StreamingResponse(gen(), media_type="text/plain")
+
+    asgi_app = Starlette(
+        routes=[
+            Route("/post-stream", post_stream_ep, methods=["POST"]),
+            Route("/pre-err", pre_start_err_ep, methods=["GET"]),
+            Route("/mid-err", mid_stream_err_ep, methods=["GET"]),
+            Route("/slow", slow_cleanup_ep, methods=["GET"]),
+        ]
+    )
+    transport = StreamingASGITransport(app=asgi_app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://splitch.internal") as client:
+        # 1. Reading request.json() + multi-chunk delayed StreamingResponse must not cancel prematurely
+        stream_res = await client.post("/post-stream", json={"stream": True})
+        assert stream_res.status_code == 200
+        assert stream_res.text == "chunk-0\nchunk-1\nchunk-2\n"
+
+        # 2. Pre-response exception must propagate cleanly
+        with pytest.raises(RuntimeError, match="pre_start_boom"):
+            await client.get("/pre-err")
+
+        # 3. Mid-stream exception must propagate to consumer
+        with pytest.raises(RuntimeError, match="mid_stream_boom"):
+            async with client.stream("GET", "/mid-err") as resp:
+                async for _ in resp.aiter_bytes():
+                    pass
+
+        # 4. Early client close must trigger generator cleanup promptly without hanging
+        async with client.stream("GET", "/slow") as resp:
+            first = await anext(resp.aiter_bytes())
+            assert first == b"first\n"
+        await asyncio.wait_for(cleaned_up.wait(), timeout=2.0)

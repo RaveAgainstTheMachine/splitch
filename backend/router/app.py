@@ -51,6 +51,7 @@ from backend.router.workspace_api import build_workspace_router
 from backend.shared.bench import (
     BenchReport,
     BenchRunRequest,
+    StreamingASGITransport,
     append_bench_history,
     load_bench_history,
     run_benchmark_suite,
@@ -968,7 +969,7 @@ async def get_bench_history() -> list[BenchReport]:
 
 @app.post("/api/bench/run", response_model=BenchReport)
 async def run_cluster_benchmark(req: BenchRunRequest) -> BenchReport:
-    transport = httpx.ASGITransport(app=app)
+    transport = StreamingASGITransport(app=app)
     async with httpx.AsyncClient(
         transport=transport,
         base_url="http://splitch.internal",

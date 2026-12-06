@@ -231,7 +231,8 @@ echo "[preflight 2/6] Validating POSIX shell scripts..."
 sh -n install.sh
 sh -n scripts/preflight.sh
 sh -n scripts/bump-version.sh
-echo "  ✓ install.sh, scripts/preflight.sh, and scripts/bump-version.sh syntax valid"
+sh -n scripts/sync-wiki.sh
+echo "  ✓ install.sh, scripts/preflight.sh, scripts/bump-version.sh, and scripts/sync-wiki.sh syntax valid"
 
 echo "[preflight 3/6] Enforcing anti-internal-mock gate on tests/..."
 python3 - <<'PY'

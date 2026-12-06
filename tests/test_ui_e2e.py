@@ -93,6 +93,10 @@ def _build_test_spa_app(tmp_path: Path) -> tuple[FastAPI, dict]:
             gpu_count=2,
             gpu_vendors=["amd", "nvidia"],
             recommended_backend="vulkan",
+            models=[
+                {"id": "qwen3-coder-27b", "status": "loaded"},
+                {"id": "fast-9b", "status": "loaded"},
+            ],
             engine="llama-server",
             engine_healthy=True,
         ),
@@ -1151,6 +1155,25 @@ async def test_ui_confirm_delete_trash_bulk_and_pin_e2e(tmp_path: Path) -> None:
                 await wait_until(
                     "Boolean(document.querySelector('.chat-swarm-split .chat-swarm-split__thread')) && "
                     "Boolean(document.querySelector('.chat-swarm-split .swarm-tile-grid-shell'))"
+                )
+
+                # Return swarm layout to Single before testing 1-click Split-Pane Model Compare
+                await eval_js(
+                    "Array.from(document.querySelectorAll('.swarm-layout-group button'))"
+                    ".find(b => (b.textContent || '').trim() === 'Single').click()"
+                )
+                await wait_until(
+                    "Boolean(Array.from(document.querySelectorAll('.chat-toolbar button'))"
+                    ".find(b => (b.textContent || '').trim() === 'Compare'))"
+                )
+                await eval_js(
+                    "Array.from(document.querySelectorAll('.chat-toolbar button'))"
+                    ".find(b => (b.textContent || '').trim() === 'Compare').click()"
+                )
+                await wait_until(
+                    "Boolean(document.querySelector('.chat-multi-split')) && "
+                    "(Array.from(document.querySelectorAll('.chat-toolbar button'))"
+                    ".find(b => (b.textContent || '').includes('Broadcast'))?.getAttribute('aria-pressed') === 'true')"
                 )
         finally:
             chrome.terminate()

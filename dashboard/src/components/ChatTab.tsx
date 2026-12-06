@@ -6,6 +6,7 @@ import {
   Download,
   FileText,
   Folder,
+  GitCompareArrows,
   LayoutGrid,
   Network,
   PanelLeftClose,
@@ -1802,11 +1803,11 @@ export function ChatTab({
     }
   };
 
-  const setChatLayoutMode = async (mode: "single" | "split" | "tile") => {
+  const setChatLayoutMode = async (mode: "single" | "split" | "tile"): Promise<string[]> => {
     setChatLayout(mode);
     if (mode === "single") {
       setFocusedPaneIdx(0);
-      return;
+      return [];
     }
     if (typeof window !== "undefined") {
       if (window.innerWidth < 1500) {
@@ -1819,8 +1820,9 @@ export function ChatTab({
     const desiredExtra = mode === "split" ? 1 : 3;
     const current = secondaryPaneIds.filter((id) => id && id !== activeId);
     if (current.length >= desiredExtra) {
-      setSecondaryPaneIds(current.slice(0, desiredExtra));
-      return;
+      const sliced = current.slice(0, desiredExtra);
+      setSecondaryPaneIds(sliced);
+      return sliced;
     }
     const pool = conversations
       .map((c) => c.id)
@@ -1847,6 +1849,40 @@ export function ChatTab({
       }
     }
     setSecondaryPaneIds(next);
+    return next;
+  };
+
+  const handleCompareModels = async () => {
+    const modelValues = modelOptions.map((m) => m.value);
+    const primaryModel = modelValues.includes("coder")
+      ? "coder"
+      : (activeConv?.model || modelValues[0] || "auto");
+    const secondaryModel = modelValues.includes("fast") && primaryModel !== "fast"
+      ? "fast"
+      : (modelValues.find((m) => m !== primaryModel) ?? primaryModel);
+
+    const panes = await setChatLayoutMode("split");
+    setBroadcastMode(true);
+
+    if (activeId) {
+      void updateConfig({ model: primaryModel });
+    }
+    const secondId = panes[0];
+    if (secondId) {
+      try {
+        const res = await fetch(`/api/chat/conversations/${secondId}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ model: secondaryModel })
+        });
+        if (res.ok) {
+          const updated = (await res.json()) as ConversationSummary;
+          setConversations((prev) => prev.map((c) => (c.id === secondId ? updated : c)));
+        }
+      } catch {
+        // ignore secondary model patch failure
+      }
+    }
   };
 
   const handleSubmit = (e: React.FormEvent<HTMLFormElement>) => {
@@ -2304,6 +2340,18 @@ export function ChatTab({
                 </button>
               ))}
             </div>
+
+            {modelOptions.length >= 2 && (
+              <button
+                type="button"
+                className="btn btn--sm btn--ghost"
+                onClick={() => void handleCompareModels()}
+                title="Compare 2 models side-by-side with Broadcast"
+              >
+                <GitCompareArrows size={12} aria-hidden="true" />
+                Compare
+              </button>
+            )}
 
             {chatLayout !== "single" && (
               <button

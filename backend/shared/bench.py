@@ -12,9 +12,11 @@ Measures across 1..N target models or aliases:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import time
 import uuid
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
@@ -88,6 +90,110 @@ class BenchReport(BaseModel):
     results: list[BenchTargetResult] = Field(default_factory=list)
 
 
+class _ASGIResponseStream(httpx.AsyncByteStream):
+    """Stream ASGI body chunks as they are sent without full-response buffering."""
+
+    def __init__(
+        self,
+        queue: asyncio.Queue[bytes | None],
+        task: asyncio.Task[None],
+        disconnect_event: asyncio.Event,
+    ) -> None:
+        self._queue = queue
+        self._task = task
+        self._disconnect_event = disconnect_event
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        while True:
+            chunk = await self._queue.get()
+            if chunk is None:
+                break
+            if chunk:
+                yield chunk
+        await self._task
+
+    async def aclose(self) -> None:
+        self._disconnect_event.set()
+        if not self._task.done():
+            self._task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await self._task
+
+
+class StreamingASGITransport(httpx.AsyncBaseTransport):
+    """True-streaming ASGI transport for measuring real SSE TTFT & tok/s in-process."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        body_bytes = await request.aread()
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0", "spec_version": "2.3"},
+            "http_version": "1.1",
+            "method": request.method,
+            "scheme": request.url.scheme,
+            "path": request.url.path,
+            "raw_path": request.url.raw_path,
+            "query_string": request.url.query,
+            "root_path": "",
+            "headers": [(bytes(k).lower(), bytes(v)) for k, v in request.headers.raw]
+            if hasattr(request.headers, "raw")
+            else [(k.lower().encode("latin-1"), v.encode("latin-1")) for k, v in request.headers.items()],
+            "client": ("127.0.0.1", 0),
+            "server": (request.url.host or "splitch.internal", request.url.port or 80),
+        }
+
+        req_sent = False
+        disconnect_event = asyncio.Event()
+
+        async def receive() -> dict[str, Any]:
+            nonlocal req_sent
+            if not req_sent:
+                req_sent = True
+                return {"type": "http.request", "body": body_bytes, "more_body": False}
+            await disconnect_event.wait()
+            return {"type": "http.disconnect"}
+
+        start_event: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
+        body_queue: asyncio.Queue[bytes | None] = asyncio.Queue()
+
+        async def send(message: dict[str, Any]) -> None:
+            msg_type = message.get("type")
+            if msg_type == "http.response.start":
+                if not start_event.done():
+                    start_event.set_result(message)
+            elif msg_type == "http.response.body":
+                data = message.get("body") or b""
+                if data:
+                    await body_queue.put(bytes(data))
+                if not message.get("more_body", False):
+                    await body_queue.put(None)
+                    disconnect_event.set()
+
+        async def _run_app() -> None:
+            try:
+                await self.app(scope, receive, send)
+            except Exception as exc:
+                if not start_event.done():
+                    start_event.set_exception(exc)
+                await body_queue.put(None)
+                raise
+            finally:
+                disconnect_event.set()
+                await body_queue.put(None)
+
+        task = asyncio.create_task(_run_app())
+        start_msg = await start_event
+        return httpx.Response(
+            status_code=int(start_msg["status"]),
+            headers=start_msg.get("headers") or [],
+            stream=_ASGIResponseStream(body_queue, task, disconnect_event),
+            request=request,
+        )
+
+
 async def _single_stream_probe(
     client: httpx.AsyncClient,
     base_url: str,
@@ -98,7 +204,8 @@ async def _single_stream_probe(
 ) -> dict[str, Any]:
     started = time.perf_counter()
     ttft_ms: float | None = None
-    comp_tokens = 0
+    usage_comp_tokens = 0
+    chunk_tokens = 0
     prompt_tokens = max(1, (len(prompt) + 3) // 4)
     resolved_node = ""
     resolved_model = model
@@ -139,7 +246,7 @@ async def _single_stream_probe(
                 if isinstance(usage.get("prompt_tokens"), int) and usage["prompt_tokens"] > 0:
                     prompt_tokens = usage["prompt_tokens"]
                 if isinstance(usage.get("completion_tokens"), int) and usage["completion_tokens"] > 0:
-                    comp_tokens = usage["completion_tokens"]
+                    usage_comp_tokens = usage["completion_tokens"]
 
             choices = chunk.get("choices") or []
             if choices and isinstance(choices[0], dict):
@@ -147,18 +254,19 @@ async def _single_stream_probe(
                 if delta.get("content") or delta.get("reasoning_content"):
                     if ttft_ms is None:
                         ttft_ms = round((time.perf_counter() - started) * 1000.0, 1)
-                    comp_tokens += 1
+                    chunk_tokens += 1
 
     elapsed_ms = round((time.perf_counter() - started) * 1000.0, 1)
     if ttft_ms is None:
         ttft_ms = elapsed_ms
+    final_comp = usage_comp_tokens if usage_comp_tokens > 0 else chunk_tokens
     return {
         "resolved_node": resolved_node,
         "resolved_model": resolved_model,
         "ttft_ms": ttft_ms,
         "duration_ms": elapsed_ms,
         "prompt_tokens": prompt_tokens,
-        "completion_tokens": max(1, comp_tokens),
+        "completion_tokens": max(1, final_comp),
     }
 
 
@@ -298,7 +406,8 @@ async def run_benchmark_suite(
                 c_toks = round(total_comp / len(probes))
 
                 pp_tps = round(p_toks / max(0.001, avg_ttft / 1000.0), 1)
-                gen_s = max(0.001, (avg_dur - avg_ttft) / 1000.0)
+                gen_ms = avg_dur - avg_ttft
+                gen_s = max(0.001, (gen_ms if gen_ms >= 5.0 else avg_dur) / 1000.0)
                 tg_tps = round(c_toks / gen_s, 1)
                 agg_tps = round(total_comp / batch_s, 1)
 
