@@ -15,6 +15,7 @@ import httpx
 import uvicorn
 import websockets
 
+from fastapi import WebSocket, WebSocketDisconnect
 from backend.agent.workspace_git import (
     get_git_commit_detail,
     get_git_graph,
@@ -98,6 +99,16 @@ async def capture_all() -> None:
         async def shot_git_commit(node_id: str, subpath: str = "", hash: str = ""):
             _ = node_id
             return get_git_commit_detail(str(repo_dir), subpath, hash)
+
+        @app.websocket("/ws/status")
+        async def shot_ws_status(websocket: WebSocket) -> None:
+            await websocket.accept()
+            await websocket.send_json(app.state.cluster.build_snapshot().model_dump(mode="json"))
+            try:
+                while True:
+                    await websocket.receive_text()
+            except WebSocketDisconnect:
+                pass
 
         # Seed realistic conversations, messages, steps, and plan artifact
         store = app.state.chat_store
@@ -271,29 +282,30 @@ async def capture_all() -> None:
                 )
                 await wait_until("Boolean(document.querySelector('button[aria-label=\"Toggle Artifacts Pane\"]'))")
 
-                # 1. chat-preview.png: Multi-Pane Split + ArtifactPane (Approve & Execute)
+                await wait_until("Boolean(document.querySelector('.status-pill--ok'))")
+                # 1. chat-preview.png: Spacious 2-Pane Split (Architect + Reviewer, rich markdown, LIVE)
                 await eval_js(
                     "Array.from(document.querySelectorAll('.chat-layout-group button'))"
                     ".find(b => (b.textContent || '').trim() === 'Split').click()"
                 )
                 await wait_until("Boolean(document.querySelector('.chat-multi-split .chat-pane-card'))")
-                await eval_js("document.querySelector('button[aria-label=\"Toggle Artifacts Pane\"]')?.click()")
-                await wait_until("Boolean(document.querySelector('.artifact-approval-bar'))")
-                await asyncio.sleep(0.25)
+                await asyncio.sleep(0.3)
                 await snap("chat-preview.png")
 
-                # 2. workspace-git.png: Single pane + Workspace Explorer -> Git tab + Graph
+                # 2. workspace-git.png: Single pane + Workspace Explorer -> Changes + Graph + ArtifactPane
                 await eval_js(
                     "Array.from(document.querySelectorAll('.chat-layout-group button'))"
                     ".find(b => (b.textContent || '').trim() === 'Single').click()"
                 )
-                await eval_js("document.querySelector('button[aria-label=\"Toggle Artifacts Pane\"]')?.click()")
+                await eval_js("document.querySelector('button[aria-label=\"Expand chat sidebar\"]')?.click()")
                 await eval_js(
                     "Array.from(document.querySelectorAll('aside[aria-label=\"Workspace & Conversations\"] button[role=\"tab\"]'))"
                     ".find(b => (b.textContent || '').includes('Changes'))?.click()"
                 )
+                await eval_js("document.querySelector('button[aria-label=\"Toggle Artifacts Pane\"]')?.click()")
                 await wait_until("Boolean(document.querySelector('.ws-panel'))")
                 await wait_until("document.querySelectorAll('.ws-git-graph__row').length >= 3")
+                await wait_until("Boolean(document.querySelector('.artifact-approval-bar'))")
                 await asyncio.sleep(0.25)
                 await snap("workspace-git.png")
 

@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import { Cpu, Radio, Send, Square, X } from "lucide-react";
 import type {
   ChatMentionRef,
@@ -227,83 +229,87 @@ export function SecondaryChatPane({
       aria-label={`Chat pane ${conv?.title || convId}`}
     >
       <header className="chat-pane-card__head">
-        <select
-          className="chat-pane-card__conv-select"
-          value={convId}
-          aria-label="Pane conversation"
-          onChange={(e) => onChangeConv(e.target.value)}
-          disabled={streaming}
-        >
-          {conversations.map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.title}
-            </option>
-          ))}
-        </select>
+        <div className="chat-pane-card__title-row">
+          <select
+            className="chat-pane-card__conv-select"
+            value={convId}
+            aria-label="Pane conversation"
+            onChange={(e) => onChangeConv(e.target.value)}
+            disabled={streaming}
+          >
+            {conversations.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.title}
+              </option>
+            ))}
+          </select>
 
-        <select
-          className="chat-pane-card__select"
-          value={inferRolePresetId(conv?.system_prompt)}
-          aria-label="Pane role"
-          onChange={(e) => {
-            const preset = ROLE_PRESETS.find((r) => r.id === e.target.value);
-            if (preset) {
-              void patchConv({ system_prompt: preset.systemPrompt });
-            }
-          }}
-          disabled={streaming}
-          title="Assign role preset to this pane"
-        >
-          {ROLE_PRESETS.map((r) => (
-            <option key={r.id} value={r.id}>
-              {r.label}
-            </option>
-          ))}
-          {inferRolePresetId(conv?.system_prompt) === "custom" && (
-            <option value="custom">Role: Custom</option>
-          )}
-        </select>
+          <button
+            type="button"
+            className="btn btn--sm btn--ghost"
+            onClick={onClose}
+            title="Close pane"
+            aria-label="Close chat pane"
+          >
+            <X size={13} aria-hidden="true" />
+          </button>
+        </div>
 
-        <select
-          className="chat-pane-card__select"
-          value={conv?.model ?? "auto"}
-          aria-label="Pane model"
-          onChange={(e) => void patchConv({ model: e.target.value })}
-          disabled={streaming}
-          title="Model for this pane (can match other panes on the same GPU)"
-        >
-          {modelChoices.map((m) => (
-            <option key={m} value={m}>
-              {m}
-            </option>
-          ))}
-        </select>
+        <div className="chat-pane-card__meta-row">
+          <select
+            className="chat-pane-card__select"
+            value={inferRolePresetId(conv?.system_prompt)}
+            aria-label="Pane role"
+            onChange={(e) => {
+              const preset = ROLE_PRESETS.find((r) => r.id === e.target.value);
+              if (preset) {
+                void patchConv({ system_prompt: preset.systemPrompt });
+              }
+            }}
+            disabled={streaming}
+            title="Assign role preset to this pane"
+          >
+            {ROLE_PRESETS.map((r) => (
+              <option key={r.id} value={r.id}>
+                {r.label}
+              </option>
+            ))}
+            {inferRolePresetId(conv?.system_prompt) === "custom" && (
+              <option value="custom">Role: Custom</option>
+            )}
+          </select>
 
-        <select
-          className="chat-pane-card__select"
-          value={conv?.exec_node ?? ""}
-          aria-label="Pane node"
-          onChange={(e) => void patchConv({ exec_node: e.target.value })}
-          disabled={streaming}
-          title="Execution node for this pane"
-        >
-          <option value="">Auto Node</option>
-          {(snapshot?.nodes ?? []).map((n) => (
-            <option key={n.node_id} value={n.node_id}>
-              {n.display_name}
-            </option>
-          ))}
-        </select>
+          <select
+            className="chat-pane-card__select"
+            value={conv?.model ?? "auto"}
+            aria-label="Pane model"
+            onChange={(e) => void patchConv({ model: e.target.value })}
+            disabled={streaming}
+            title="Model for this pane (can match other panes on the same GPU)"
+          >
+            {modelChoices.map((m) => (
+              <option key={m} value={m}>
+                {m}
+              </option>
+            ))}
+          </select>
 
-        <button
-          type="button"
-          className="btn btn--sm btn--ghost"
-          onClick={onClose}
-          title="Close pane"
-          aria-label="Close chat pane"
-        >
-          <X size={13} aria-hidden="true" />
-        </button>
+          <select
+            className="chat-pane-card__select"
+            value={conv?.exec_node ?? ""}
+            aria-label="Pane node"
+            onChange={(e) => void patchConv({ exec_node: e.target.value })}
+            disabled={streaming}
+            title="Execution node for this pane"
+          >
+            <option value="">Auto Node</option>
+            {(snapshot?.nodes ?? []).map((n) => (
+              <option key={n.node_id} value={n.node_id}>
+                {n.display_name}
+              </option>
+            ))}
+          </select>
+        </div>
       </header>
 
       <div ref={listRef} className="chat-pane-card__messages">
@@ -322,7 +328,15 @@ export function SecondaryChatPane({
                 <div className="chat-pane-msg__role">
                   {m.role === "user" ? "You" : m.meta?.model ? String(m.meta.model) : "Assistant"}
                 </div>
-                <div className="chat-pane-msg__body">{m.content || (streaming ? "…" : "")}</div>
+                <div className="chat-pane-msg__body markdown-body">
+                  {m.role === "assistant" ? (
+                    <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                      {m.content || (streaming ? "…" : "")}
+                    </ReactMarkdown>
+                  ) : (
+                    m.content || ""
+                  )}
+                </div>
               </div>
             ))
         )}

@@ -351,7 +351,7 @@ export function ArtifactPane({
                   .then(() => setFeedbackInput(""))
                   .finally(() => setGateBusy(false));
               }}
-              style={{ display: "flex", gap: "0.35rem" }}
+              style={{ display: "flex", gap: "0.35rem", flexWrap: "wrap" }}
             >
               <input
                 type="text"
@@ -359,11 +359,12 @@ export function ArtifactPane({
                 onChange={(e) => setFeedbackInput(e.target.value)}
                 placeholder="Request changes to this plan…"
                 aria-label="Request changes"
-                style={{ flex: 1 }}
+                style={{ flex: "1 1 160px", minWidth: 0 }}
               />
               <button
                 type="submit"
                 className="btn btn--sm btn--ghost"
+                style={{ flexShrink: 0 }}
                 disabled={gateBusy || !feedbackInput.trim()}
               >
                 <Send size={12} aria-hidden="true" /> Request Changes

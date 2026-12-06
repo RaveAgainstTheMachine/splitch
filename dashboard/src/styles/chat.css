@@ -2443,3 +2443,121 @@ progress.progress-ring--err {
     grid-template-columns: 1fr;
   }
 }
+
+/* ── v0.38.0 Ergonomic Polish: Toolbar Controls, 3-Tier Surfaces & Peer Panes ── */
+
+.chat-toolbar__controls-anchor {
+  position: relative;
+}
+
+.chat-toolbar__popover {
+  position: absolute;
+  inset-block-start: calc(100% + 6px);
+  inset-inline-end: 0;
+  z-index: 45;
+  min-inline-size: 205px;
+  padding: 0.55rem 0.65rem;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.22);
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.chat-toolbar__popover .toolbar-switch {
+  justify-content: space-between;
+  width: 100%;
+}
+
+.chat-swarm-single .chat-thread > * {
+  max-inline-size: 780px;
+  inline-size: 100%;
+  margin-inline: auto;
+}
+
+.chat-swarm-single .chat-composer-shell {
+  max-inline-size: 820px;
+  inline-size: 100%;
+  margin-inline: auto;
+}
+
+.chat-composer {
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.08);
+}
+
+.artifact-pane .markdown-body h1 {
+  font-size: 1.15rem;
+  margin-block: 0.35rem 0.5rem;
+}
+
+.artifact-pane .markdown-body h2 {
+  font-size: 1.0rem;
+  margin-block: 0.5rem 0.35rem;
+}
+
+.artifact-pane .markdown-body h3 {
+  font-size: 0.92rem;
+}
+
+.artifact-pane .markdown-body p,
+.artifact-pane .markdown-body li {
+  font-size: 0.84rem;
+  line-height: 1.48;
+}
+
+.chat-pane-primary__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.42rem 0.65rem;
+  border-block-end: 1px solid var(--border);
+  background: var(--bg-elevated, var(--bg-card));
+}
+
+.chat-pane-primary__title {
+  font-size: 0.8rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chat-pane-card__head {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.3rem;
+  padding: 0.42rem 0.55rem;
+}
+
+.chat-pane-card__title-row {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.chat-pane-card__title-row .chat-pane-card__conv-select {
+  max-inline-size: none;
+  flex: 1;
+}
+
+.chat-pane-card__meta-row {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  flex-wrap: wrap;
+}
+
+.chat-pane-card__meta-row .chat-pane-card__select {
+  flex: 1 1 88px;
+  max-inline-size: none;
+}
+
+.chat-pane-msg__body .markdown-body p:first-child {
+  margin-block-start: 0;
+}
+
+.chat-pane-msg__body .markdown-body p:last-child {
+  margin-block-end: 0;
+}

@@ -12,6 +12,7 @@ import {
   PanelLeftOpen,
   PanelRightOpen,
   Radio,
+  SlidersHorizontal,
   Zap
 } from "lucide-react";
 import { ArtifactSplitPane, type InspectedArtifact } from "./ArtifactPreview";
@@ -129,6 +130,7 @@ export function ChatTab({
   const [secondaryPaneIds, setSecondaryPaneIds] = useState<string[]>([]);
   const [focusedPaneIdx, setFocusedPaneIdx] = useState<number>(0);
   const [broadcastMode, setBroadcastMode] = useState<boolean>(false);
+  const [toolbarMenuOpen, setToolbarMenuOpen] = useState<boolean>(false);
   const [swarmSplitWidth, setSwarmSplitWidth] = useState<number>(() => {
     try {
       const saved = Number(localStorage.getItem("splitch_swarm_split_width"));
@@ -399,7 +401,7 @@ export function ChatTab({
   const [workspaceInspect, setWorkspaceInspect] = useState<WorkspaceInspectTarget | null>(null);
   const [gitStatus, setGitStatus] = useState<GitStatusResponse | null>(null);
   const [gitLoading, setGitLoading] = useState(false);
-  const [paneWidth, setPaneWidth] = useState<number>(470);
+  const [paneWidth, setPaneWidth] = useState<number>(400);
   const [isResizingPane, setIsResizingPane] = useState(false);
   const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
     try {
@@ -1806,6 +1808,14 @@ export function ChatTab({
       setFocusedPaneIdx(0);
       return;
     }
+    if (typeof window !== "undefined") {
+      if (window.innerWidth < 1500) {
+        setSidebarCollapsed(true);
+      }
+      if (window.innerWidth < 1600) {
+        setArtifactPaneOpen(false);
+      }
+    }
     const desiredExtra = mode === "split" ? 1 : 3;
     const current = secondaryPaneIds.filter((id) => id && id !== activeId);
     if (current.length >= desiredExtra) {
@@ -2272,49 +2282,6 @@ export function ChatTab({
           </div>
 
           <div className="chat-toolbar__group chat-toolbar__toggles">
-            <label className="toolbar-switch">
-              <span>Tools</span>
-              <input
-                type="checkbox"
-                {...({ switch: "" } as Record<string, string>)}
-                checked={effectiveConfig.tools_enabled}
-                disabled={streaming}
-                onChange={(e) => updateConfig({ tools_enabled: e.target.checked })}
-              />
-            </label>
-
-            <label
-              className="toolbar-switch"
-              title="Enable multi-agent swarm delegation across cluster nodes"
-            >
-              <span>Swarm</span>
-              <input
-                type="checkbox"
-                {...({ switch: "" } as Record<string, string>)}
-                checked={effectiveConfig.swarm_enabled}
-                disabled={streaming}
-                onChange={(e) => updateConfig({ swarm_enabled: e.target.checked })}
-              />
-            </label>
-
-            {swarmRuns.length > 0 && (
-              <button
-                type="button"
-                className="btn btn--sm btn--ghost"
-                onClick={() => {
-                  const lastRun = swarmRuns[swarmRuns.length - 1];
-                  const firstAgent = lastRun?.agents[0];
-                  if (lastRun) {
-                    handleInspectSwarmAgent(lastRun.id, firstAgent?.id ?? "");
-                  }
-                }}
-                title="Open Swarm Inspector"
-                aria-label="Open Swarm Inspector"
-              >
-                <Network size={13} aria-hidden="true" />
-              </button>
-            )}
-
             <div className="chat-layout-group" role="group" aria-label="Chat pane layout">
               {(["single", "split", "tile"] as const).map((mode) => (
                 <button
@@ -2339,40 +2306,34 @@ export function ChatTab({
             </div>
 
             {chatLayout !== "single" && (
-              <>
-                <select
-                  className="chat-pane-card__select"
-                  value={inferRolePresetId(effectiveConfig.system_prompt)}
-                  aria-label="Primary pane role"
-                  disabled={streaming}
-                  title="Assign role preset to primary pane"
-                  onChange={(e) => {
-                    const preset = ROLE_PRESETS.find((r) => r.id === e.target.value);
-                    if (preset) {
-                      updateConfig({ system_prompt: preset.systemPrompt });
-                    }
-                  }}
-                >
-                  {ROLE_PRESETS.map((r) => (
-                    <option key={r.id} value={r.id}>
-                      {r.label}
-                    </option>
-                  ))}
-                  {inferRolePresetId(effectiveConfig.system_prompt) === "custom" && (
-                    <option value="custom">Role: Custom</option>
-                  )}
-                </select>
-                <button
-                  type="button"
-                  className={`btn btn--sm ${broadcastMode ? "btn--accent" : "btn--ghost"}`}
-                  onClick={() => setBroadcastMode((v) => !v)}
-                  aria-pressed={broadcastMode}
-                  title="Broadcast prompt to all open chat panes simultaneously"
-                >
-                  <Radio size={12} aria-hidden="true" />
-                  Broadcast
-                </button>
-              </>
+              <button
+                type="button"
+                className={`btn btn--sm ${broadcastMode ? "btn--accent" : "btn--ghost"}`}
+                onClick={() => setBroadcastMode((v) => !v)}
+                aria-pressed={broadcastMode}
+                title="Broadcast prompt to all open chat panes simultaneously"
+              >
+                <Radio size={12} aria-hidden="true" />
+                Broadcast
+              </button>
+            )}
+
+            {swarmRuns.length > 0 && (
+              <button
+                type="button"
+                className="btn btn--sm btn--ghost"
+                onClick={() => {
+                  const lastRun = swarmRuns[swarmRuns.length - 1];
+                  const firstAgent = lastRun?.agents[0];
+                  if (lastRun) {
+                    handleInspectSwarmAgent(lastRun.id, firstAgent?.id ?? "");
+                  }
+                }}
+                title="Open Swarm Inspector"
+                aria-label="Open Swarm Inspector"
+              >
+                <Network size={13} aria-hidden="true" />
+              </button>
             )}
 
             {latestSwarmRun && (
@@ -2399,32 +2360,6 @@ export function ChatTab({
               </div>
             )}
 
-            <label
-              className="toolbar-switch"
-              title="Skip approval prompts for write_file & run_command"
-            >
-              <span>Auto-Approve</span>
-              <input
-                type="checkbox"
-                {...({ switch: "" } as Record<string, string>)}
-                checked={effectiveConfig.auto_approve}
-                disabled={streaming}
-                onChange={(e) => updateConfig({ auto_approve: e.target.checked })}
-              />
-            </label>
-
-            {activeConv && messages.length > 0 && (
-              <button
-                type="button"
-                className="btn btn--sm btn--ghost"
-                onClick={exportMarkdown}
-                title="Export conversation to Markdown (.md)"
-                aria-label="Export conversation to Markdown"
-              >
-                <Download size={13} aria-hidden="true" />
-              </button>
-            )}
-
             {convArtifacts.length > 0 && (
               <button
                 type="button"
@@ -2449,6 +2384,78 @@ export function ChatTab({
                 <PanelRightOpen size={14} aria-hidden="true" />
               </button>
             )}
+
+            <div className="chat-toolbar__controls-anchor">
+              <button
+                type="button"
+                className={`btn btn--sm ${toolbarMenuOpen ? "btn--accent" : "btn--ghost"}`}
+                aria-expanded={toolbarMenuOpen}
+                aria-label="Chat controls"
+                title="Tools, Swarm, Auto-Approve & Export"
+                onClick={() => setToolbarMenuOpen((v) => !v)}
+              >
+                <SlidersHorizontal size={13} aria-hidden="true" />
+                <span>Controls</span>
+              </button>
+
+              {toolbarMenuOpen && (
+                <div className="chat-toolbar__popover" role="menu" aria-label="Chat controls menu">
+                  <label className="toolbar-switch">
+                    <span>Tools</span>
+                    <input
+                      type="checkbox"
+                      {...({ switch: "" } as Record<string, string>)}
+                      checked={effectiveConfig.tools_enabled}
+                      disabled={streaming}
+                      onChange={(e) => updateConfig({ tools_enabled: e.target.checked })}
+                    />
+                  </label>
+
+                  <label
+                    className="toolbar-switch"
+                    title="Enable multi-agent swarm delegation across cluster nodes"
+                  >
+                    <span>Swarm</span>
+                    <input
+                      type="checkbox"
+                      {...({ switch: "" } as Record<string, string>)}
+                      checked={effectiveConfig.swarm_enabled}
+                      disabled={streaming}
+                      onChange={(e) => updateConfig({ swarm_enabled: e.target.checked })}
+                    />
+                  </label>
+
+                  <label
+                    className="toolbar-switch"
+                    title="Skip approval prompts for write_file & run_command"
+                  >
+                    <span>Auto-Approve</span>
+                    <input
+                      type="checkbox"
+                      {...({ switch: "" } as Record<string, string>)}
+                      checked={effectiveConfig.auto_approve}
+                      disabled={streaming}
+                      onChange={(e) => updateConfig({ auto_approve: e.target.checked })}
+                    />
+                  </label>
+
+                  {activeConv && messages.length > 0 && (
+                    <button
+                      type="button"
+                      className="btn btn--sm btn--ghost"
+                      style={{ justifyContent: "flex-start" }}
+                      onClick={() => {
+                        exportMarkdown();
+                        setToolbarMenuOpen(false);
+                      }}
+                    >
+                      <Download size={13} aria-hidden="true" />
+                      Export Markdown
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         </header>
 
@@ -2489,6 +2496,35 @@ export function ChatTab({
               }`}
               onMouseDown={() => setFocusedPaneIdx(0)}
             >
+              {chatLayout !== "single" && secondaryPaneIds.length > 0 && (
+                <div className="chat-pane-primary__head">
+                  <strong className="chat-pane-primary__title">
+                    {activeConv?.title || "Primary Chat"}
+                  </strong>
+                  <select
+                    className="chat-pane-card__select"
+                    value={inferRolePresetId(effectiveConfig.system_prompt)}
+                    aria-label="Primary pane role"
+                    disabled={streaming}
+                    title="Assign role preset to primary pane"
+                    onChange={(e) => {
+                      const preset = ROLE_PRESETS.find((r) => r.id === e.target.value);
+                      if (preset) {
+                        updateConfig({ system_prompt: preset.systemPrompt });
+                      }
+                    }}
+                  >
+                    {ROLE_PRESETS.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.label}
+                      </option>
+                    ))}
+                    {inferRolePresetId(effectiveConfig.system_prompt) === "custom" && (
+                      <option value="custom">Role: Custom</option>
+                    )}
+                  </select>
+                </div>
+              )}
               <ChatMessageList
           activeId={activeId}
           activeConv={activeConv}

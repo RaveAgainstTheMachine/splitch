@@ -1081,6 +1081,11 @@ async def test_ui_confirm_delete_trash_bulk_and_pin_e2e(tmp_path: Path) -> None:
                 await wait_until(
                     "(document.querySelector('.artifact-approval-bar')?.textContent || '').includes('Approve & Execute')"
                 )
+                no_clip = await eval_js(
+                    "(() => { const el = document.querySelector('.artifact-approval-bar');"
+                    " return Boolean(el) && el.scrollWidth <= el.clientWidth + 2; })()"
+                )
+                assert no_clip is True
                 await eval_js(
                     "Array.from(document.querySelectorAll('.artifact-approval-bar button'))"
                     ".find(b => (b.textContent || '').includes('Approve & Execute')).click()"

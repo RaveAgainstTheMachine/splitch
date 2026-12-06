@@ -3,6 +3,19 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.38.0] - 2026-12-06
+
+### UI/UX & Ergonomics Overhaul
+- **Single-Row Toolbar & `Controls` Popover (`dashboard/src/components/ChatTab.tsx`, `dashboard/src/styles/chat.css`):**
+  - Consolidated `Tools`, `Swarm`, `Auto-Approve`, and `Export Markdown` into a compact **`Controls`** popover so `.chat-toolbar` stays single-row and uncluttered.
+  - Auto-collapses the left sidebar on viewports `< 1500px` when switching to `Split` or `Tile` so every pane retains comfortable reading width.
+- **Symmetrical Peer Split/Tile Panes & Markdown Rendering (`dashboard/src/components/chat/SecondaryChatPane.tsx`, `ChatTab.tsx`):**
+  - Added `ReactMarkdown` + `remarkGfm` rendering to `SecondaryChatPane`, upgraded its header to a clean 2-row layout (eliminating truncated dropdowns), and added a matching `.chat-pane-primary__head` on Pane 0 when `Split` or `Tile` is active.
+- **Artifact Drawer Proportions, 3-Tier Surfaces & Calm Status Pill (`ArtifactPane.tsx`, `App.tsx`, `chat.css`):**
+  - Fixed `.artifact-approval-bar` flex-wrap + `minWidth: 0` so `Request Changes` never clips, constrained `ArtifactPane` default width to `400px` with refined markdown heading scale (`1.15rem` h1), centered `780px` reading canvas in `Single` mode, and added a 2.5s `CONNECTING` WebSocket grace period before showing `RECONNECTING`.
+- **Flagship Screenshot Refresh (`scripts/capture-screenshots.py`, `docs/assets/screenshots/`):**
+  - Added `/ws/status` WebSocket support in `capture-screenshots.py` and refreshed `chat-preview.png`, `workspace-git.png`, and `settings-agent.png` at `1440×900`.
+
 ## [0.37.4] - 2026-12-06
 
 ### Security & Polish

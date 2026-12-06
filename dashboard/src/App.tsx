@@ -67,6 +67,12 @@ function fmtUptime(seconds: number): string {
 export default function App() {
   const [snapshot, setSnapshot] = useState<DashboardSnapshot | null>(null);
   const [wsConnected, setWsConnected] = useState(false);
+  const [wsGraceElapsed, setWsGraceElapsed] = useState(false);
+
+  useEffect(() => {
+    const t = window.setTimeout(() => setWsGraceElapsed(true), 2500);
+    return () => window.clearTimeout(t);
+  }, []);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<TabId>("chat");
@@ -541,14 +547,14 @@ export default function App() {
           <button
             type="button"
             className={`endpoint-pill endpoint-pill--btn status-pill ${
-              wsConnected ? "status-pill--ok" : "status-pill--warn"
+              wsConnected ? "status-pill--ok" : wsGraceElapsed ? "status-pill--warn" : ""
             }`}
             onClick={() => openSettings("clients")}
             title="Connect CLI agents, IDEs & SDKs (/v1)"
           >
             <span className="status-pill__dot" aria-hidden="true" />
             <strong className="status-pill__state">
-              {wsConnected ? "LIVE" : "RECONNECTING"}
+              {wsConnected ? "LIVE" : wsGraceElapsed ? "RECONNECTING" : "CONNECTING"}
             </strong>
             <span className="status-pill__host">
               <span className="status-pill__sep">•</span>
