@@ -33,6 +33,7 @@ export function MemoryDrawer({
   const [query, setQuery] = useState("");
   const [scopeFilter, setScopeFilter] = useState<"all" | "global" | "project" | "chat">("all");
   const [kindFilter, setKindFilter] = useState<string>("all");
+  const [staleOnly, setStaleOnly] = useState(false);
 
   const [newContent, setNewContent] = useState("");
   const [newScope, setNewScope] = useState<"project" | "global" | "chat">("project");
@@ -56,9 +57,10 @@ export function MemoryDrawer({
     setError(null);
     try {
       const params = new URLSearchParams();
-      if (query.trim()) params.set("q", query.trim());
+      if (query.trim() && !staleOnly) params.set("q", query.trim());
       if (scopeFilter !== "all") params.set("scope", resolveScopeString(scopeFilter));
       if (kindFilter !== "all") params.set("kind", kindFilter);
+      if (staleOnly) params.set("stale_only", "true");
       const res = await fetch(`/api/memories?${params.toString()}`);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = (await res.json()) as MemorySearchResponse;
@@ -68,7 +70,7 @@ export function MemoryDrawer({
     } finally {
       setLoading(false);
     }
-  }, [query, scopeFilter, kindFilter, resolveScopeString]);
+  }, [query, scopeFilter, kindFilter, staleOnly, resolveScopeString]);
 
   useEffect(() => {
     void fetchMemories();
@@ -224,6 +226,33 @@ export function MemoryDrawer({
             </option>
           ))}
         </select>
+        <button
+          type="button"
+          className={`btn btn--sm ${staleOnly ? "btn--accent" : "btn--ghost"}`}
+          aria-pressed={staleOnly}
+          onClick={() => setStaleOnly((v) => !v)}
+          title="Show unused auto-distilled memories older than 60 days"
+        >
+          Unused / Stale
+        </button>
+        {staleOnly && items.length > 0 && (
+          <button
+            type="button"
+            className="btn btn--sm btn--danger"
+            onClick={() => {
+              void (async () => {
+                const params = new URLSearchParams();
+                if (scopeFilter !== "all") params.set("scope", resolveScopeString(scopeFilter));
+                const res = await fetch(`/api/memories/stale?${params.toString()}`, {
+                  method: "DELETE"
+                });
+                if (res.ok) await fetchMemories();
+              })();
+            }}
+          >
+            <Trash2 size={11} aria-hidden="true" /> Purge Stale
+          </button>
+        )}
       </div>
 
       <form onSubmit={handleCreate} style={{ display: "flex", flexWrap: "wrap", gap: "0.4rem" }}>
@@ -295,6 +324,9 @@ export function MemoryDrawer({
                 <div style={{ display: "flex", gap: "0.35rem", flexWrap: "wrap", alignItems: "center" }}>
                   <span className={`pill ${m.kind === "core" ? "pill--accent" : ""}`}>{m.kind}</span>
                   <span className="pill">{m.scope}</span>
+                  {m.source && m.source !== "user" && (
+                    <span className="pill">{m.source}</span>
+                  )}
                   <span className="muted" style={{ fontSize: "0.72rem" }}>
                     {m.hit_count} hits
                   </span>

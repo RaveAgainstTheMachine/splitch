@@ -18,6 +18,9 @@ max_parallel_agents = 3
 auto_compact_threshold = 0.80
 thinking_display = "collapsed"       # "collapsed" | "expanded" | "hidden"
 completion_notifications = false
+memory_auto_extract = true
+memory_extract_model = "fast"
+memory_max_recall_tokens = 800
 
 [guards]
 # Automatically yield discrete-GPU nodes when non-LLM apps (games, renders) exceed this VRAM

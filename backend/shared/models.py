@@ -586,12 +586,14 @@ class CompactResponse(BaseModel):
 
 MemoryKind = Literal["core", "fact", "decision", "gotcha", "preference"]
 MemoryMode = Literal["off", "read_only", "read_write"]
+MemorySource = Literal["user", "agent", "auto_distill"]
 
 
 class MemoryRecord(BaseModel):
     id: str
     scope: str = "global"
     kind: MemoryKind = "fact"
+    source: MemorySource = "user"
     content: str
     tags: list[str] = Field(default_factory=list)
     file_refs: list[str] = Field(default_factory=list)
@@ -607,6 +609,7 @@ class MemoryRecord(BaseModel):
 class MemoryCreateRequest(BaseModel):
     scope: str = "global"
     kind: MemoryKind = "fact"
+    source: MemorySource = "user"
     content: str
     tags: list[str] = Field(default_factory=list)
     file_refs: list[str] = Field(default_factory=list)
@@ -986,6 +989,9 @@ class RuntimeSettings(BaseModel):
     auto_compact_threshold: float = 0.80
     thinking_display: ThinkingDisplay = "collapsed"
     completion_notifications: bool = False
+    memory_auto_extract: bool = True
+    memory_extract_model: str = "fast"
+    memory_max_recall_tokens: int = 800
 
 
 class RuntimeSettingsPatch(BaseModel):
@@ -1013,6 +1019,9 @@ class RuntimeSettingsPatch(BaseModel):
     auto_compact_threshold: float | None = Field(default=None, ge=0.50, le=0.95)
     thinking_display: ThinkingDisplay | None = None
     completion_notifications: bool | None = None
+    memory_auto_extract: bool | None = None
+    memory_extract_model: str | None = None
+    memory_max_recall_tokens: int | None = Field(default=None, ge=200, le=4000)
 
 
 SecretKeyName = Literal["brave_api_key", "tavily_api_key", "hf_token"]

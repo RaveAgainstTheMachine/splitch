@@ -194,7 +194,46 @@ export function AgentChatSettingsPane({
                 }
               />
             </label>
+            <label className="media-field">
+              <span>Memory Extract Model Alias</span>
+              <input
+                type="text"
+                value={settings.memory_extract_model ?? "fast"}
+                onChange={(e) =>
+                  setSettings({ ...settings, memory_extract_model: e.target.value })
+                }
+                placeholder="fast"
+              />
+            </label>
+            <label className="media-field">
+              <span>Max Pre-Turn Recall Tokens</span>
+              <input
+                type="number"
+                min={200}
+                max={4000}
+                step={100}
+                value={settings.memory_max_recall_tokens ?? 800}
+                onChange={(e) =>
+                  setSettings({
+                    ...settings,
+                    memory_max_recall_tokens: Number(e.target.value)
+                  })
+                }
+              />
+            </label>
           </div>
+
+          <label className="gaming-toggle">
+            <input
+              type="checkbox"
+              {...({ switch: "" } as Record<string, string>)}
+              checked={settings.memory_auto_extract ?? true}
+              onChange={(e) =>
+                setSettings({ ...settings, memory_auto_extract: e.target.checked })
+              }
+            />
+            <span>Auto-distill long-term memories on idle &amp; compaction</span>
+          </label>
 
           <label className="media-field">
             <span>Shell Allowlist (comma-separated prefixes for Turbo Safe)</span>

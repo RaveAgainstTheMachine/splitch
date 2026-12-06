@@ -21,6 +21,7 @@ from backend.shared.models import (
     MemoryCreateRequest,
     MemoryKind,
     MemoryRecord,
+    MemorySource,
     MemoryUpdateRequest,
 )
 
@@ -37,6 +38,7 @@ _SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
 )
 
 _VALID_KINDS: set[str] = {"core", "fact", "decision", "gotcha", "preference"}
+_VALID_SOURCES: set[str] = {"user", "agent", "auto_distill"}
 
 
 def redact_secrets(text: str) -> str:
@@ -158,6 +160,7 @@ class MemoryStore:
                     id TEXT PRIMARY KEY,
                     scope TEXT NOT NULL,
                     kind TEXT NOT NULL,
+                    source TEXT NOT NULL DEFAULT 'user',
                     content TEXT NOT NULL,
                     tags_json TEXT NOT NULL DEFAULT '[]',
                     file_refs_json TEXT NOT NULL DEFAULT '[]',
@@ -205,6 +208,14 @@ class MemoryStore:
                 );
                 """
             )
+            cols = {
+                str(r["name"])
+                for r in conn.execute("PRAGMA table_info(memories)").fetchall()
+            }
+            if "source" not in cols:
+                conn.execute(
+                    "ALTER TABLE memories ADD COLUMN source TEXT NOT NULL DEFAULT 'user'"
+                )
         if sys.platform != "win32":
             with contextlib.suppress(OSError):
                 self.db_path.chmod(0o600)
@@ -213,10 +224,13 @@ class MemoryStore:
     def _row_to_record(row: sqlite3.Row) -> MemoryRecord:
         raw_kind = str(row["kind"] or "fact")
         kind: MemoryKind = raw_kind if raw_kind in _VALID_KINDS else "fact"  # type: ignore[assignment]
+        raw_source = str(dict(row).get("source") or "user")
+        source: MemorySource = raw_source if raw_source in _VALID_SOURCES else "user"  # type: ignore[assignment]
         return MemoryRecord(
             id=row["id"],
             scope=row["scope"],
             kind=kind,
+            source=source,
             content=row["content"],
             tags=json.loads(row["tags_json"] or "[]"),
             file_refs=json.loads(row["file_refs_json"] or "[]"),
@@ -242,18 +256,20 @@ class MemoryStore:
         file_refs = [str(f).strip() for f in req.file_refs if str(f).strip()][:16]
         importance = max(0.0, min(1.0, float(req.importance)))
         confidence = max(0.0, min(1.0, float(req.confidence)))
+        source = req.source if req.source in _VALID_SOURCES else "user"
         with self._connect() as conn:
             conn.execute(
                 """
                 INSERT INTO memories
-                (id, scope, kind, content, tags_json, file_refs_json, source_conv_id,
+                (id, scope, kind, source, content, tags_json, file_refs_json, source_conv_id,
                  importance, confidence, hit_count, created_at, updated_at, last_accessed_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
                 """,
                 (
                     mem_id,
                     scope,
                     req.kind,
+                    source,
                     content,
                     json.dumps(tags),
                     json.dumps(file_refs),
@@ -322,6 +338,8 @@ class MemoryStore:
         scope: str | None = None,
         scopes: list[str] | None = None,
         kind: str | None = None,
+        stale_only: bool = False,
+        stale_days: float = 60.0,
         limit: int = 100,
     ) -> list[MemoryRecord]:
         clauses: list[str] = []
@@ -336,6 +354,10 @@ class MemoryStore:
         if kind:
             clauses.append("kind = ?")
             params.append(kind)
+        if stale_only:
+            cutoff = time.time() - max(0.0, float(stale_days)) * 86400.0
+            clauses.append("source = 'auto_distill' AND hit_count = 0 AND last_accessed_at <= ?")
+            params.append(cutoff)
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         lim = max(1, min(500, int(limit)))
         with self._connect() as conn:
@@ -344,6 +366,65 @@ class MemoryStore:
                 (*params, lim),
             ).fetchall()
             return [self._row_to_record(r) for r in rows]
+
+    def delete_stale_memories(
+        self,
+        *,
+        scope: str | None = None,
+        stale_days: float = 60.0,
+    ) -> int:
+        cutoff = time.time() - max(0.0, float(stale_days)) * 86400.0
+        clauses = ["source = 'auto_distill'", "hit_count = 0", "last_accessed_at <= ?"]
+        params: list[Any] = [cutoff]
+        if scope:
+            clauses.append("scope = ?")
+            params.append(scope)
+        with self._connect() as conn:
+            cur = conn.execute(f"DELETE FROM memories WHERE {' AND '.join(clauses)}", params)
+            return int(cur.rowcount or 0)
+
+    def search_by_file_ref(
+        self,
+        scopes: list[str],
+        rel_path: str,
+        *,
+        limit: int = 3,
+    ) -> list[MemoryRecord]:
+        norm_target = rel_path.replace("\\", "/").strip().lstrip("./")
+        if not norm_target or not scopes:
+            return []
+        target_name = Path(norm_target).name
+        placeholders = ",".join("?" for _ in scopes)
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT * FROM memories
+                WHERE scope IN ({placeholders})
+                  AND kind IN ('gotcha', 'decision')
+                  AND file_refs_json != '[]'
+                ORDER BY importance DESC, updated_at DESC
+                LIMIT 100
+                """,
+                scopes,
+            ).fetchall()
+        matched: list[MemoryRecord] = []
+        for row in rows:
+            rec = self._row_to_record(row)
+            for ref in rec.file_refs:
+                norm_ref = ref.replace("\\", "/").strip().lstrip("./")
+                if not norm_ref:
+                    continue
+                if (
+                    norm_ref == norm_target
+                    or norm_target.endswith(f"/{norm_ref}")
+                    or norm_ref.endswith(f"/{norm_target}")
+                    or ("/" not in norm_ref and norm_ref == target_name)
+                ):
+                    matched.append(rec)
+                    break
+            if len(matched) >= max(1, min(10, int(limit))):
+                break
+        return matched
 
     def list_core_memories(
         self, scopes: list[str], *, char_budget: int = 4000
@@ -547,6 +628,8 @@ class MemoryStore:
             r_vec = (1.0 / (k_rrf + vec_ranks[mid])) / max_rrf if mid in vec_ranks else 0.0
             age_days = max(0.0, (now - rec.last_accessed_at) / 86400.0)
             decay = rec.importance * math.exp(-age_days / 30.0) * (1.0 + 0.1 * min(rec.hit_count, 10))
+            if rec.source == "auto_distill" and rec.hit_count == 0 and age_days >= 60.0:
+                decay *= 0.25
             score = 0.45 * r_fts + 0.45 * r_vec + 0.10 * min(1.5, decay)
             scored.append((rec, round(score, 4)))
 

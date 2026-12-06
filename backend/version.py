@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-__version__ = "0.30.0"
+__version__ = "0.31.0"
 
 SEMVER_RE = re.compile(
     r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"

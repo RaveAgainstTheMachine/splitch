@@ -55,6 +55,7 @@ from backend.router.chat_mcp import (
 )
 from backend.router.chat_store import ChatStore
 from backend.router.media_api import MediaService
+from backend.router.memory_distiller import MemoryDistillScheduler
 from backend.router.memory_store import MemoryStore
 from backend.router.policy import resolve_route
 from backend.router.swarm import SwarmManager
@@ -94,6 +95,7 @@ def build_chat_router(
     router = APIRouter(prefix="/api/chat", tags=["chat"])
     store = ChatStore(data_dir / "chats.db")
     mem_store = memory_store or MemoryStore(data_dir / "chats.db")
+    distill_scheduler = MemoryDistillScheduler()
     scopes_file = data_dir / "workspace_scopes.json"
     pending_approvals: dict[str, asyncio.Future[bool]] = {}
     swarm_mgr = SwarmManager(
@@ -258,7 +260,11 @@ def build_chat_router(
         if not conv:
             raise HTTPException(status_code=404, detail="Conversation not found")
         return await run_compaction(
-            cluster, store, conv, keep_recent=max(2, min(keep_recent, 12))
+            cluster,
+            store,
+            conv,
+            keep_recent=max(2, min(keep_recent, 12)),
+            memory_store=mem_store,
         )
 
     @router.delete("/conversations/{conv_id}/compact", response_model=ConversationSummary)
@@ -380,6 +386,7 @@ def build_chat_router(
                     effective_requested_model = "heavy"
 
             seen_tool_calls: dict[str, int] = {}
+            seen_file_memories: set[str] = set()
             consecutive_loop_guards = 0
             disable_tools_next_round = False
 
@@ -573,7 +580,11 @@ def build_chat_router(
                                             compacted_on_overflow = True
                                             try:
                                                 c_res = await run_compaction(
-                                                    cluster, store, active_conv, keep_recent=6
+                                                    cluster,
+                                                    store,
+                                                    active_conv,
+                                                    keep_recent=6,
+                                                    memory_store=mem_store,
                                                 )
                                                 if c_res.compacted:
                                                     refreshed = await asyncio.to_thread(
@@ -590,6 +601,7 @@ def build_chat_router(
                                                         skills_dir=skills_dir,
                                                         scopes_file=scopes_file,
                                                         media_service=media_service,
+                                                        memory_store=mem_store,
                                                     )
                                                     openai_msgs = rebuilt_turn.openai_msgs
                                                     req_body["messages"] = openai_msgs
@@ -1183,6 +1195,38 @@ def build_chat_router(
                                     tool_ok = False
                                     tool_output = f"Agent tool call failed: {exc}"
 
+                        if (
+                            tool_ok
+                            and t_name in ("read_file", "edit_file", "write_file")
+                            and active_conv.memory_mode != "off"
+                        ):
+                            rel_path = str(parsed_args.get("path") or "").strip()
+                            if rel_path:
+                                ws_key = norm_ws_key(active_conv.workspace_subpath)
+                                file_mems = await asyncio.to_thread(
+                                    mem_store.search_by_file_ref,
+                                    ["global", f"project:{ws_key}"],
+                                    rel_path,
+                                    limit=3,
+                                )
+                                fresh_mems = [
+                                    m for m in file_mems if m.id not in seen_file_memories
+                                ]
+                                if fresh_mems:
+                                    for m in fresh_mems:
+                                        seen_file_memories.add(m.id)
+                                    footer_lines = [
+                                        f"- [{m.id}] ({m.kind}) {m.content[:180]}"
+                                        for m in fresh_mems[:3]
+                                    ]
+                                    tool_output = (
+                                        f"{tool_output}\n\n[FILE MEMORY]\n"
+                                        + "\n".join(footer_lines)
+                                    )
+                                    await asyncio.to_thread(
+                                        mem_store.touch_hits, [m.id for m in fresh_mems]
+                                    )
+
                         tool_msg = ChatMessageRecord(
                             id=uuid.uuid4().hex[:12],
                             conversation_id=conv_id,
@@ -1247,6 +1291,20 @@ def build_chat_router(
             finally:
                 if active_swarm_run is not None:
                     await swarm_mgr.cancel_run(active_swarm_run.id)
+                if (
+                    active_conv.memory_mode == "read_write"
+                    and cluster.config.router.memory_auto_extract
+                ):
+                    with contextlib.suppress(Exception):
+                        cur_msgs = await asyncio.to_thread(store.list_messages, conv_id)
+                        distill_scheduler.schedule_idle(
+                            cluster=cluster,
+                            chat_store=store,
+                            memory_store=mem_store,
+                            conv_id=conv_id,
+                            current_msg_count=len(cur_msgs),
+                            delay_s=45.0,
+                        )
 
         return StreamingResponse(
             _event_stream(),

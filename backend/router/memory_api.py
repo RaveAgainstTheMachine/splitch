@@ -36,10 +36,11 @@ def build_memory_router(
         scope: str | None = None,
         kind: str | None = None,
         q: str = "",
+        stale_only: bool = False,
         limit: int = 100,
     ) -> MemorySearchResponse:
         query = q.strip()
-        if query:
+        if query and not stale_only:
             scopes = [scope] if scope else None
             emb = await compute_embedding(cluster, query)
             scored = await asyncio.to_thread(
@@ -54,7 +55,11 @@ def build_memory_router(
                 items = [m for m in items if m.kind == kind]
             return MemorySearchResponse(query=query, items=items)
         items = await asyncio.to_thread(
-            mem_store.list_memories, scope=scope, kind=kind, limit=limit
+            mem_store.list_memories,
+            scope=scope,
+            kind=kind,
+            stale_only=stale_only,
+            limit=limit,
         )
         return MemorySearchResponse(query="", items=items)
 
@@ -83,6 +88,13 @@ def build_memory_router(
             raise HTTPException(status_code=404, detail="Memory not found")
         return updated
 
+    @router.delete("/memories/stale")
+    async def purge_stale_memories(scope: str | None = None) -> dict:
+        deleted_count = await asyncio.to_thread(
+            mem_store.delete_stale_memories, scope=scope
+        )
+        return {"ok": True, "deleted_count": deleted_count}
+
     @router.delete("/memories/{memory_id}")
     async def delete_memory(memory_id: str) -> dict:
         deleted = await asyncio.to_thread(mem_store.delete_memory, memory_id)
@@ -91,6 +103,7 @@ def build_memory_router(
         return {"ok": True, "deleted": memory_id}
 
     @router.get("/memories/export", response_class=PlainTextResponse)
+    @router.post("/memories/export-markdown", response_class=PlainTextResponse)
     async def export_memories(scope: str | None = None) -> PlainTextResponse:
         md = await asyncio.to_thread(mem_store.export_markdown, scope=scope)
         return PlainTextResponse(

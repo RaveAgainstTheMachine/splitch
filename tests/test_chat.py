@@ -760,6 +760,7 @@ def _run_compaction_against_loopback(
             primary_node="mac-1",
             primary_model="qwen-7b",
         )
+        cluster.config.router.memory_auto_extract = False
 
         @asynccontextmanager
         async def _lifespan(_app: FastAPI):

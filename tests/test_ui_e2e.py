@@ -130,6 +130,7 @@ def _build_test_spa_app(tmp_path: Path) -> tuple[FastAPI, dict]:
     from backend.router.memory_store import MemoryStore
 
     mem_store = MemoryStore(data_dir / "chats.db")
+    app.state.mem_store = mem_store
     app.include_router(build_chat_router(cluster, data_dir, skills_dir, memory_store=mem_store))
     app.include_router(build_memory_router(data_dir, store=mem_store, cluster=cluster))
     app.include_router(build_models_router(cluster, data_dir))
@@ -741,6 +742,108 @@ async def test_ui_confirm_delete_trash_bulk_and_pin_e2e(tmp_path: Path) -> None:
                 await wait_until(
                     "!(document.querySelector('dialog')?.textContent || '').includes('UI E2E Memory Fact')"
                 )
+
+                # Seed a stale auto_distill memory (>60d, 0 hits) + a fresh user memory, then test Unused / Stale & Purge Stale
+                from backend.shared.models import MemoryCreateRequest
+
+                stale_rec = app.state.mem_store.add_memory(
+                    MemoryCreateRequest(
+                        scope="global",
+                        kind="fact",
+                        source="auto_distill",
+                        content="Stale Auto Distill Memory E2E",
+                    )
+                )
+                fresh_rec = app.state.mem_store.add_memory(
+                    MemoryCreateRequest(
+                        scope="global",
+                        kind="fact",
+                        source="user",
+                        content="Fresh User Memory E2E",
+                    )
+                )
+                old_ts = time.time() - (75.0 * 86400.0)
+                with app.state.mem_store._connect() as conn:
+                    conn.execute(
+                        "UPDATE memories SET last_accessed_at = ? WHERE id = ?",
+                        (old_ts, stale_rec.id),
+                    )
+
+                # Toggle Unused / Stale on -> verifies stale_only=true fetch & Purge Stale button
+                await eval_js(
+                    "Array.from(document.querySelectorAll('dialog button'))"
+                    ".find(b => (b.textContent || '').includes('Unused / Stale')).click()"
+                )
+                await wait_until(
+                    "Array.from(document.querySelectorAll('dialog button'))"
+                    ".find(b => (b.textContent || '').includes('Unused / Stale'))"
+                    "?.getAttribute('aria-pressed') === 'true' && "
+                    "(document.querySelector('dialog')?.textContent || '').includes('Stale Auto Distill Memory E2E') && "
+                    "!(document.querySelector('dialog')?.textContent || '').includes('Fresh User Memory E2E')"
+                )
+                await wait_until(
+                    "Array.from(document.querySelectorAll('dialog button'))"
+                    ".some(b => (b.textContent || '').includes('Purge Stale'))"
+                )
+                await eval_js(
+                    "Array.from(document.querySelectorAll('dialog button'))"
+                    ".find(b => (b.textContent || '').includes('Purge Stale')).click()"
+                )
+                await wait_until(
+                    "!(document.querySelector('dialog')?.textContent || '').includes('Stale Auto Distill Memory E2E')"
+                )
+                # Toggle Unused / Stale off -> fresh user memory remains
+                await eval_js(
+                    "Array.from(document.querySelectorAll('dialog button'))"
+                    ".find(b => (b.textContent || '').includes('Unused / Stale')).click()"
+                )
+                await wait_until(
+                    "(document.querySelector('dialog')?.textContent || '').includes('Fresh User Memory E2E')"
+                )
+                assert app.state.mem_store.get_memory(stale_rec.id) is None
+                assert app.state.mem_store.get_memory(fresh_rec.id) is not None
+
+                # Close Context & Memory dialog and verify Settings -> Agent & Chat memory settings persist
+                await eval_js("document.querySelector('dialog[open] button[aria-label=\"Close\"]')?.click() || document.querySelector('dialog[open]')?.close()")
+                await wait_until("!document.querySelector('dialog[open]')")
+
+                await eval_js("document.querySelector('.endpoint-pill--btn').click()")
+                await wait_until("Boolean(document.querySelector('dialog.settings-dialog[open]'))")
+                await eval_js(
+                    "Array.from(document.querySelectorAll('.settings-nav__item'))"
+                    ".find(b => (b.textContent || '').includes('Agent & Chat')).click()"
+                )
+                await wait_until(
+                    "(document.querySelector('.settings-pane')?.textContent || '').includes('Memory Extract Model Alias')"
+                )
+                await eval_js(
+                    "(() => {"
+                    "  const lbls = Array.from(document.querySelectorAll('.settings-pane label'));"
+                    "  const setVal = (inp, val) => {"
+                    "    const desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');"
+                    "    desc.set.call(inp, val);"
+                    "    inp.dispatchEvent(new Event('input', { bubbles: true }));"
+                    "    inp.dispatchEvent(new Event('change', { bubbles: true }));"
+                    "  };"
+                    "  const aliasInp = lbls.find(l => l.textContent.includes('Memory Extract Model Alias')).querySelector('input');"
+                    "  const tokInp = lbls.find(l => l.textContent.includes('Max Pre-Turn Recall Tokens')).querySelector('input');"
+                    "  const autoChk = lbls.find(l => l.textContent.includes('Auto-distill long-term memories')).querySelector('input');"
+                    "  setVal(aliasInp, 'heavy');"
+                    "  setVal(tokInp, '1200');"
+                    "  if (autoChk.checked) autoChk.click();"
+                    "})()"
+                )
+                await eval_js(
+                    "Array.from(document.querySelectorAll('.settings-pane button'))"
+                    ".find(b => (b.textContent || '').includes('Save Agent Settings')).click()"
+                )
+                await wait_until(
+                    "(document.querySelector('dialog.settings-dialog')?.textContent || '').includes('Saved and applied live')"
+                )
+                persisted_settings = (await client.get(f"http://127.0.0.1:{port}/api/settings")).json()
+                assert persisted_settings["memory_extract_model"] == "heavy"
+                assert persisted_settings["memory_max_recall_tokens"] == 1200
+                assert persisted_settings["memory_auto_extract"] is False
         finally:
             chrome.terminate()
             try:

@@ -337,6 +337,7 @@ async def run_compaction(
     conv: ConversationSummary,
     *,
     keep_recent: int = 6,
+    memory_store: MemoryStore | None = None,
 ) -> CompactResponse:
     all_msgs = await asyncio.to_thread(store.list_messages, conv.id)
     uncompacted = [m for m in all_msgs if m.created_at > conv.compacted_through_ts]
@@ -354,6 +355,22 @@ async def run_compaction(
             estimated_tokens_after=est_before,
             detail="Conversation is already concise enough — fewer than 2 older turns to compact.",
         )
+
+    run_compaction_pre = getattr(cluster, "_pre_compact_distill_hook", None)
+    if memory_store is not None and conv.memory_mode == "read_write":
+        with contextlib.suppress(Exception):
+            from backend.router.memory_distiller import distill_conversation
+
+            await distill_conversation(
+                cluster,
+                store,
+                memory_store,
+                conv,
+                messages=older,
+                reason="pre_compact",
+            )
+    elif callable(run_compaction_pre):
+        await run_compaction_pre(conv, older)
 
     transcript_lines: list[str] = []
     if conv.compacted_summary.strip():
@@ -632,7 +649,9 @@ async def prepare_chat_turn(
             )
         )
         try:
-            c_res = await run_compaction(cluster, store, active_conv, keep_recent=6)
+            c_res = await run_compaction(
+                cluster, store, active_conv, keep_recent=6, memory_store=memory_store
+            )
             if c_res.compacted:
                 refreshed = await asyncio.to_thread(store.get_conversation, conv.id)
                 if refreshed:
@@ -677,11 +696,15 @@ async def prepare_chat_turn(
             )
             recalled_items: list[tuple[Any, float]] = []
             used_chars = 0
+            recall_char_budget = max(
+                800,
+                min(16000, int(cluster.config.router.memory_max_recall_tokens) * 4),
+            )
             for rec, sc in scored_hits:
                 if sc < 0.12:
                     continue
                 cost = len(rec.content) + 48
-                if recalled_items and used_chars + cost > 3200:
+                if recalled_items and used_chars + cost > recall_char_budget:
                     break
                 recalled_items.append((rec, sc))
                 used_chars += cost
@@ -966,6 +989,7 @@ async def execute_memory_tool(
                 MemoryCreateRequest(
                     scope=scope,
                     kind=kind,  # type: ignore[arg-type]
+                    source="agent",
                     content=content,
                     tags=tags,
                     file_refs=file_refs,

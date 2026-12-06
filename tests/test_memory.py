@@ -6,6 +6,7 @@ import asyncio
 import json
 import sqlite3
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -18,6 +19,11 @@ from backend.router.chat_api import ChatStore, build_chat_router
 from backend.router.chat_context import execute_memory_tool, prepare_chat_turn, run_compaction
 from backend.router.config import SplitchConfig
 from backend.router.memory_api import build_memory_router
+from backend.router.memory_distiller import (
+    MemoryDistillScheduler,
+    distill_conversation,
+    parse_distill_payload,
+)
 from backend.router.memory_store import (
     MemoryStore,
     cosine_similarity,
@@ -26,6 +32,7 @@ from backend.router.memory_store import (
     sanitize_fts_query,
     unpack_vector,
 )
+from backend.router.settings_api import build_settings_router
 from backend.router.telemetry import ClusterState
 from backend.shared.models import (
     AliasConfig,
@@ -941,4 +948,869 @@ def test_patch_memory_refreshes_embedding_via_loopback_embed(tmp_path: Path) -> 
         srv.shutdown()
         srv.server_close()
         th.join(timeout=2.0)
+
+
+def test_parse_distill_payload_edge_cases() -> None:
+    assert parse_distill_payload("") == []
+    assert parse_distill_payload("not json at all") == []
+    assert parse_distill_payload('{"content": "not a list"}') == []
+
+    # Extracts fenced JSON and caps at 3 dict items, skipping non-dict entries
+    fenced = (
+        "Here are the extracted memories:\n"
+        "```json\n"
+        "[\n"
+        '  "invalid-string-entry",\n'
+        '  {"content": "Fact one", "confidence": 0.9},\n'
+        '  {"content": "Fact two", "confidence": 0.85},\n'
+        '  {"content": "Fact three", "confidence": 0.8},\n'
+        '  {"content": "Fact four should be capped", "confidence": 0.99}\n'
+        "]\n"
+        "```\n"
+    )
+    parsed = parse_distill_payload(fenced)
+    assert len(parsed) == 3
+    assert [p["content"] for p in parsed] == ["Fact one", "Fact two", "Fact three"]
+
+    # Extracts bare JSON array surrounded by prose without fences
+    prose = 'Summary:\n[{"content": "Prose array fact", "confidence": 0.8}]\nDone.'
+    assert parse_distill_payload(prose) == [{"content": "Prose array fact", "confidence": 0.8}]
+
+
+def test_distill_conversation_filters_redacts_and_supersedes_via_loopback(tmp_path: Path) -> None:
+    db = tmp_path / "chats.db"
+    store = ChatStore(db)
+    ms = MemoryStore(db)
+
+    old_active = ms.add_memory(
+        MemoryCreateRequest(
+            scope="project:ai_orchestrator",
+            kind="decision",
+            content="Use port 8000 for local router.",
+            importance=0.8,
+        )
+    )
+    unrelated_scope = ms.add_memory(
+        MemoryCreateRequest(
+            scope="project:other_repo",
+            kind="decision",
+            content="Other repo invariant must never be deleted by supersedes_id.",
+            importance=0.9,
+        )
+    )
+
+    conv = store.create_conversation(
+        ConversationCreate(
+            model="auto",
+            workspace_subpath="ai_orchestrator",
+            memory_mode="read_write",
+        )
+    )
+    for idx in range(4):
+        store.add_message(
+            ChatMessageRecord(
+                id=f"dmsg{idx}",
+                conversation_id=conv.id,
+                role="user" if idx % 2 == 0 else "assistant",
+                content=f"Turn {idx}: router runs on 8080 and uses app.py",
+                created_at=float(idx + 1),
+            )
+        )
+
+    calls: list[dict] = []
+    llm_items = [
+        {
+            "content": "Low confidence speculative note.",
+            "kind": "fact",
+            "scope": "project",
+            "confidence": 0.69,
+            "supersedes_id": old_active.id,
+        },
+        {
+            "content": "Router listens on port 8080 with token sk-1234567890abcdef1234 and ghp_abcdef1234567890abcd and Bearer tok_1234567890abcdef1234",
+            "kind": "decision",
+            "scope": "project",
+            "tags": ["router", "port"],
+            "file_refs": ["backend/router/app.py"],
+            "confidence": 0.92,
+            "supersedes_id": old_active.id,
+        },
+        {
+            "content": "Boundary confidence 0.70 must be kept.",
+            "kind": "gotcha",
+            "scope": "global",
+            "confidence": 0.70,
+            "supersedes_id": unrelated_scope.id,
+        },
+    ]
+
+    class _DistillHandler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            calls.append(body)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            reply = "```json\n" + json.dumps(llm_items) + "\n```"
+            self.wfile.write(
+                json.dumps({"choices": [{"message": {"content": reply}}]}).encode("utf-8")
+            )
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _DistillHandler)
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    try:
+        cluster = ClusterState(SplitchConfig())
+        cluster._proxy_client = httpx.AsyncClient()
+        cluster.nodes["mac"] = NodeStatus(
+            node_id="mac",
+            display_name="Mac",
+            role="unified",
+            agent_url="http://127.0.0.1:8091",
+            engine_url=f"http://{srv.server_address[0]}:{srv.server_address[1]}",
+            online=True,
+            telemetry=NodeTelemetry(
+                node_id="mac",
+                role="unified",
+                platform="darwin",
+                timestamp=1.0,
+                engine="mlx-lm",
+                engine_healthy=True,
+                models=[LoadedModel(id="fast-qwen", status="loaded")],
+            ),
+        )
+        cluster.aliases["fast"] = AliasConfig(
+            alias="fast", task_kind="chat", primary_node="mac", primary_model="fast-qwen"
+        )
+
+        saved = asyncio.run(
+            distill_conversation(cluster, store, ms, conv, reason="idle")
+        )
+        assert len(calls) == 1
+        assert calls[0]["model"] == "fast-qwen"
+        assert len(saved) == 2
+
+        # Confidence < 0.70 dropped; 0.70 and 0.92 kept; source is auto_distill
+        contents = [r.content for r in saved]
+        assert not any("speculative" in c for c in contents)
+        assert any("Boundary confidence 0.70" in c for c in contents)
+        port_rec = next(r for r in saved if "port 8080" in r.content)
+        assert port_rec.source == "auto_distill"
+        assert port_rec.kind == "decision"
+        assert port_rec.scope == "project:ai_orchestrator"
+        assert port_rec.file_refs == ["backend/router/app.py"]
+
+        # Secrets stripped before persistence
+        for secret in (
+            "sk-1234567890abcdef1234",
+            "ghp_abcdef1234567890abcd",
+            "tok_1234567890abcdef1234",
+        ):
+            assert secret not in port_rec.content
+        assert port_rec.content.count("[REDACTED_SECRET]") == 3
+
+        # supersedes_id deleted contradicted memory in active scope, NOT unrelated scope
+        assert ms.get_memory(old_active.id) is None
+        assert ms.get_memory(unrelated_scope.id) is not None
+
+        # Guards: memory_auto_extract=False and read_only/off make zero HTTP calls
+        calls_before = len(calls)
+        cluster.config.router.memory_auto_extract = False
+        assert asyncio.run(distill_conversation(cluster, store, ms, conv)) == []
+        cluster.config.router.memory_auto_extract = True
+
+        conv_ro = store.create_conversation(
+            ConversationCreate(model="auto", workspace_subpath="ai_orchestrator", memory_mode="read_only")
+        )
+        store.add_message(
+            ChatMessageRecord(
+                id="ro1",
+                conversation_id=conv_ro.id,
+                role="user",
+                content="Should not distill",
+                created_at=1.0,
+            )
+        )
+        assert asyncio.run(distill_conversation(cluster, store, ms, conv_ro)) == []
+        assert len(calls) == calls_before
+        asyncio.run(cluster.proxy_client.aclose())
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        th.join(timeout=2.0)
+
+
+def test_memory_distill_scheduler_debounce_threshold_and_shutdown(tmp_path: Path) -> None:
+    db = tmp_path / "chats.db"
+    store = ChatStore(db)
+    ms = MemoryStore(db)
+    conv = store.create_conversation(
+        ConversationCreate(model="auto", workspace_subpath="ai_orchestrator", memory_mode="read_write")
+    )
+    for idx in range(4):
+        store.add_message(
+            ChatMessageRecord(
+                id=f"smsg{idx}",
+                conversation_id=conv.id,
+                role="user" if idx % 2 == 0 else "assistant",
+                content=f"Scheduler message {idx}",
+                created_at=float(idx + 1),
+            )
+        )
+
+    distill_calls = 0
+
+    class _SchedHandler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            nonlocal distill_calls
+            distill_calls += 1
+            length = int(self.headers.get("Content-Length") or 0)
+            self.rfile.read(length)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            payload = [
+                {
+                    "content": "Debounced idle distillation succeeded cleanly.",
+                    "kind": "fact",
+                    "scope": "project",
+                    "confidence": 0.9,
+                }
+            ]
+            self.wfile.write(
+                json.dumps({"choices": [{"message": {"content": json.dumps(payload)}}]}).encode(
+                    "utf-8"
+                )
+            )
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _SchedHandler)
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    try:
+        cluster = ClusterState(SplitchConfig())
+        cluster._proxy_client = httpx.AsyncClient()
+        cluster.nodes["mac"] = NodeStatus(
+            node_id="mac",
+            display_name="Mac",
+            role="unified",
+            agent_url="http://127.0.0.1:8091",
+            engine_url=f"http://{srv.server_address[0]}:{srv.server_address[1]}",
+            online=True,
+            telemetry=NodeTelemetry(
+                node_id="mac",
+                role="unified",
+                platform="darwin",
+                timestamp=1.0,
+                engine="mlx-lm",
+                engine_healthy=True,
+                models=[LoadedModel(id="fast-qwen", status="loaded")],
+            ),
+        )
+        cluster.aliases["fast"] = AliasConfig(
+            alias="fast", task_kind="chat", primary_node="mac", primary_model="fast-qwen"
+        )
+
+        async def _exercise() -> None:
+            sched = MemoryDistillScheduler()
+            # Fewer than 4 new messages -> must not schedule
+            assert (
+                sched.schedule_idle(
+                    cluster=cluster,
+                    chat_store=store,
+                    memory_store=ms,
+                    conv_id=conv.id,
+                    current_msg_count=3,
+                    delay_s=0.05,
+                )
+                is False
+            )
+            assert sched._tasks == {}
+
+            # Rapid consecutive calls -> debounced so only ONE distillation executes
+            assert (
+                sched.schedule_idle(
+                    cluster=cluster,
+                    chat_store=store,
+                    memory_store=ms,
+                    conv_id=conv.id,
+                    current_msg_count=4,
+                    delay_s=0.12,
+                )
+                is True
+            )
+            assert (
+                sched.schedule_idle(
+                    cluster=cluster,
+                    chat_store=store,
+                    memory_store=ms,
+                    conv_id=conv.id,
+                    current_msg_count=4,
+                    delay_s=0.06,
+                )
+                is True
+            )
+            await asyncio.sleep(0.25)
+            assert distill_calls == 1
+            assert sched._last_count[conv.id] == 4
+            assert len(ms.list_memories(scope="project:ai_orchestrator")) == 1
+
+            # Subsequent call with same msg_count (< 4 delta) returns False
+            assert (
+                sched.schedule_idle(
+                    cluster=cluster,
+                    chat_store=store,
+                    memory_store=ms,
+                    conv_id=conv.id,
+                    current_msg_count=7,
+                    delay_s=0.05,
+                )
+                is False
+            )
+
+            # Long-delayed scheduled task cancels cleanly on shutdown()
+            assert (
+                sched.schedule_idle(
+                    cluster=cluster,
+                    chat_store=store,
+                    memory_store=ms,
+                    conv_id=conv.id,
+                    current_msg_count=8,
+                    delay_s=60.0,
+                )
+                is True
+            )
+            assert conv.id in sched._tasks
+            await sched.shutdown()
+            assert sched._tasks == {}
+            assert distill_calls == 1
+            await cluster.proxy_client.aclose()
+
+        asyncio.run(_exercise())
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        th.join(timeout=2.0)
+
+
+def test_run_compaction_triggers_pre_compact_distillation(tmp_path: Path) -> None:
+    seen_prompts: list[str] = []
+
+    class _CompactDistillHandler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            sys_prompt = str((body.get("messages") or [{}])[0].get("content") or "")
+            user_prompt = str((body.get("messages") or [{}, {}])[1].get("content") or "")
+            seen_prompts.append(user_prompt)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            if "JSON array" in sys_prompt:
+                content = json.dumps(
+                    [
+                        {
+                            "content": "Pre-compaction hook preserved SQLite WAL rule.",
+                            "kind": "gotcha",
+                            "scope": "project",
+                            "confidence": 0.91,
+                        }
+                    ]
+                )
+            else:
+                content = (
+                    "## Active Goal\nVerify pre-compact\n\n"
+                    "## Confirmed Facts & Paths\n- backend/router/chat_context.py\n\n"
+                    "## Failed Approaches (DO NOT RETRY)\n- None\n\n"
+                    "## Files Modified / Inspected\n- chat_context.py\n\n"
+                    "## Open Next Steps\n- Done"
+                )
+            self.wfile.write(
+                json.dumps({"choices": [{"message": {"content": content}}]}).encode("utf-8")
+            )
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _CompactDistillHandler)
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    try:
+        cluster = ClusterState(SplitchConfig())
+        cluster._proxy_client = httpx.AsyncClient()
+        cluster.nodes["pc"] = NodeStatus(
+            node_id="pc",
+            display_name="PC",
+            role="gpu",
+            agent_url="http://127.0.0.1:8090",
+            engine_url=f"http://{srv.server_address[0]}:{srv.server_address[1]}",
+            online=True,
+            telemetry=NodeTelemetry(
+                node_id="pc",
+                role="gpu",
+                platform="linux",
+                timestamp=1.0,
+                engine="llama-server",
+                engine_healthy=True,
+                models=[LoadedModel(id="qwen3.8", status="loaded")],
+            ),
+        )
+        cluster.aliases["fast"] = AliasConfig(
+            alias="fast", task_kind="chat", primary_node="pc", primary_model="qwen3.8"
+        )
+        cluster.aliases["heavy"] = AliasConfig(
+            alias="heavy", task_kind="chat", primary_node="pc", primary_model="qwen3.8"
+        )
+
+        db = tmp_path / "chats.db"
+        store = ChatStore(db)
+        ms = MemoryStore(db)
+        conv = store.create_conversation(
+            ConversationCreate(
+                model="heavy",
+                workspace_subpath="ai_orchestrator",
+                memory_mode="read_write",
+            )
+        )
+        for idx in range(10):
+            store.add_message(
+                ChatMessageRecord(
+                    id=f"cmsg{idx}",
+                    conversation_id=conv.id,
+                    role="user" if idx % 2 == 0 else "assistant",
+                    content=f"Older or newer turn {idx}: SQLite WAL rule.",
+                    created_at=float(idx + 1),
+                )
+            )
+
+        res = asyncio.run(
+            run_compaction(cluster, store, conv, keep_recent=4, memory_store=ms)
+        )
+        assert res.compacted is True
+        assert any("(pre_compact)" in p for p in seen_prompts)
+        distilled = ms.list_memories(scope="project:ai_orchestrator")
+        assert len(distilled) == 1
+        assert distilled[0].source == "auto_distill"
+        assert "Pre-compaction hook preserved SQLite WAL rule." in distilled[0].content
+        asyncio.run(cluster.proxy_client.aclose())
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        th.join(timeout=2.0)
+
+
+def test_search_by_file_ref_and_e2e_read_file_dedupe_via_loopback(tmp_path: Path) -> None:
+    db = tmp_path / "chats.db"
+    ChatStore(db)
+    ms = MemoryStore(db)
+
+    m_exact = ms.add_memory(
+        MemoryCreateRequest(
+            scope="project:ai_orchestrator",
+            kind="gotcha",
+            content="Exact path gotcha: mount memory router before SPA catchall.",
+            file_refs=["backend/router/app.py"],
+            importance=0.95,
+        )
+    )
+    m_suffix = ms.add_memory(
+        MemoryCreateRequest(
+            scope="global",
+            kind="decision",
+            content="Suffix decision: keep CSP headers strict in app.py.",
+            file_refs=["router/app.py"],
+            importance=0.85,
+        )
+    )
+    m_basename = ms.add_memory(
+        MemoryCreateRequest(
+            scope="project:ai_orchestrator",
+            kind="gotcha",
+            content="Basename gotcha: app.py lifespan initializes proxy_client.",
+            file_refs=["app.py"],
+            importance=0.75,
+        )
+    )
+    # fact and core must be ignored by search_by_file_ref
+    m_ignored_fact = ms.add_memory(
+        MemoryCreateRequest(
+            scope="project:ai_orchestrator",
+            kind="fact",
+            content="Fact about app.py must not match file_ref.",
+            file_refs=["backend/router/app.py"],
+            importance=0.99,
+        )
+    )
+    m_ignored_core = ms.add_memory(
+        MemoryCreateRequest(
+            scope="project:ai_orchestrator",
+            kind="core",
+            content="Core about app.py must not match file_ref.",
+            file_refs=["backend/router/app.py"],
+            importance=0.99,
+        )
+    )
+    m_other_scope = ms.add_memory(
+        MemoryCreateRequest(
+            scope="project:unrelated",
+            kind="gotcha",
+            content="Unrelated repo app.py gotcha.",
+            file_refs=["backend/router/app.py"],
+            importance=0.99,
+        )
+    )
+
+    matches = ms.search_by_file_ref(
+        ["global", "project:ai_orchestrator"], "backend/router/app.py", limit=3
+    )
+    assert [m.id for m in matches] == [m_exact.id, m_suffix.id, m_basename.id]
+    assert m_ignored_fact.id not in [m.id for m in matches]
+    assert m_ignored_core.id not in [m.id for m in matches]
+    assert m_other_scope.id not in [m.id for m in matches]
+
+    # End-to-end send_chat SSE turn executing read_file twice on backend/router/app.py
+    llm_round = 0
+    agent_calls: list[dict] = []
+
+    class _LlmStreamHandler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            nonlocal llm_round
+            llm_round += 1
+            length = int(self.headers.get("Content-Length") or 0)
+            self.rfile.read(length)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            if llm_round == 1:
+                delta = {
+                    "tool_calls": [
+                        {
+                            "index": 0,
+                            "id": "call_r1",
+                            "type": "function",
+                            "function": {
+                                "name": "read_file",
+                                "arguments": json.dumps(
+                                    {"path": "backend/router/app.py", "start_line": 1, "end_line": 20}
+                                ),
+                            },
+                        }
+                    ]
+                }
+            elif llm_round == 2:
+                delta = {
+                    "tool_calls": [
+                        {
+                            "index": 0,
+                            "id": "call_r2",
+                            "type": "function",
+                            "function": {
+                                "name": "read_file",
+                                "arguments": json.dumps(
+                                    {"path": "backend/router/app.py", "start_line": 21, "end_line": 40}
+                                ),
+                            },
+                        }
+                    ]
+                }
+            else:
+                delta = {"content": "Checked backend/router/app.py twice."}
+            chunk = {"choices": [{"delta": delta}]}
+            self.wfile.write(f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n".encode())
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    class _AgentToolHandler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            agent_calls.append(body)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            start_line = body.get("arguments", {}).get("start_line", 1)
+            self.wfile.write(
+                json.dumps({"ok": True, "output": f"{start_line}: app = FastAPI()"}).encode("utf-8")
+            )
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    llm_srv = ThreadingHTTPServer(("127.0.0.1", 0), _LlmStreamHandler)
+    agent_srv = ThreadingHTTPServer(("127.0.0.1", 0), _AgentToolHandler)
+    th_llm = threading.Thread(target=llm_srv.serve_forever, daemon=True)
+    th_agent = threading.Thread(target=agent_srv.serve_forever, daemon=True)
+    th_llm.start()
+    th_agent.start()
+    try:
+        cluster = ClusterState(SplitchConfig(), data_dir=tmp_path)
+        cluster._proxy_client = httpx.AsyncClient()
+        cluster.nodes["pc"] = NodeStatus(
+            node_id="pc",
+            display_name="PC",
+            role="gpu",
+            agent_url=f"http://{agent_srv.server_address[0]}:{agent_srv.server_address[1]}",
+            engine_url=f"http://{llm_srv.server_address[0]}:{llm_srv.server_address[1]}",
+            online=True,
+            telemetry=NodeTelemetry(
+                node_id="pc",
+                role="gpu",
+                platform="linux",
+                timestamp=1.0,
+                engine="llama-server",
+                engine_healthy=True,
+                models=[LoadedModel(id="qwen3.8", status="loaded")],
+            ),
+        )
+        cluster.aliases["fast"] = AliasConfig(
+            alias="fast", task_kind="chat", primary_node="pc", primary_model="qwen3.8"
+        )
+        cluster.aliases["heavy"] = AliasConfig(
+            alias="heavy", task_kind="chat", primary_node="pc", primary_model="qwen3.8"
+        )
+
+        app = FastAPI()
+        app.include_router(
+            build_chat_router(cluster, tmp_path, tmp_path / "skills", memory_store=ms)
+        )
+        with TestClient(app) as tc:
+            conv = tc.post(
+                "/api/chat/conversations",
+                json={
+                    "model": "fast",
+                    "workspace_subpath": "ai_orchestrator",
+                    "tools_enabled": True,
+                    "memory_mode": "read_write",
+                },
+            ).json()
+            sse_resp = tc.post(
+                f"/api/chat/conversations/{conv['id']}/send",
+                json={"content": "Inspect the target module"},
+            )
+            assert sse_resp.status_code == 200
+            assert len(agent_calls) == 2
+
+            # Parse tool_result SSE events
+            tool_outputs: list[str] = []
+            for block in sse_resp.text.split("\n\n"):
+                if "event: tool_result" in block:
+                    for ln in block.splitlines():
+                        if ln.startswith("data: "):
+                            tool_outputs.append(json.loads(ln[6:])["output"])
+            assert len(tool_outputs) == 2
+            assert "[FILE MEMORY]" in tool_outputs[0]
+            assert m_exact.id in tool_outputs[0]
+            assert "[FILE MEMORY]" not in tool_outputs[1]
+
+            # hit_count incremented ONCE for matched gotcha/decision, zero for ignored fact
+            assert ms.get_memory(m_exact.id).hit_count == 1  # type: ignore[union-attr]
+            assert ms.get_memory(m_suffix.id).hit_count == 1  # type: ignore[union-attr]
+            assert ms.get_memory(m_basename.id).hit_count == 1  # type: ignore[union-attr]
+            assert ms.get_memory(m_ignored_fact.id).hit_count == 0  # type: ignore[union-attr]
+        asyncio.run(cluster.proxy_client.aclose())
+    finally:
+        llm_srv.shutdown()
+        llm_srv.server_close()
+        agent_srv.shutdown()
+        agent_srv.server_close()
+        th_llm.join(timeout=2.0)
+        th_agent.join(timeout=2.0)
+
+
+def test_stale_memory_decay_filter_purge_and_export_markdown(tmp_path: Path) -> None:
+    db = tmp_path / "chats.db"
+    ChatStore(db)
+    ms = MemoryStore(db)
+
+    stale_auto = ms.add_memory(
+        MemoryCreateRequest(
+            scope="project:hygiene",
+            kind="fact",
+            source="auto_distill",
+            content="hygienetoken persistent cache layout rule",
+            importance=0.8,
+        )
+    )
+    fresh_auto = ms.add_memory(
+        MemoryCreateRequest(
+            scope="project:hygiene",
+            kind="fact",
+            source="auto_distill",
+            content="hygienetoken persistent cache layout rule",
+            importance=0.8,
+        )
+    )
+    used_old_auto = ms.add_memory(
+        MemoryCreateRequest(
+            scope="project:hygiene",
+            kind="fact",
+            source="auto_distill",
+            content="Used auto_distill older than 60d must NOT be stale",
+            importance=0.7,
+        )
+    )
+    old_user = ms.add_memory(
+        MemoryCreateRequest(
+            scope="project:hygiene",
+            kind="fact",
+            source="user",
+            content="User memory older than 60d with 0 hits must NOT be stale",
+            importance=0.7,
+        )
+    )
+
+    old_ts = time.time() - (75.0 * 86400.0)
+    with sqlite3.connect(str(db)) as conn:
+        conn.execute(
+            "UPDATE memories SET last_accessed_at = ? WHERE id IN (?, ?, ?)",
+            (old_ts, stale_auto.id, used_old_auto.id, old_user.id),
+        )
+        conn.execute(
+            "UPDATE memories SET hit_count = 1 WHERE id = ?",
+            (used_old_auto.id,),
+        )
+
+    # Stale auto_distill (0 hits, >= 60d) decays strictly below fresh auto_distill
+    scored = ms.hybrid_search("hygienetoken persistent cache", scopes=["project:hygiene"], limit=5)
+    scores_by_id = {rec.id: sc for rec, sc in scored}
+    assert scores_by_id[stale_auto.id] < scores_by_id[fresh_auto.id]
+
+    app = FastAPI()
+    app.include_router(build_memory_router(tmp_path, store=ms))
+    with TestClient(app) as tc:
+        stale_res = tc.get("/api/memories", params={"stale_only": "true"})
+        assert stale_res.status_code == 200
+        assert [item["id"] for item in stale_res.json()["items"]] == [stale_auto.id]
+
+        exp_md = tc.post("/api/memories/export-markdown")
+        assert exp_md.status_code == 200
+        assert "text/markdown" in exp_md.headers["content-type"]
+        assert "hygienetoken persistent cache layout rule" in exp_md.text
+        assert "User memory older than 60d" in exp_md.text
+
+        purged = tc.delete("/api/memories/stale")
+        assert purged.status_code == 200
+        assert purged.json()["deleted_count"] == 1
+
+        after_stale = tc.get("/api/memories", params={"stale_only": "true"})
+        assert after_stale.status_code == 200
+        assert after_stale.json()["items"] == []
+
+        assert ms.get_memory(stale_auto.id) is None
+        assert ms.get_memory(fresh_auto.id) is not None
+        assert ms.get_memory(used_old_auto.id) is not None
+        assert ms.get_memory(old_user.id) is not None
+
+
+def test_settings_memory_fields_persistence_and_recall_budget(tmp_path: Path) -> None:
+    cluster = ClusterState(SplitchConfig(), data_dir=tmp_path)
+    app = FastAPI()
+    app.include_router(build_settings_router(cluster, tmp_path, api_key_getter=lambda: ""))
+
+    with TestClient(app) as tc:
+        initial = tc.get("/api/settings")
+        assert initial.status_code == 200
+        init_json = initial.json()
+        assert init_json["memory_auto_extract"] is True
+        assert init_json["memory_extract_model"] == "fast"
+        assert init_json["memory_max_recall_tokens"] == 800
+
+        bad_low = tc.patch("/api/settings", json={"memory_max_recall_tokens": 100})
+        assert bad_low.status_code == 422
+        bad_high = tc.patch("/api/settings", json={"memory_max_recall_tokens": 5000})
+        assert bad_high.status_code == 422
+
+        patched = tc.patch(
+            "/api/settings",
+            json={
+                "memory_auto_extract": False,
+                "memory_extract_model": "heavy",
+                "memory_max_recall_tokens": 250,
+            },
+        )
+        assert patched.status_code == 200
+        p_json = patched.json()
+        assert p_json["memory_auto_extract"] is False
+        assert p_json["memory_extract_model"] == "heavy"
+        assert p_json["memory_max_recall_tokens"] == 250
+
+    # Reload into a brand new ClusterState + settings router to verify disk persistence
+    cluster_reloaded = ClusterState(SplitchConfig(), data_dir=tmp_path)
+    app2 = FastAPI()
+    app2.include_router(build_settings_router(cluster_reloaded, tmp_path, api_key_getter=lambda: ""))
+    with TestClient(app2) as tc2:
+        reloaded = tc2.get("/api/settings").json()
+        assert reloaded["memory_auto_extract"] is False
+        assert reloaded["memory_extract_model"] == "heavy"
+        assert reloaded["memory_max_recall_tokens"] == 250
+
+    # Verify memory_max_recall_tokens governs recall_char_budget in prepare_chat_turn
+    db = tmp_path / "chats.db"
+    chat_store = ChatStore(db)
+    ms = MemoryStore(db)
+    for idx in range(3):
+        ms.add_memory(
+            MemoryCreateRequest(
+                scope="project:budget_cfg",
+                kind="fact",
+                content=f"tokcap item-{idx} " + ("z" * 450),
+                importance=0.9 - idx * 0.05,
+            )
+        )
+    conv = chat_store.create_conversation(
+        ConversationCreate(model="auto", workspace_subpath="budget_cfg")
+    )
+    # 250 tokens * 4 = 1000 chars budget (each item ~515 chars -> 1 fits, 2nd exceeds 1000)
+    _, turn_small = asyncio.run(
+        prepare_chat_turn(
+            conv=conv,
+            cluster=cluster_reloaded,
+            store=chat_store,
+            data_dir=tmp_path,
+            skills_dir=tmp_path / "skills",
+            scopes_file=tmp_path / "scopes.json",
+            media_service=None,
+            memory_store=ms,
+            user_prompt="tokcap",
+        )
+    )
+    recalled_small = (
+        turn_small.openai_msgs[0]["content"]
+        .split("<recalled_memory>", 1)[1]
+        .split("</recalled_memory>", 1)[0]
+        .strip()
+        .splitlines()
+    )
+    assert len(recalled_small) == 1
+
+    cluster_reloaded.config.router.memory_max_recall_tokens = 1200
+    _, turn_large = asyncio.run(
+        prepare_chat_turn(
+            conv=conv,
+            cluster=cluster_reloaded,
+            store=chat_store,
+            data_dir=tmp_path,
+            skills_dir=tmp_path / "skills",
+            scopes_file=tmp_path / "scopes.json",
+            media_service=None,
+            memory_store=ms,
+            user_prompt="tokcap",
+        )
+    )
+    recalled_large = (
+        turn_large.openai_msgs[0]["content"]
+        .split("<recalled_memory>", 1)[1]
+        .split("</recalled_memory>", 1)[0]
+        .strip()
+        .splitlines()
+    )
+    assert len(recalled_large) == 3
+
 

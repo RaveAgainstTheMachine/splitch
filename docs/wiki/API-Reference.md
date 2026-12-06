@@ -311,9 +311,11 @@ Authenticated with `SPLITCH_AGENT_TOKEN` when configured:
 
 | Method | Path | Description |
 | --- | --- | --- |
-| `GET` / `POST` | `/api/memories` | List, FTS5 search (`?q=`), or create persistent cross-session memories (`global`, `project:<ws>`, `chat:<id>`). |
+| `GET` / `POST` | `/api/memories` | List (`?stale_only=true`), hybrid FTS5/vector search (`?q=`), or create persistent cross-session memories (`global`, `project:<ws>`, `chat:<id>`). |
+| `DELETE` | `/api/memories/stale` | Purge unused auto-distilled memories older than 60 days (`?scope=` optional). |
 | `PATCH` / `DELETE` | `/api/memories/{memory_id}` | Update or delete a memory record. |
 | `GET` | `/api/memories/export` | Export memories as Obsidian-compatible Markdown. |
+| `POST` | `/api/memories/export-markdown` | Export memories as Markdown (POST alias for automation/Obsidian sync). |
 | `GET` | `/api/kv/status` | Aggregate `llama-server` KV-prefix snapshot cache status across online nodes. |
 | `POST` | `/api/kv/nodes/{node_id}/save` | Snapshot a `llama-server` slot KV cache to disk on the target node. |
 | `POST` | `/api/kv/nodes/{node_id}/restore` | Restore a saved KV-prefix snapshot into a `llama-server` slot. |

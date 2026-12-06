@@ -183,6 +183,12 @@ def apply_persisted_settings(cluster: ClusterState, data_dir: Path) -> None:
         r.thinking_display = raw["thinking_display"]
     if isinstance(raw.get("completion_notifications"), bool):
         r.completion_notifications = raw["completion_notifications"]
+    if isinstance(raw.get("memory_auto_extract"), bool):
+        r.memory_auto_extract = raw["memory_auto_extract"]
+    if isinstance(raw.get("memory_extract_model"), str) and raw["memory_extract_model"].strip():
+        r.memory_extract_model = raw["memory_extract_model"].strip()
+    if isinstance(raw.get("memory_max_recall_tokens"), int):
+        r.memory_max_recall_tokens = max(200, min(4000, raw["memory_max_recall_tokens"]))
 
 
 def build_settings_router(
@@ -256,6 +262,9 @@ def build_settings_router(
             auto_compact_threshold=cluster.config.router.auto_compact_threshold,
             thinking_display=cluster.config.router.thinking_display,
             completion_notifications=cluster.config.router.completion_notifications,
+            memory_auto_extract=cluster.config.router.memory_auto_extract,
+            memory_extract_model=cluster.config.router.memory_extract_model,
+            memory_max_recall_tokens=cluster.config.router.memory_max_recall_tokens,
         )
 
     def _write_settings(payload: dict) -> None:
@@ -343,6 +352,14 @@ def build_settings_router(
             r.thinking_display = patch.thinking_display
         if patch.completion_notifications is not None:
             r.completion_notifications = patch.completion_notifications
+        if patch.memory_auto_extract is not None:
+            r.memory_auto_extract = patch.memory_auto_extract
+        if patch.memory_extract_model is not None:
+            cleaned_model = patch.memory_extract_model.strip()
+            if cleaned_model:
+                r.memory_extract_model = cleaned_model
+        if patch.memory_max_recall_tokens is not None:
+            r.memory_max_recall_tokens = patch.memory_max_recall_tokens
 
         current = _current_settings()
         persist_dict = {
@@ -370,6 +387,9 @@ def build_settings_router(
             "auto_compact_threshold": current.auto_compact_threshold,
             "thinking_display": current.thinking_display,
             "completion_notifications": current.completion_notifications,
+            "memory_auto_extract": current.memory_auto_extract,
+            "memory_extract_model": current.memory_extract_model,
+            "memory_max_recall_tokens": current.memory_max_recall_tokens,
         }
         await asyncio.to_thread(_write_settings, persist_dict)
         await cluster.broadcast_snapshot()

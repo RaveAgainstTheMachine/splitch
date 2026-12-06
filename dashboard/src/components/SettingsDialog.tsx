@@ -145,7 +145,10 @@ export function SettingsDialog({
           max_parallel_agents: settings.max_parallel_agents,
           auto_compact_threshold: settings.auto_compact_threshold,
           thinking_display: settings.thinking_display,
-          completion_notifications: settings.completion_notifications
+          completion_notifications: settings.completion_notifications,
+          memory_auto_extract: settings.memory_auto_extract,
+          memory_extract_model: settings.memory_extract_model,
+          memory_max_recall_tokens: settings.memory_max_recall_tokens
         })
       });
       if (!res.ok) {

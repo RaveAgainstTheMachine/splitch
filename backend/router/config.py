@@ -65,6 +65,9 @@ class RouterSettings(BaseModel):
     auto_compact_threshold: float = 0.80
     thinking_display: ThinkingDisplay = "collapsed"
     completion_notifications: bool = False
+    memory_auto_extract: bool = True
+    memory_extract_model: str = "fast"
+    memory_max_recall_tokens: int = 800
 
 
 class TlsSettings(BaseModel):

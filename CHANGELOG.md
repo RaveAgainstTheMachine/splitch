@@ -3,6 +3,18 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.31.0] - 2026-12-06
+
+### Features (Long-Term Context & Memory Phase 3)
+- **Background `fast`-Node Distillation (`backend/router/memory_distiller.py`, `backend/router/chat_context.py`, `backend/router/chat_api.py`):**
+  - Added `distill_conversation()` and debounced `MemoryDistillScheduler` (`>= 4` new messages, `>= 45s` idle, plus pre-compaction hook in `run_compaction()`) targeting Splitch's `fast` alias (`memory_extract_model`).
+  - Enforces `confidence >= 0.70`, max 3 atomic items per pass, secret redaction (`redact_secrets`), cosine dedupe (`>= 0.88`), and `supersedes_id` contradiction replacement.
+- **File-Pinned Institutional Memory (`backend/router/memory_store.py`, `backend/router/chat_api.py`):**
+  - Added `MemoryStore.search_by_file_ref()` and automatic `[FILE MEMORY]` footers on `read_file`, `edit_file`, and `write_file` tool results (deduplicated per turn via `seen_file_memories`).
+- **Hygiene, Stale Purge & Settings Controls (`backend/router/memory_api.py`, `dashboard/src/components/chat/MemoryDrawer.tsx`, `AgentChatSettingsPane.tsx`, `SettingsDialog.tsx`):**
+  - Added `source` (`user | agent | auto_distill`), 60-day unused `auto_distill` decay, `GET /api/memories?stale_only=true`, `DELETE /api/memories/stale`, `POST /api/memories/export-markdown`, and **Unused / Stale** + **Purge Stale** UI controls.
+  - Added live `memory_auto_extract`, `memory_extract_model`, and `memory_max_recall_tokens` settings across config, API, and **Settings -> Agent & Chat**.
+
 ## [0.30.0] - 2026-12-06
 
 ### Features (Long-Term Context & Memory Phase 2)

@@ -388,11 +388,13 @@ export interface ConversationSummary {
 
 export type MemoryKind = "core" | "fact" | "decision" | "gotcha" | "preference";
 export type MemoryMode = "off" | "read_only" | "read_write";
+export type MemorySource = "user" | "agent" | "auto_distill";
 
 export interface MemoryRecord {
   id: string;
   scope: string;
   kind: MemoryKind;
+  source?: MemorySource;
   content: string;
   tags: string[];
   file_refs: string[];
@@ -681,6 +683,9 @@ export interface RuntimeSettings {
   auto_compact_threshold: number;
   thinking_display: ThinkingDisplay;
   completion_notifications: boolean;
+  memory_auto_extract: boolean;
+  memory_extract_model: string;
+  memory_max_recall_tokens: number;
 }
 
 export interface DesktopConfigView {
