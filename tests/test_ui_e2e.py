@@ -970,6 +970,57 @@ async def test_ui_confirm_delete_trash_bulk_and_pin_e2e(tmp_path: Path) -> None:
                 await wait_until(
                     "(document.querySelector('.swarm-merge-bar')?.textContent || '').includes('Merged worktree')"
                 )
+
+                # Seed persistent versioned artifact (v1 -> v2) and live steps on active_id
+                from backend.shared.models import AgentStepItem
+
+                art_v1 = chat_store.upsert_artifact(
+                    conversation_id=active_id,
+                    slug="e2e_plan.md",
+                    title="E2E Plan",
+                    kind="plan",
+                    content="# Plan\n- Step 1",
+                )
+                chat_store.upsert_artifact(
+                    conversation_id=active_id,
+                    slug="e2e_plan.md",
+                    title="E2E Plan",
+                    kind="plan",
+                    content="# Plan\n- Step 1\n- Step 2",
+                )
+                chat_store.update_conversation_steps(
+                    active_id,
+                    [
+                        AgentStepItem(title="Inspect DB", status="done"),
+                        AgentStepItem(title="Verify UI", status="in_progress"),
+                    ],
+                )
+                await cdp("Page.reload")
+                await wait_until(
+                    "(document.querySelector('.agent-steps-bar')?.textContent || '').includes('Steps (1/2 done)') && "
+                    "Boolean(document.querySelector('button[aria-label=\"Toggle Artifacts Pane\"]'))"
+                )
+                await eval_js("document.querySelector('.agent-steps-bar button').click()")
+                await wait_until(
+                    "(document.querySelector('.agent-steps-bar')?.textContent || '').includes('Inspect DB')"
+                )
+                await eval_js("document.querySelector('button[aria-label=\"Toggle Artifacts Pane\"]').click()")
+                await wait_until(
+                    "(document.querySelector('.artifact-pane')?.textContent || '').includes('E2E Plan') && "
+                    "(document.querySelector('.artifact-pane')?.textContent || '').includes('Step 2')"
+                )
+                await wait_until(
+                    "Array.from(document.querySelectorAll('.artifact-pane button'))"
+                    ".some(b => (b.textContent || '').includes('Diff v1'))"
+                )
+                await eval_js(
+                    "Array.from(document.querySelectorAll('.artifact-pane button'))"
+                    ".find(b => (b.textContent || '').includes('Diff v1')).click()"
+                )
+                await wait_until(
+                    "(document.querySelector('.artifact-pane pre')?.textContent || '').includes('+ - Step 2')"
+                )
+                assert art_v1.id
         finally:
             chrome.terminate()
             try:

@@ -1917,6 +1917,249 @@ def test_agent_mcp_execute_rejects_disabled_tools_and_traversal(
         assert resp_traversal.status_code == 403
 
 
+def test_write_artifact_versioning_update_steps_and_compaction_survival(tmp_path: Path) -> None:
+    from backend.router.chat_context import prepare_chat_turn
+
+    turn_idx = 0
+
+    class _ArtHandler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            nonlocal turn_idx
+            length = int(self.headers.get("Content-Length") or "0")
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            msgs = body.get("messages") or []
+            sys_content = msgs[0].get("content", "") if msgs else ""
+            if "Condense the conversation history" in sys_content:
+                resp = json.dumps(
+                    {
+                        "choices": [
+                            {
+                                "message": {
+                                    "content": (
+                                        "## Active Goal\nTest plan\n"
+                                        "## Confirmed Facts & Paths\n- None\n"
+                                        "## Failed Approaches (DO NOT RETRY)\n- None\n"
+                                        "## Files Modified / Inspected\n- None\n"
+                                        "## Open Next Steps\n- Step 2"
+                                    )
+                                }
+                            }
+                        ]
+                    }
+                ).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(resp)))
+                self.end_headers()
+                self.wfile.write(resp)
+                return
+
+            turn_idx += 1
+            if turn_idx == 1:
+                delta = {
+                    "tool_calls": [
+                        {
+                            "index": 0,
+                            "id": "call_art_1",
+                            "type": "function",
+                            "function": {
+                                "name": "write_artifact",
+                                "arguments": json.dumps(
+                                    {
+                                        "slug": "implementation_plan.md",
+                                        "title": "Impl Plan",
+                                        "kind": "plan",
+                                        "content": "# Plan v1\n- Step A",
+                                        "request_approval": True,
+                                    }
+                                ),
+                            },
+                        },
+                        {
+                            "index": 1,
+                            "id": "call_steps_1",
+                            "type": "function",
+                            "function": {
+                                "name": "update_steps",
+                                "arguments": json.dumps(
+                                    {
+                                        "steps": [
+                                            {"title": "Design schema", "status": "done"},
+                                            {"title": "Build UI", "status": "in_progress"},
+                                        ]
+                                    }
+                                ),
+                            },
+                        },
+                    ]
+                }
+            else:
+                delta = {
+                    "tool_calls": [
+                        {
+                            "index": 0,
+                            "id": "call_art_2",
+                            "type": "function",
+                            "function": {
+                                "name": "write_artifact",
+                                "arguments": json.dumps(
+                                    {
+                                        "slug": "implementation_plan.md",
+                                        "title": "Impl Plan",
+                                        "kind": "plan",
+                                        "content": "# Plan v2\n- Step A\n- Step B",
+                                    }
+                                ),
+                            },
+                        }
+                    ]
+                }
+            if turn_idx == 3:
+                delta = {"content": "Updated plan to v2."}
+
+            sse = f"data: {json.dumps({'choices': [{'delta': delta}]})}\n\ndata: [DONE]\n\n".encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(sse)))
+            self.end_headers()
+            self.wfile.write(sse)
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _ArtHandler)
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    try:
+        url = f"http://{srv.server_address[0]}:{srv.server_address[1]}"
+        cluster = ClusterState(SplitchConfig(), data_dir=tmp_path)
+        cluster.nodes["pc"] = NodeStatus(
+            node_id="pc",
+            display_name="PC",
+            role="gpu",
+            agent_url=url,
+            engine_url=url,
+            online=True,
+            yield_on_gaming=False,
+            telemetry=NodeTelemetry(
+                node_id="pc",
+                role="gpu",
+                platform="linux",
+                timestamp=1.0,
+                online=True,
+                engine="llama-server",
+                engine_healthy=True,
+                context_length=32768,
+                models=[LoadedModel(id="test-model", status="loaded")],
+            ),
+        )
+        cluster.aliases["fast"] = AliasConfig(
+            alias="fast", task_kind="chat", primary_node="pc", primary_model="test-model"
+        )
+
+        @asynccontextmanager
+        async def _lifespan(_app: FastAPI):
+            cluster._proxy_client = httpx.AsyncClient()
+            try:
+                yield
+            finally:
+                await cluster._proxy_client.aclose()
+
+        app = FastAPI(lifespan=_lifespan)
+        app.include_router(build_chat_router(cluster, tmp_path, tmp_path / "skills"))
+
+        with TestClient(app) as tc:
+            conv = tc.post(
+                "/api/chat/conversations",
+                json={"title": "Artifact Test", "model": "fast", "tools_enabled": True},
+            ).json()
+            cid = conv["id"]
+
+            # Turn 1: write_artifact(request_approval=True) + update_steps -> pauses cleanly
+            r1 = tc.post(f"/api/chat/conversations/{cid}/send", json={"content": "Make a plan"})
+            assert r1.status_code == 200
+            assert "event: artifact_updated" in r1.text
+            assert "event: steps_updated" in r1.text
+            assert '"awaiting_approval": true' in r1.text
+
+            # Turn 2: update same slug to v2
+            r2 = tc.post(f"/api/chat/conversations/{cid}/send", json={"content": "Revise plan"})
+            assert r2.status_code == 200
+
+            arts = tc.get(f"/api/chat/conversations/{cid}/artifacts").json()
+            assert len(arts) == 1
+            art_id = arts[0]["id"]
+            assert arts[0]["current_version"] == 2
+
+            vers = tc.get(f"/api/chat/conversations/{cid}/artifacts/{art_id}/versions").json()
+            assert [v["version"] for v in vers] == [1, 2]
+
+            # Inline PATCH creates v3; export includes YAML frontmatter
+            patched = tc.patch(
+                f"/api/chat/conversations/{cid}/artifacts/{art_id}",
+                json={"content": "# Plan v3\n- Step A\n- Step B\n- Step C"},
+            )
+            assert patched.status_code == 200 and patched.json()["current_version"] == 3
+
+            exp = tc.get(f"/api/chat/conversations/{cid}/artifacts/{art_id}/export")
+            assert exp.status_code == 200
+            assert "version: 3" in exp.text
+            assert "# Plan v3" in exp.text
+
+            # Mark plan approved and verify <active_plan> + <current_steps> survive compaction
+            store = ChatStore(tmp_path / "chats.db")
+            store.upsert_artifact(
+                conversation_id=cid,
+                slug="implementation_plan.md",
+                title="Impl Plan",
+                kind="plan",
+                content="# Approved Plan\n- Ship Phase 1",
+                status="approved",
+            )
+            for i in range(10):
+                store.add_message(
+                    ChatMessageRecord(
+                        id=f"art_m_{i}",
+                        conversation_id=cid,
+                        role="user" if i % 2 == 0 else "assistant",
+                        content=f"msg {i}",
+                        created_at=float(2000 + i),
+                    )
+                )
+            import functools
+
+            c_res = tc.post(f"/api/chat/conversations/{cid}/compact?keep_recent=4").json()
+            assert c_res["compacted"] is True
+
+            after_compact = store.get_conversation(cid)
+            assert after_compact is not None
+            _, turn = tc.portal.call(
+                functools.partial(
+                    prepare_chat_turn,
+                    conv=after_compact,
+                    cluster=cluster,
+                    store=store,
+                    data_dir=tmp_path,
+                    skills_dir=tmp_path / "skills",
+                    scopes_file=tmp_path / "scopes.json",
+                    media_service=None,
+                )
+            )
+            sys_txt = turn.openai_msgs[0]["content"]
+            assert "<active_plan slug=\"implementation_plan.md\"" in sys_txt
+            assert "# Approved Plan" in sys_txt
+            assert "<current_steps>" in sys_txt
+            assert "- [done] Design schema" in sys_txt
+
+            d_res = tc.delete(f"/api/chat/conversations/{cid}/artifacts/{art_id}")
+            assert d_res.status_code == 200 and d_res.json()["ok"] is True
+            assert tc.get(f"/api/chat/conversations/{cid}/artifacts").json() == []
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        th.join(timeout=2.0)
+
+
 
 
 

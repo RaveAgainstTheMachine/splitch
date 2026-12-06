@@ -87,6 +87,10 @@ curl -X POST http://localhost:8080/api/nodes \
 | `DELETE` | `/api/chat/messages/{message_id}` | Trim/branch conversation from a message onward (auto-invalidates stale compaction). |
 | `POST` | `/api/chat/conversations/{conv_id}/compact?keep_recent=4` | Manually compact older turns non-destructively (`CompactResponse`). |
 | `DELETE` | `/api/chat/conversations/{conv_id}/compact` | Clear compacted summary and restore full-history sending. |
+| `GET` | `/api/chat/conversations/{conv_id}/artifacts` | List persistent versioned artifacts (`plan`, `report`, `diagram`, `html`, `code`) for a conversation. |
+| `GET` | `/api/chat/conversations/{conv_id}/artifacts/{art_id}/versions` | List version history (`v1`, `v2`, …) for a conversation artifact. |
+| `PATCH` / `DELETE` | `/api/chat/conversations/{conv_id}/artifacts/{art_id}` | Inline edit (creating a new version) or delete a conversation artifact. |
+| `GET` | `/api/chat/conversations/{conv_id}/artifacts/{art_id}/export` | Export an artifact as YAML-frontmatter `.md` (or `.html`). |
 | `POST` | `/api/chat/conversations/{conv_id}/send` | Send user message (`content`, optional `images[]`, `temperature`) and stream SSE events. |
 | `POST` | `/api/chat/approvals/{approval_id}` | Resolve a pending HITL tool approval (`{"approved": true | false}`). |
 | `POST` | `/api/chat/swarms/agents/{agent_id}/cancel` | Cancel an active Swarm worker agent. |

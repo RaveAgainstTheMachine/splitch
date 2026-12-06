@@ -363,6 +363,40 @@ export interface ToolCallRecord {
   };
 }
 
+export type AgentMode = "plan" | "build";
+export type AgentStepStatus = "pending" | "in_progress" | "done" | "skipped" | "failed";
+
+export interface AgentStepItem {
+  title: string;
+  status: AgentStepStatus;
+}
+
+export type ArtifactKind = "plan" | "report" | "diagram" | "html" | "code";
+export type ArtifactStatus = "draft" | "awaiting_approval" | "approved" | "superseded";
+
+export interface ArtifactRecord {
+  id: string;
+  conversation_id: string;
+  slug: string;
+  title: string;
+  kind: ArtifactKind;
+  status: ArtifactStatus;
+  current_version: number;
+  content: string;
+  summary: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface ArtifactVersionRecord {
+  id: string;
+  artifact_id: string;
+  version: number;
+  content: string;
+  change_note: string;
+  created_at: number;
+}
+
 export interface ConversationSummary {
   id: string;
   title: string;
@@ -375,6 +409,8 @@ export interface ConversationSummary {
   auto_approve: boolean;
   auto_compact: boolean;
   memory_mode?: "off" | "read_only" | "read_write";
+  agent_mode?: AgentMode;
+  steps?: AgentStepItem[];
   pinned: boolean;
   compacted_summary: string;
   compacted_through_ts: number;

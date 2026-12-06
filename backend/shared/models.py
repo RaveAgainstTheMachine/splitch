@@ -508,6 +508,46 @@ class AgentMcpExecResponse(BaseModel):
     tools: list[dict] = Field(default_factory=list)
 
 
+class AgentStepItem(BaseModel):
+    title: str
+    status: Literal["pending", "in_progress", "done", "skipped", "failed"] = "pending"
+
+
+ArtifactKind = Literal["plan", "report", "diagram", "html", "code"]
+ArtifactStatus = Literal["draft", "awaiting_approval", "approved", "superseded"]
+AgentMode = Literal["plan", "build"]
+
+
+class ArtifactRecord(BaseModel):
+    id: str
+    conversation_id: str
+    slug: str
+    title: str
+    kind: ArtifactKind = "report"
+    status: ArtifactStatus = "draft"
+    current_version: int = 1
+    content: str
+    summary: str = ""
+    created_at: float
+    updated_at: float
+
+
+class ArtifactVersionRecord(BaseModel):
+    id: str
+    artifact_id: str
+    version: int
+    content: str
+    change_note: str = ""
+    created_at: float
+
+
+class ArtifactUpdateRequest(BaseModel):
+    title: str | None = None
+    content: str | None = None
+    summary: str | None = None
+    change_note: str = "Manual edit"
+
+
 class ConversationSummary(BaseModel):
     id: str
     title: str
@@ -520,6 +560,8 @@ class ConversationSummary(BaseModel):
     auto_approve: bool = False
     auto_compact: bool = True
     memory_mode: Literal["off", "read_only", "read_write"] = "read_write"
+    agent_mode: AgentMode = "build"
+    steps: list[AgentStepItem] = Field(default_factory=list)
     pinned: bool = False
     compacted_summary: str = ""
     compacted_through_ts: float = 0.0
@@ -542,6 +584,7 @@ class ConversationCreate(BaseModel):
     auto_approve: bool = False
     auto_compact: bool = True
     memory_mode: Literal["off", "read_only", "read_write"] = "read_write"
+    agent_mode: AgentMode = "build"
     pinned: bool = False
     enabled_skills: list[str] = Field(default_factory=list)
     enabled_mcps: list[str] = Field(default_factory=list)
@@ -566,6 +609,8 @@ class ConversationUpdate(BaseModel):
     auto_approve: bool | None = None
     auto_compact: bool | None = None
     memory_mode: Literal["off", "read_only", "read_write"] | None = None
+    agent_mode: AgentMode | None = None
+    steps: list[AgentStepItem] | None = None
     pinned: bool | None = None
     enabled_skills: list[str] | None = None
     enabled_mcps: list[str] | None = None

@@ -12,6 +12,13 @@ from pathlib import Path
 from typing import Any
 
 from backend.shared.models import (
+    AgentMode,
+    AgentStepItem,
+    ArtifactKind,
+    ArtifactRecord,
+    ArtifactStatus,
+    ArtifactUpdateRequest,
+    ArtifactVersionRecord,
     ChatMessageRecord,
     ConversationCreate,
     ConversationSummary,
@@ -448,6 +455,32 @@ class ChatStore:
                     FOREIGN KEY (agent_id) REFERENCES swarm_agents(id) ON DELETE CASCADE
                 );
                 CREATE INDEX IF NOT EXISTS idx_swarm_msgs_agent ON swarm_agent_messages(agent_id, created_at);
+                CREATE TABLE IF NOT EXISTS artifacts (
+                    id TEXT PRIMARY KEY,
+                    conversation_id TEXT NOT NULL,
+                    slug TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    kind TEXT NOT NULL DEFAULT 'report',
+                    status TEXT NOT NULL DEFAULT 'draft',
+                    current_version INTEGER NOT NULL DEFAULT 1,
+                    content TEXT NOT NULL,
+                    summary TEXT NOT NULL DEFAULT '',
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL,
+                    UNIQUE(conversation_id, slug),
+                    FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
+                );
+                CREATE INDEX IF NOT EXISTS idx_artifacts_conv ON artifacts(conversation_id, updated_at DESC);
+                CREATE TABLE IF NOT EXISTS artifact_versions (
+                    id TEXT PRIMARY KEY,
+                    artifact_id TEXT NOT NULL,
+                    version INTEGER NOT NULL,
+                    content TEXT NOT NULL,
+                    change_note TEXT NOT NULL DEFAULT '',
+                    created_at REAL NOT NULL,
+                    FOREIGN KEY (artifact_id) REFERENCES artifacts(id) ON DELETE CASCADE
+                );
+                CREATE INDEX IF NOT EXISTS idx_artifact_versions_art ON artifact_versions(artifact_id, version ASC);
                 """
             )
             cols = {
@@ -504,12 +537,25 @@ class ChatStore:
                 conn.execute(
                     "ALTER TABLE conversations ADD COLUMN memory_mode TEXT NOT NULL DEFAULT 'read_write'"
                 )
+            if "agent_mode" not in cols:
+                conn.execute(
+                    "ALTER TABLE conversations ADD COLUMN agent_mode TEXT NOT NULL DEFAULT 'build'"
+                )
+            if "steps_json" not in cols:
+                conn.execute(
+                    "ALTER TABLE conversations ADD COLUMN steps_json TEXT NOT NULL DEFAULT '[]'"
+                )
         if sys.platform != "win32":
             with contextlib.suppress(OSError):
                 self.db_path.chmod(0o600)
 
     @staticmethod
     def _row_to_conv(row: sqlite3.Row) -> ConversationSummary:
+        rdict = dict(row)
+        raw_mode = str(rdict.get("agent_mode") or "build")
+        agent_mode: AgentMode = "plan" if raw_mode == "plan" else "build"
+        raw_steps = json.loads(rdict.get("steps_json") or "[]")
+        steps = [AgentStepItem.model_validate(s) for s in raw_steps if isinstance(s, dict)]
         return ConversationSummary(
             id=row["id"],
             title=row["title"],
@@ -526,6 +572,8 @@ class ChatStore:
                 if row["memory_mode"] in ("off", "read_only", "read_write")
                 else "read_write"
             ),
+            agent_mode=agent_mode,
+            steps=steps,
             pinned=bool(row["pinned"]),
             compacted_summary=row["compacted_summary"] or "",
             compacted_through_ts=float(row["compacted_through_ts"] or 0.0),
@@ -581,10 +629,11 @@ class ChatStore:
                 """
                 INSERT INTO conversations
                 (id, title, model, exec_node, workspace_subpath, tools_enabled, web_search_enabled,
-                 swarm_enabled, auto_approve, auto_compact, memory_mode, pinned, compacted_summary, compacted_through_ts,
+                 swarm_enabled, auto_approve, auto_compact, memory_mode, agent_mode, steps_json,
+                 pinned, compacted_summary, compacted_through_ts,
                  enabled_skills_json, enabled_mcps_json, system_prompt, deleted_at,
                  created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 0.0, ?, ?, ?, NULL, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, '', 0.0, ?, ?, ?, NULL, ?, ?)
                 """,
                 (
                     conv_id,
@@ -598,6 +647,7 @@ class ChatStore:
                     int(req.auto_approve),
                     int(req.auto_compact),
                     req.memory_mode,
+                    req.agent_mode,
                     int(req.pinned),
                     json.dumps(req.enabled_skills),
                     json.dumps(req.enabled_mcps),
@@ -627,6 +677,7 @@ class ChatStore:
                   title = ?, model = ?, exec_node = ?, workspace_subpath = ?,
                   tools_enabled = ?, web_search_enabled = ?, swarm_enabled = ?,
                   auto_approve = ?, auto_compact = ?, memory_mode = ?,
+                  agent_mode = ?, steps_json = ?,
                   pinned = ?, enabled_skills_json = ?, enabled_mcps_json = ?,
                   system_prompt = ?, updated_at = ?
                 WHERE id = ?
@@ -642,6 +693,8 @@ class ChatStore:
                     int(updated.auto_approve),
                     int(updated.auto_compact),
                     updated.memory_mode,
+                    updated.agent_mode,
+                    json.dumps([s.model_dump() for s in updated.steps]),
                     int(updated.pinned),
                     json.dumps(updated.enabled_skills),
                     json.dumps(updated.enabled_mcps),
@@ -1127,3 +1180,274 @@ class ChatStore:
                 (*params, max(1, min(500, int(limit)))),
             ).fetchall()
             return [self._row_to_swarm_post(r) for r in rows]
+
+    @staticmethod
+    def _row_to_artifact(row: sqlite3.Row) -> ArtifactRecord:
+        raw_kind = str(row["kind"] or "report")
+        valid_kinds = ("plan", "report", "diagram", "html", "code")
+        kind: ArtifactKind = raw_kind if raw_kind in valid_kinds else "report"  # type: ignore[assignment]
+        raw_status = str(row["status"] or "draft")
+        valid_statuses = ("draft", "awaiting_approval", "approved", "superseded")
+        status: ArtifactStatus = raw_status if raw_status in valid_statuses else "draft"  # type: ignore[assignment]
+        return ArtifactRecord(
+            id=row["id"],
+            conversation_id=row["conversation_id"],
+            slug=row["slug"],
+            title=row["title"],
+            kind=kind,
+            status=status,
+            current_version=int(row["current_version"] or 1),
+            content=row["content"],
+            summary=row["summary"] or "",
+            created_at=float(row["created_at"]),
+            updated_at=float(row["updated_at"]),
+        )
+
+    @staticmethod
+    def _row_to_artifact_version(row: sqlite3.Row) -> ArtifactVersionRecord:
+        return ArtifactVersionRecord(
+            id=row["id"],
+            artifact_id=row["artifact_id"],
+            version=int(row["version"]),
+            content=row["content"],
+            change_note=row["change_note"] or "",
+            created_at=float(row["created_at"]),
+        )
+
+    def upsert_artifact(
+        self,
+        *,
+        conversation_id: str,
+        slug: str,
+        title: str,
+        kind: str = "report",
+        content: str,
+        summary: str = "",
+        status: str = "draft",
+        change_note: str = "",
+    ) -> ArtifactRecord:
+        now = time.time()
+        clean_slug = (slug or "artifact.md").strip()[:120] or "artifact.md"
+        clean_title = (title or clean_slug).strip()[:160] or clean_slug
+        valid_kind = kind if kind in ("plan", "report", "diagram", "html", "code") else "report"
+        valid_status = (
+            status
+            if status in ("draft", "awaiting_approval", "approved", "superseded")
+            else "draft"
+        )
+        with self._connect() as conn:
+            existing = conn.execute(
+                "SELECT * FROM artifacts WHERE conversation_id = ? AND slug = ?",
+                (conversation_id, clean_slug),
+            ).fetchone()
+            if existing is None:
+                art_id = uuid.uuid4().hex[:12]
+                conn.execute(
+                    """
+                    INSERT INTO artifacts
+                    (id, conversation_id, slug, title, kind, status, current_version, content, summary, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)
+                    """,
+                    (
+                        art_id,
+                        conversation_id,
+                        clean_slug,
+                        clean_title,
+                        valid_kind,
+                        valid_status,
+                        content,
+                        summary.strip(),
+                        now,
+                        now,
+                    ),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO artifact_versions (id, artifact_id, version, content, change_note, created_at)
+                    VALUES (?, ?, 1, ?, ?, ?)
+                    """,
+                    (uuid.uuid4().hex[:12], art_id, content, change_note or "Initial version", now),
+                )
+            else:
+                art_id = str(existing["id"])
+                next_ver = int(existing["current_version"] or 1) + 1
+                conn.execute(
+                    """
+                    UPDATE artifacts
+                    SET title = ?, kind = ?, status = ?, current_version = ?, content = ?, summary = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        clean_title,
+                        valid_kind,
+                        valid_status,
+                        next_ver,
+                        content,
+                        summary.strip(),
+                        now,
+                        art_id,
+                    ),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO artifact_versions (id, artifact_id, version, content, change_note, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (uuid.uuid4().hex[:12], art_id, next_ver, content, change_note or f"v{next_ver}", now),
+                )
+            row = conn.execute("SELECT * FROM artifacts WHERE id = ?", (art_id,)).fetchone()
+            assert row is not None
+            return self._row_to_artifact(row)
+
+    def list_artifacts(self, conv_id: str) -> list[ArtifactRecord]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM artifacts WHERE conversation_id = ? ORDER BY updated_at DESC",
+                (conv_id,),
+            ).fetchall()
+            return [self._row_to_artifact(r) for r in rows]
+
+    def get_artifact(self, conv_id: str, art_id: str) -> ArtifactRecord | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM artifacts WHERE id = ? AND conversation_id = ?",
+                (art_id, conv_id),
+            ).fetchone()
+            return self._row_to_artifact(row) if row else None
+
+    def get_active_approved_plan(self, conv_id: str) -> ArtifactRecord | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM artifacts WHERE conversation_id = ? AND kind = 'plan' AND status = 'approved' ORDER BY updated_at DESC LIMIT 1",
+                (conv_id,),
+            ).fetchone()
+            return self._row_to_artifact(row) if row else None
+
+    def list_artifact_versions(self, conv_id: str, art_id: str) -> list[ArtifactVersionRecord]:
+        with self._connect() as conn:
+            owner = conn.execute(
+                "SELECT id FROM artifacts WHERE id = ? AND conversation_id = ?",
+                (art_id, conv_id),
+            ).fetchone()
+            if owner is None:
+                return []
+            rows = conn.execute(
+                "SELECT * FROM artifact_versions WHERE artifact_id = ? ORDER BY version ASC",
+                (art_id,),
+            ).fetchall()
+            return [self._row_to_artifact_version(r) for r in rows]
+
+    def update_artifact(
+        self, conv_id: str, art_id: str, patch: ArtifactUpdateRequest
+    ) -> ArtifactRecord | None:
+        existing = self.get_artifact(conv_id, art_id)
+        if existing is None:
+            return None
+        now = time.time()
+        next_title = patch.title.strip() if patch.title is not None and patch.title.strip() else existing.title
+        next_summary = patch.summary.strip() if patch.summary is not None else existing.summary
+        next_content = patch.content if patch.content is not None else existing.content
+        content_changed = patch.content is not None and patch.content != existing.content
+        next_ver = existing.current_version + 1 if content_changed else existing.current_version
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE artifacts
+                SET title = ?, summary = ?, content = ?, current_version = ?, updated_at = ?
+                WHERE id = ? AND conversation_id = ?
+                """,
+                (next_title, next_summary, next_content, next_ver, now, art_id, conv_id),
+            )
+            if content_changed:
+                conn.execute(
+                    """
+                    INSERT INTO artifact_versions (id, artifact_id, version, content, change_note, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (uuid.uuid4().hex[:12], art_id, next_ver, next_content, patch.change_note or "Manual edit", now),
+                )
+            row = conn.execute("SELECT * FROM artifacts WHERE id = ?", (art_id,)).fetchone()
+            return self._row_to_artifact(row) if row else None
+
+    def delete_artifact(self, conv_id: str, art_id: str) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM artifacts WHERE id = ? AND conversation_id = ?",
+                (art_id, conv_id),
+            )
+            return cur.rowcount > 0
+
+    def update_conversation_steps(
+        self, conv_id: str, steps: list[AgentStepItem]
+    ) -> list[AgentStepItem]:
+        now = time.time()
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE conversations SET steps_json = ?, updated_at = ? WHERE id = ?",
+                (json.dumps([s.model_dump() for s in steps]), now, conv_id),
+            )
+        return steps
+
+
+ARTIFACT_TOOLS_SCHEMA: list[dict[str, Any]] = [
+    {
+        "type": "function",
+        "function": {
+            "name": "write_artifact",
+            "description": (
+                "Create or update a persistent, versioned conversation Artifact (plan, report, Mermaid diagram, "
+                "HTML/SVG preview, or code). Set request_approval=True on plans when pausing for user review."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "slug": {
+                        "type": "string",
+                        "description": "Stable filename-like identifier (e.g. 'implementation_plan.md', 'audit_report.md').",
+                    },
+                    "title": {"type": "string", "description": "Human-readable artifact title."},
+                    "kind": {
+                        "type": "string",
+                        "enum": ["plan", "report", "diagram", "html", "code"],
+                        "default": "report",
+                    },
+                    "content": {"type": "string", "description": "Full artifact content (Markdown/Mermaid/HTML/code)."},
+                    "summary": {"type": "string", "description": "Optional 1-line summary of the artifact."},
+                    "request_approval": {
+                        "type": "boolean",
+                        "default": False,
+                        "description": "If true, marks artifact awaiting_approval and pauses the turn for user review.",
+                    },
+                },
+                "required": ["slug", "title", "kind", "content"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "update_steps",
+            "description": "Update the live step checklist pinned above the chat composer (survives compaction).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "steps": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "title": {"type": "string"},
+                                "status": {
+                                    "type": "string",
+                                    "enum": ["pending", "in_progress", "done", "skipped", "failed"],
+                                },
+                            },
+                            "required": ["title", "status"],
+                        },
+                    }
+                },
+                "required": ["steps"],
+            },
+        },
+    },
+]

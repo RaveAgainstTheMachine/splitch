@@ -3,6 +3,7 @@ import type { Components } from "react-markdown";
 import {
   Cpu,
   Download,
+  FileText,
   Folder,
   LayoutGrid,
   Network,
@@ -15,6 +16,8 @@ import { ArtifactSplitPane, type InspectedArtifact } from "./ArtifactPreview";
 import type { ConfirmState } from "./ConfirmDialog";
 import { classifyClientMcpEgress } from "./McpTab";
 import { useDialogLightDismiss } from "./ModelsTab";
+import { AgentStepsBar } from "./chat/AgentStepsBar";
+import { ArtifactPane } from "./chat/ArtifactPane";
 import { CodeBlock } from "./chat/ChatCodeBlocks";
 import { ChatComposer, DEFAULT_SAMPLING, type SamplingConfig } from "./chat/ChatComposer";
 import { ContextMemoryDialog, WorkspaceBrowserDialog } from "./chat/ChatDialogs";
@@ -31,6 +34,8 @@ import {
 } from "./chat/chatHelpers";
 import type {
   AgentStatusState,
+  AgentStepItem,
+  ArtifactRecord,
   ChatMessageRecord,
   ConversationSummary,
   DashboardSnapshot,
@@ -118,7 +123,37 @@ export function ChatTab({
   const [swarmPulseAgents, setSwarmPulseAgents] = useState<Record<string, boolean>>({});
   const [worktreeItems, setWorktreeItems] = useState<SwarmWorktreeSummaryItem[]>([]);
   const [worktreeLoading, setWorktreeLoading] = useState(false);
+  const [convArtifacts, setConvArtifacts] = useState<ArtifactRecord[]>([]);
+  const [artifactPaneOpen, setArtifactPaneOpen] = useState(false);
+  const [selectedArtifactId, setSelectedArtifactId] = useState<string | null>(null);
   const swarmDefaultAppliedRef = useRef(false);
+
+  useEffect(() => {
+    if (!activeId) {
+      setConvArtifacts([]);
+      setArtifactPaneOpen(false);
+      setSelectedArtifactId(null);
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await fetch(`/api/chat/conversations/${encodeURIComponent(activeId)}/artifacts`);
+        if (res.ok && !cancelled) {
+          const list = (await res.json()) as ArtifactRecord[];
+          setConvArtifacts(list);
+          if (list.length > 0 && !selectedArtifactId) {
+            setSelectedArtifactId(list[0].id);
+          }
+        }
+      } catch {
+        // ignore transient errors
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeId]);
 
   const latestSwarmRun = swarmRuns.length > 0 ? swarmRuns[swarmRuns.length - 1] : null;
   const activeTileRunId = swarmLayout === "tile" && latestSwarmRun ? latestSwarmRun.id : null;
@@ -1452,6 +1487,19 @@ export function ChatTab({
               setCompactNotice(`Recalled ${cnt} long-term memor${cnt === 1 ? "y" : "ies"}`);
               window.setTimeout(() => setCompactNotice(null), 4000);
             }
+          } else if (event === "artifact_updated") {
+            const art = data as unknown as ArtifactRecord;
+            if (art?.id) {
+              setConvArtifacts((prev) => [art, ...prev.filter((a) => a.id !== art.id)]);
+              setSelectedArtifactId(art.id);
+              setArtifactPaneOpen(true);
+            }
+          } else if (event === "steps_updated") {
+            const nextSteps = (data.steps as AgentStepItem[] | undefined) ?? [];
+            const targetConvId = String(data.conversation_id ?? activeId ?? "");
+            setConversations((prev) =>
+              prev.map((c) => (c.id === targetConvId ? { ...c, steps: nextSteps } : c))
+            );
           } else if (event === "meta") {
             if (activeDraft) {
               const completedDraft = activeDraft;
@@ -1909,7 +1957,9 @@ export function ChatTab({
     textareaRef.current?.focus();
   };
 
-  const rightPaneOpen = Boolean(inspectedArtifact || workspaceInspect || inspectedSwarm);
+  const rightPaneOpen = Boolean(
+    artifactPaneOpen || inspectedArtifact || workspaceInspect || inspectedSwarm
+  );
 
   return (
     <div
@@ -2160,6 +2210,19 @@ export function ChatTab({
               </button>
             )}
 
+            {convArtifacts.length > 0 && (
+              <button
+                type="button"
+                className={`btn btn--sm ${artifactPaneOpen ? "btn--accent" : "btn--ghost"}`}
+                onClick={() => setArtifactPaneOpen((v) => !v)}
+                title="Toggle Persistent Artifacts Pane"
+                aria-label="Toggle Artifacts Pane"
+                aria-pressed={artifactPaneOpen}
+              >
+                <FileText size={13} aria-hidden="true" /> Artifacts ({convArtifacts.length})
+              </button>
+            )}
+
             {!inspectedArtifact && lastArtifact && (
               <button
                 type="button"
@@ -2258,6 +2321,8 @@ export function ChatTab({
         />
         )}
 
+        <AgentStepsBar steps={activeConv?.steps ?? []} />
+
         <ChatComposer
           formRef={formRef}
           textareaRef={textareaRef}
@@ -2313,7 +2378,42 @@ export function ChatTab({
               }
             }}
           />
-          {inspectedSwarm ? (
+          {artifactPaneOpen && activeId ? (
+            <ArtifactPane
+              convId={activeId}
+              artifacts={convArtifacts}
+              selectedId={selectedArtifactId}
+              markdownComponents={markdownComponents}
+              onSelectId={setSelectedArtifactId}
+              onUpdateArtifact={async (artId, content) => {
+                const res = await fetch(
+                  `/api/chat/conversations/${encodeURIComponent(activeId)}/artifacts/${encodeURIComponent(artId)}`,
+                  {
+                    method: "PATCH",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ content })
+                  }
+                );
+                if (res.ok) {
+                  const updated = (await res.json()) as ArtifactRecord;
+                  setConvArtifacts((prev) =>
+                    prev.map((a) => (a.id === updated.id ? updated : a))
+                  );
+                }
+              }}
+              onDeleteArtifact={async (artId) => {
+                const res = await fetch(
+                  `/api/chat/conversations/${encodeURIComponent(activeId)}/artifacts/${encodeURIComponent(artId)}`,
+                  { method: "DELETE" }
+                );
+                if (res.ok) {
+                  setConvArtifacts((prev) => prev.filter((a) => a.id !== artId));
+                  if (selectedArtifactId === artId) setSelectedArtifactId(null);
+                }
+              }}
+              onClose={() => setArtifactPaneOpen(false)}
+            />
+          ) : inspectedSwarm ? (
             <SwarmInspectorPane
               runs={swarmRuns}
               selectedRunId={inspectedSwarm.runId}

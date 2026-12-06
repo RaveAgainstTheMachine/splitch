@@ -3,6 +3,20 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.34.0] - 2026-12-06
+
+### Features (Plans, Artifacts & Step Checklist Phase 1)
+- **Persistent Versioned Artifacts & Step Checklist (`backend/router/chat_store.py`, `backend/shared/models.py`, `dashboard/src/types.ts`):**
+  - Added `artifacts` and `artifact_versions` SQLite tables (WAL mode) plus `agent_mode` (`"plan" | "build"`) and `steps_json` on `conversations`.
+  - Added `ArtifactRecord`, `ArtifactVersionRecord`, `ArtifactUpdateRequest`, and `AgentStepItem` mirrored across Pydantic and TypeScript.
+- **Native Agent Tools, Compaction Anchoring & REST API (`backend/router/chat_context.py`, `backend/router/chat_api.py`, `docs/wiki/API-Reference.md`):**
+  - Added `write_artifact` (`artifact_updated` SSE + `request_approval` clean turn pause) and `update_steps` (`steps_updated` SSE).
+  - `prepare_chat_turn()` now anchors `<active_plan>` (up to 4,000 chars) and `<current_steps>` across context compaction.
+  - Added `GET /api/chat/conversations/{conv_id}/artifacts`, `.../versions`, `PATCH`/`DELETE .../artifacts/{art_id}`, and `GET .../export` (YAML-frontmatter `.md` or `.html`).
+- **Rich Artifact Pane & Live Step Checklist UI (`dashboard/src/components/chat/ArtifactPane.tsx`, `AgentStepsBar.tsx`, `ChatTab.tsx`):**
+  - Added `ArtifactPane` with kind filtering, version selector (`v1`, `v2`, …), inline line-diff toggle (`Diff v(n-1)→v(n)`), Markdown/HTML/Code/Diagram views, inline edit, Copy, and Export.
+  - Added collapsible `AgentStepsBar` pinned directly above `ChatComposer`.
+
 ## [0.33.0] - 2026-12-06
 
 ### Features (Multi-Agent Swarm Sync & Tiled UI Phase B)

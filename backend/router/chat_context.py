@@ -19,6 +19,7 @@ from fastapi import HTTPException
 from backend.router.chat_mcp import fetch_mcp_tools, resolve_exec_node
 from backend.router.chat_store import (
     APPROVAL_REQUIRED_TOOLS,
+    ARTIFACT_TOOLS_SCHEMA,
     MCP_DISCOVERY_TOOLS_SCHEMA,
     MEDIA_TOOLS_SCHEMA,
     SKILL_DISCOVERY_TOOLS_SCHEMA,
@@ -665,6 +666,17 @@ async def prepare_chat_turn(
             f"<conversation_summary>\n{active_conv.compacted_summary.strip()}\n</conversation_summary>"
         )
 
+    active_plan = await asyncio.to_thread(store.get_active_approved_plan, active_conv.id)
+    if active_plan is not None:
+        plan_body = active_plan.content.strip()[:4000]
+        sys_parts.append(
+            f'<active_plan slug="{active_plan.slug}" version="{active_plan.current_version}">\n'
+            f"{plan_body}\n</active_plan>"
+        )
+    if active_conv.steps:
+        step_lines = [f"- [{s.status}] {s.title}" for s in active_conv.steps]
+        sys_parts.append("<current_steps>\n" + "\n".join(step_lines) + "\n</current_steps>")
+
     ws_key = norm_ws_key(active_conv.workspace_subpath)
     if memory_store is not None and active_conv.memory_mode != "off":
         active_scopes = ["global", f"project:{ws_key}", f"chat:{active_conv.id}"]
@@ -805,6 +817,8 @@ async def prepare_chat_turn(
             "`suggest_skill(query, reason)` to search local + skills.sh skills and surface a 1-click recommendation card."
         )
         sys_parts.append("\n".join(mcp_ctx_lines))
+    if active_conv.tools_enabled:
+        tools_payload.extend(ARTIFACT_TOOLS_SCHEMA)
     if active_conv.web_search_enabled:
         tools_payload.extend(WEB_TOOLS_SCHEMA)
     if memory_store is not None and active_conv.memory_mode != "off":

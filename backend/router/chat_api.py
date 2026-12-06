@@ -21,7 +21,7 @@ from typing import Any
 
 import httpx
 from fastapi import APIRouter, HTTPException
-from fastapi.responses import StreamingResponse
+from fastapi.responses import PlainTextResponse, StreamingResponse
 
 from backend.router.chat_context import (
     MEMORY_TOOL_NAMES,
@@ -62,7 +62,11 @@ from backend.router.swarm import SwarmManager
 from backend.router.telemetry import ClusterState
 from backend.router.web_search import execute_web_fetch, execute_web_search
 from backend.shared.models import (
+    AgentStepItem,
     ApprovalDecision,
+    ArtifactRecord,
+    ArtifactUpdateRequest,
+    ArtifactVersionRecord,
     ChatMessageRecord,
     ChatRulesConfig,
     ChatSendRequest,
@@ -302,6 +306,68 @@ def build_chat_router(
         if r.status_code >= 400:
             raise HTTPException(status_code=r.status_code, detail=r.text[:300])
         return WorktreeActionResponse.model_validate(r.json())
+
+    @router.get("/conversations/{conv_id}/artifacts", response_model=list[ArtifactRecord])
+    async def list_conversation_artifacts(conv_id: str) -> list[ArtifactRecord]:
+        return await asyncio.to_thread(store.list_artifacts, conv_id)
+
+    @router.get(
+        "/conversations/{conv_id}/artifacts/{art_id}/versions",
+        response_model=list[ArtifactVersionRecord],
+    )
+    async def list_conversation_artifact_versions(
+        conv_id: str, art_id: str
+    ) -> list[ArtifactVersionRecord]:
+        art = await asyncio.to_thread(store.get_artifact, conv_id, art_id)
+        if art is None:
+            raise HTTPException(status_code=404, detail="Artifact not found")
+        return await asyncio.to_thread(store.list_artifact_versions, conv_id, art_id)
+
+    @router.patch(
+        "/conversations/{conv_id}/artifacts/{art_id}",
+        response_model=ArtifactRecord,
+    )
+    async def update_conversation_artifact(
+        conv_id: str, art_id: str, req: ArtifactUpdateRequest
+    ) -> ArtifactRecord:
+        updated = await asyncio.to_thread(store.update_artifact, conv_id, art_id, req)
+        if updated is None:
+            raise HTTPException(status_code=404, detail="Artifact not found")
+        return updated
+
+    @router.delete("/conversations/{conv_id}/artifacts/{art_id}")
+    async def delete_conversation_artifact(conv_id: str, art_id: str) -> dict:
+        deleted = await asyncio.to_thread(store.delete_artifact, conv_id, art_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Artifact not found")
+        return {"ok": True, "deleted": art_id}
+
+    @router.get("/conversations/{conv_id}/artifacts/{art_id}/export", response_class=PlainTextResponse)
+    async def export_conversation_artifact(conv_id: str, art_id: str) -> PlainTextResponse:
+        art = await asyncio.to_thread(store.get_artifact, conv_id, art_id)
+        if art is None:
+            raise HTTPException(status_code=404, detail="Artifact not found")
+        if art.kind == "html":
+            return PlainTextResponse(
+                content=art.content,
+                media_type="text/html; charset=utf-8",
+                headers={"Content-Disposition": f'attachment; filename="{art.slug}"'},
+            )
+        frontmatter = (
+            f"---\n"
+            f"title: {json.dumps(art.title)}\n"
+            f"slug: {json.dumps(art.slug)}\n"
+            f"kind: {art.kind}\n"
+            f"status: {art.status}\n"
+            f"version: {art.current_version}\n"
+            f"---\n\n"
+        )
+        filename = art.slug if art.slug.endswith(".md") else f"{art.slug}.md"
+        return PlainTextResponse(
+            content=frontmatter + art.content,
+            media_type="text/markdown; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
 
     @router.post("/conversations/bulk-delete", response_model=ConversationBulkResponse)
     async def bulk_delete_conversations(
@@ -953,6 +1019,7 @@ def build_chat_router(
                     )
 
                     round_hit_loop_guard = False
+                    pause_after_round = False
                     for tc in assembled_tools:
                         t_id = tc["id"]
                         t_name = tc["function"]["name"]
@@ -1106,6 +1173,59 @@ def build_chat_router(
                             except Exception as exc:  # noqa: BLE001
                                 tool_ok = False
                                 tool_output = f"Discovery tool error ({t_name}): {exc}"
+                        elif t_name == "write_artifact":
+                            raw_content = str(parsed_args.get("content") or "")
+                            if not raw_content.strip():
+                                tool_ok = False
+                                tool_output = "Artifact content cannot be empty."
+                            else:
+                                req_approval = bool(parsed_args.get("request_approval", False))
+                                art = await asyncio.to_thread(
+                                    store.upsert_artifact,
+                                    conversation_id=conv_id,
+                                    slug=str(parsed_args.get("slug") or "artifact.md"),
+                                    title=str(parsed_args.get("title") or "Artifact"),
+                                    kind=str(parsed_args.get("kind") or "report"),
+                                    content=raw_content,
+                                    summary=str(parsed_args.get("summary") or ""),
+                                    status=("awaiting_approval" if req_approval else "draft"),
+                                )
+                                yield _sse("artifact_updated", art.model_dump(mode="json"))
+                                tool_ok = True
+                                tool_output = json.dumps(
+                                    {
+                                        "ok": True,
+                                        "id": art.id,
+                                        "slug": art.slug,
+                                        "version": art.current_version,
+                                        "status": art.status,
+                                    }
+                                )
+                                if req_approval:
+                                    pause_after_round = True
+                        elif t_name == "update_steps":
+                            raw_steps = parsed_args.get("steps")
+                            if not isinstance(raw_steps, list):
+                                tool_ok = False
+                                tool_output = "Missing 'steps' list for update_steps."
+                            else:
+                                step_items = [
+                                    AgentStepItem.model_validate(s)
+                                    for s in raw_steps
+                                    if isinstance(s, dict) and str(s.get("title") or "").strip()
+                                ][:12]
+                                await asyncio.to_thread(
+                                    store.update_conversation_steps, conv_id, step_items
+                                )
+                                yield _sse(
+                                    "steps_updated",
+                                    {
+                                        "conversation_id": conv_id,
+                                        "steps": [s.model_dump() for s in step_items],
+                                    },
+                                )
+                                tool_ok = True
+                                tool_output = json.dumps({"ok": True, "count": len(step_items)})
                         elif t_name == "spawn_agent":
                             if not active_conv.swarm_enabled:
                                 tool_ok = False
@@ -1417,6 +1537,21 @@ def build_chat_router(
                             disable_tools_next_round = True
                     else:
                         consecutive_loop_guards = 0
+
+                    if pause_after_round:
+                        if active_swarm_run is not None:
+                            await swarm_mgr.finish_run(active_swarm_run.id, "done")
+                            for pkt in _drain_swarm(active_swarm_run.id):
+                                yield pkt
+                            active_swarm_run = None
+                        yield _sse(
+                            "done",
+                            {
+                                "message": asst_msg.model_dump(),
+                                "awaiting_approval": True,
+                            },
+                        )
+                        return
 
                 if active_swarm_run is not None:
                     await swarm_mgr.finish_run(active_swarm_run.id, "done")
