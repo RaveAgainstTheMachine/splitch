@@ -10,6 +10,7 @@ Security invariants:
 from __future__ import annotations
 
 import contextlib
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -19,10 +20,15 @@ from fastapi import HTTPException
 from backend.agent.tools import IGNORED_DIRS, resolve_workspace_path
 from backend.shared.models import (
     GitActionResponse,
+    GitCommitDetailResponse,
     GitDiffResponse,
     GitFileChange,
+    GitGraphCommit,
+    GitGraphRef,
+    GitGraphResponse,
     GitStatusResponse,
     WorkspaceFileContent,
+    WorkspaceFileSearchResponse,
     WorkspaceTreeEntry,
     WorkspaceTreeListing,
     WorktreeActionResponse,
@@ -570,3 +576,194 @@ def remove_git_worktree(
         branch=branch,
         detail="Removed worktree",
     )
+
+
+def search_workspace_files(
+    workspace_root: str, subpath: str = "", query: str = "", limit: int = 30
+) -> WorkspaceFileSearchResponse:
+    ws_root, target = resolve_workspace_path(workspace_root, subpath, ".")
+    if not target.exists() or not target.is_dir():
+        raise HTTPException(status_code=404, detail="Workspace directory not found")
+
+    safe_limit = max(1, min(limit, 100))
+    needle = query.strip().lower()
+    matches: list[str] = []
+    scanned = 0
+    max_scan = 5000
+    truncated = False
+
+    for cur_dir, dirnames, filenames in os.walk(ws_root, followlinks=False):
+        dirnames[:] = sorted(
+            d for d in dirnames if d not in IGNORED_DIRS and not d.startswith(".git")
+        )
+        cur_path = Path(cur_dir)
+        for fname in sorted(filenames):
+            scanned += 1
+            if scanned > max_scan:
+                truncated = True
+                break
+            rel = str((cur_path / fname).relative_to(ws_root)).replace("\\", "/")
+            if not needle or needle in rel.lower():
+                matches.append(rel)
+                if len(matches) >= safe_limit:
+                    truncated = True
+                    break
+        if truncated:
+            break
+
+    return WorkspaceFileSearchResponse(
+        subpath=subpath,
+        query=query,
+        files=matches,
+        truncated=truncated,
+    )
+
+
+def _parse_git_refs(raw_refs: str) -> list[GitGraphRef]:
+    refs: list[GitGraphRef] = []
+    for part in raw_refs.split(","):
+        token = part.strip()
+        if not token:
+            continue
+        if token.startswith("HEAD -> "):
+            target = token[len("HEAD -> ") :].strip()
+            short = target.removeprefix("refs/heads/")
+            refs.append(GitGraphRef(name=short, kind="head"))
+            continue
+        if token == "HEAD":
+            refs.append(GitGraphRef(name="HEAD", kind="head"))
+            continue
+        if token.startswith("tag: "):
+            tag_name = token[len("tag: ") :].strip().removeprefix("refs/tags/")
+            refs.append(GitGraphRef(name=tag_name, kind="tag"))
+            continue
+        if token.startswith("refs/remotes/"):
+            rem_full = token.removeprefix("refs/remotes/")
+            if rem_full.endswith("/HEAD"):
+                continue
+            remote = rem_full.split("/", 1)[0] if "/" in rem_full else ""
+            refs.append(GitGraphRef(name=rem_full, kind="remote", remote=remote))
+            continue
+        if token.startswith("refs/heads/"):
+            refs.append(GitGraphRef(name=token.removeprefix("refs/heads/"), kind="branch"))
+            continue
+        refs.append(GitGraphRef(name=token, kind="branch"))
+    return refs
+
+
+def get_git_graph(
+    workspace_root: str, subpath: str = "", limit: int = 40
+) -> GitGraphResponse:
+    ws_root, _ = resolve_workspace_path(workspace_root, subpath, ".")
+    rc_top, top_out, _ = _run_git(ws_root, ["rev-parse", "--is-inside-work-tree"])
+    if rc_top != 0 or top_out.strip() != "true":
+        return GitGraphResponse(is_git_repo=False)
+
+    _, branch_out, _ = _run_git(ws_root, ["rev-parse", "--abbrev-ref", "HEAD"])
+    branch = branch_out.strip() or "HEAD"
+    safe_limit = max(1, min(limit, 150))
+
+    fmt = "%H%x1f%h%x1f%P%x1f%D%x1f%an%x1f%ar%x1f%s"
+    rc_log, log_out, log_err = _run_git(
+        ws_root,
+        ["log", "--all", "--topo-order", "--decorate=full", f"--format={fmt}", "-n", str(safe_limit + 1)],
+        timeout=10.0,
+    )
+    if rc_log != 0:
+        err_lo = log_err.lower()
+        if "does not have any commits yet" in err_lo or "unknown revision" in err_lo:
+            return GitGraphResponse(is_git_repo=True, branch=branch, commits=[], has_more=False)
+        return GitGraphResponse(
+            is_git_repo=True, branch=branch, commits=[], error=log_err.strip() or "git log failed"
+        )
+
+    commits: list[GitGraphCommit] = []
+    lines = [ln for ln in log_out.splitlines() if ln.strip()]
+    has_more = len(lines) > safe_limit
+    for ln in lines[:safe_limit]:
+        parts = ln.split("\x1f", 6)
+        if len(parts) < 7:
+            continue
+        full_h, short_h, parents_raw, refs_raw, author, rel_time, subject = parts
+        commits.append(
+            GitGraphCommit(
+                hash=full_h.strip(),
+                short_hash=short_h.strip(),
+                parents=[p for p in parents_raw.strip().split() if p],
+                subject=subject.strip(),
+                author=author.strip(),
+                relative_time=rel_time.strip(),
+                refs=_parse_git_refs(refs_raw),
+            )
+        )
+    return GitGraphResponse(
+        is_git_repo=True,
+        branch=branch,
+        commits=commits,
+        has_more=has_more,
+    )
+
+
+def get_git_commit_detail(
+    workspace_root: str, subpath: str = "", commit_hash: str = ""
+) -> GitCommitDetailResponse:
+    ws_root, _ = resolve_workspace_path(workspace_root, subpath, ".")
+    clean_hash = commit_hash.strip()
+    if not re.fullmatch(r"[0-9a-fA-F]{4,40}", clean_hash):
+        raise HTTPException(status_code=400, detail="Invalid commit hash")
+
+    rc_meta, meta_out, meta_err = _run_git(
+        ws_root,
+        ["show", "--no-patch", "--format=%H%x1f%h%x1f%an%x1f%ar%x1f%s", clean_hash],
+    )
+    if rc_meta != 0:
+        raise HTTPException(status_code=404, detail=meta_err.strip() or "Commit not found")
+    parts = meta_out.strip().split("\x1f", 4)
+    full_h = parts[0] if len(parts) > 0 else clean_hash
+    short_h = parts[1] if len(parts) > 1 else clean_hash[:7]
+    author = parts[2] if len(parts) > 2 else ""
+    rel_time = parts[3] if len(parts) > 3 else ""
+    subject = parts[4] if len(parts) > 4 else ""
+
+    _, files_out, _ = _run_git(
+        ws_root, ["diff-tree", "--no-commit-id", "--name-only", "-r", "--root", full_h]
+    )
+    files = [f.strip() for f in files_out.splitlines() if f.strip()]
+
+    _, patch_out, _ = _run_git(
+        ws_root, ["show", "--no-color", "--format=", "--patch", full_h], timeout=10.0
+    )
+    max_patch = 32 * 1024
+    truncated = len(patch_out.encode("utf-8", errors="replace")) > max_patch
+    diff_text = patch_out[:max_patch] if truncated else patch_out
+
+    return GitCommitDetailResponse(
+        hash=full_h,
+        short_hash=short_h,
+        subject=subject,
+        author=author,
+        relative_time=rel_time,
+        files=files,
+        diff=diff_text,
+        truncated=truncated,
+    )
+
+
+def run_git_sync(
+    workspace_root: str, subpath: str = "", action: str = "fetch"
+) -> GitActionResponse:
+    ws_root, _ = resolve_workspace_path(workspace_root, subpath, ".")
+    if action == "fetch":
+        args = ["fetch", "--prune"]
+    elif action == "pull":
+        args = ["pull", "--ff-only"]
+    elif action == "push":
+        args = ["push"]
+    else:
+        raise HTTPException(status_code=400, detail=f"Unsupported git sync action: {action}")
+
+    rc, out, err = _run_git(ws_root, args, timeout=20.0)
+    combined = "\n".join(x for x in (out.strip(), err.strip()) if x)
+    if rc != 0:
+        return GitActionResponse(ok=False, output=combined, error=err.strip() or out.strip() or f"git {action} failed")
+    return GitActionResponse(ok=True, output=combined or f"git {action} completed")

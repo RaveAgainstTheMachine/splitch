@@ -13,13 +13,17 @@ from backend.shared.models import (
     AgentsMdPayload,
     AgentsMdWriteRequest,
     GitActionResponse,
+    GitCommitDetailResponse,
     GitCommitMessageRequest,
     GitCommitMessageResponse,
     GitCommitRequest,
     GitDiffResponse,
+    GitGraphResponse,
     GitPathsRequest,
     GitStatusResponse,
+    GitSyncRequest,
     WorkspaceFileContent,
+    WorkspaceFileSearchResponse,
     WorkspaceTreeListing,
 )
 
@@ -83,6 +87,18 @@ def build_workspace_router(
             params={"subpath": subpath, "dir_path": dir_path},
         )
         return WorkspaceTreeListing.model_validate(data)
+
+    @router.get("/workspace/files", response_model=WorkspaceFileSearchResponse)
+    async def proxy_workspace_files(
+        node_id: str, subpath: str = "", q: str = "", limit: int = 30
+    ) -> WorkspaceFileSearchResponse:
+        data = await _proxy_agent(
+            node_id,
+            "GET",
+            "/workspace/files",
+            params={"subpath": subpath, "q": q, "limit": limit},
+        )
+        return WorkspaceFileSearchResponse.model_validate(data)
 
     @router.get("/workspace/file", response_model=WorkspaceFileContent)
     async def proxy_workspace_file(
@@ -171,6 +187,37 @@ def build_workspace_router(
     async def proxy_git_commit(node_id: str, req: GitCommitRequest) -> GitActionResponse:
         data = await _proxy_agent(
             node_id, "POST", "/workspace/git/commit", json_body=req.model_dump()
+        )
+        return GitActionResponse.model_validate(data)
+
+    @router.get("/git/graph", response_model=GitGraphResponse)
+    async def proxy_git_graph(
+        node_id: str, subpath: str = "", limit: int = 40
+    ) -> GitGraphResponse:
+        data = await _proxy_agent(
+            node_id,
+            "GET",
+            "/workspace/git/graph",
+            params={"subpath": subpath, "limit": limit},
+        )
+        return GitGraphResponse.model_validate(data)
+
+    @router.get("/git/commit", response_model=GitCommitDetailResponse)
+    async def proxy_git_commit_detail(
+        node_id: str, subpath: str = "", hash: str = ""
+    ) -> GitCommitDetailResponse:
+        data = await _proxy_agent(
+            node_id,
+            "GET",
+            "/workspace/git/commit",
+            params={"subpath": subpath, "hash": hash},
+        )
+        return GitCommitDetailResponse.model_validate(data)
+
+    @router.post("/git/sync", response_model=GitActionResponse)
+    async def proxy_git_sync(node_id: str, req: GitSyncRequest) -> GitActionResponse:
+        data = await _proxy_agent(
+            node_id, "POST", "/workspace/git/sync", json_body=req.model_dump()
         )
         return GitActionResponse.model_validate(data)
 

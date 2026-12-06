@@ -1051,6 +1051,56 @@ export interface GitActionResponse {
   error: string | null;
 }
 
+export type ChatMentionKind = "file" | "artifact" | "worker" | "git_diff" | "git_status";
+
+export interface ChatMentionRef {
+  kind: ChatMentionKind;
+  value: string;
+  label?: string;
+}
+
+export interface WorkspaceFileSearchResponse {
+  subpath: string;
+  query: string;
+  files: string[];
+  truncated: boolean;
+}
+
+export interface GitGraphRef {
+  name: string;
+  kind: "head" | "branch" | "remote" | "tag";
+  remote: string;
+}
+
+export interface GitGraphCommit {
+  hash: string;
+  short_hash: string;
+  parents: string[];
+  subject: string;
+  author: string;
+  relative_time: string;
+  refs: GitGraphRef[];
+}
+
+export interface GitGraphResponse {
+  is_git_repo: boolean;
+  branch: string;
+  commits: GitGraphCommit[];
+  has_more: boolean;
+  error: string | null;
+}
+
+export interface GitCommitDetailResponse {
+  hash: string;
+  short_hash: string;
+  subject: string;
+  author: string;
+  relative_time: string;
+  files: string[];
+  diff: string;
+  truncated: boolean;
+}
+
 export type StrataFitTier = "optimal" | "low_ram" | "tight" | "insufficient";
 
 export interface StrataModelSpec {

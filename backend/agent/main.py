@@ -107,7 +107,9 @@ from backend.agent.tools import (
 )
 from backend.agent.workspace_git import (
     create_git_worktree,
+    get_git_commit_detail,
     get_git_diff,
+    get_git_graph,
     get_git_status,
     get_worktree_diff,
     git_commit,
@@ -118,6 +120,8 @@ from backend.agent.workspace_git import (
     merge_git_worktree,
     read_workspace_file,
     remove_git_worktree,
+    run_git_sync,
+    search_workspace_files,
 )
 from backend.router.config import default_data_root
 from backend.shared.engines import (
@@ -149,10 +153,13 @@ from backend.shared.models import (
     EngineKind,
     EngineRuntimeConfig,
     GitActionResponse,
+    GitCommitDetailResponse,
     GitCommitRequest,
     GitDiffResponse,
+    GitGraphResponse,
     GitPathsRequest,
     GitStatusResponse,
+    GitSyncRequest,
     LoadedModel,
     LocalModelFile,
     McpScriptSyncRequest,
@@ -173,6 +180,7 @@ from backend.shared.models import (
     UiThemeConfig,
     WorkspaceDirListing,
     WorkspaceFileContent,
+    WorkspaceFileSearchResponse,
     WorkspaceTreeListing,
     WorktreeActionResponse,
     WorktreeCreateRequest,
@@ -1532,6 +1540,14 @@ async def get_workspace_tree(subpath: str = "", dir_path: str = "") -> Workspace
     return await asyncio.to_thread(list_workspace_tree, WORKSPACE_ROOT, subpath, dir_path)
 
 
+@app.get("/workspace/files", response_model=WorkspaceFileSearchResponse)
+async def get_workspace_files(
+    subpath: str = "", q: str = "", limit: int = 30
+) -> WorkspaceFileSearchResponse:
+    _require_tools_enabled()
+    return await asyncio.to_thread(search_workspace_files, WORKSPACE_ROOT, subpath, q, limit)
+
+
 @app.get("/workspace/file", response_model=WorkspaceFileContent)
 async def get_workspace_file(subpath: str = "", path: str = "") -> WorkspaceFileContent:
     _require_tools_enabled()
@@ -1593,6 +1609,24 @@ async def post_workspace_git_discard(req: GitPathsRequest) -> GitActionResponse:
 async def post_workspace_git_commit(req: GitCommitRequest) -> GitActionResponse:
     _require_tools_enabled()
     return await asyncio.to_thread(git_commit, WORKSPACE_ROOT, req.subpath, req.message)
+
+
+@app.get("/workspace/git/graph", response_model=GitGraphResponse)
+async def get_workspace_git_graph(subpath: str = "", limit: int = 40) -> GitGraphResponse:
+    _require_tools_enabled()
+    return await asyncio.to_thread(get_git_graph, WORKSPACE_ROOT, subpath, limit)
+
+
+@app.get("/workspace/git/commit", response_model=GitCommitDetailResponse)
+async def get_workspace_git_commit(subpath: str = "", hash: str = "") -> GitCommitDetailResponse:
+    _require_tools_enabled()
+    return await asyncio.to_thread(get_git_commit_detail, WORKSPACE_ROOT, subpath, hash)
+
+
+@app.post("/workspace/git/sync", response_model=GitActionResponse)
+async def post_workspace_git_sync(req: GitSyncRequest) -> GitActionResponse:
+    _require_tools_enabled()
+    return await asyncio.to_thread(run_git_sync, WORKSPACE_ROOT, req.subpath, req.action)
 
 
 @app.post("/workspace/worktree/create", response_model=WorktreeActionResponse)

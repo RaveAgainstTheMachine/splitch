@@ -588,6 +588,8 @@ def build_chat_router(
                 media_service=media_service,
                 memory_store=mem_store,
                 user_prompt=req.content,
+                mentions=req.mentions,
+                invoke_skills=req.invoke_skills,
             )
             for pkt in prep_events:
                 yield pkt

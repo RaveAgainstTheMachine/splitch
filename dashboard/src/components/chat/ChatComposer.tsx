@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type React from "react";
 import {
   AlertTriangle,
+  AtSign,
   Globe,
   ImagePlus,
   ShieldAlert,
@@ -10,7 +11,15 @@ import {
   Thermometer,
   X
 } from "lucide-react";
-import type { AgentStatusState, McpServerConfig } from "../../types";
+import type {
+  AgentStatusState,
+  ArtifactRecord,
+  ChatMentionRef,
+  McpServerConfig,
+  SkillItem,
+  SwarmAgentRecord
+} from "../../types";
+import { ComposerPopover, type ComposerPopoverItem } from "./ComposerPopover";
 import { type DraftChatConfig, fmtTokenCompact } from "./chatHelpers";
 
 export interface SamplingConfig {
@@ -48,6 +57,13 @@ export interface ChatComposerProps {
   setDragActive: (val: boolean) => void;
   attachedImages: string[];
   setAttachedImages: React.Dispatch<React.SetStateAction<string[]>>;
+  attachedMentions: ChatMentionRef[];
+  setAttachedMentions: React.Dispatch<React.SetStateAction<ChatMentionRef[]>>;
+  availableSkills: SkillItem[];
+  artifacts: ArtifactRecord[];
+  swarmAgents: SwarmAgentRecord[];
+  workspaceNodeId: string;
+  workspaceSubpath: string;
   composerText: string;
   setComposerText: (val: string) => void;
   streaming: boolean;
@@ -79,6 +95,13 @@ export function ChatComposer({
   setDragActive,
   attachedImages,
   setAttachedImages,
+  attachedMentions,
+  setAttachedMentions,
+  availableSkills,
+  artifacts,
+  swarmAgents,
+  workspaceNodeId,
+  workspaceSubpath,
   composerText,
   setComposerText,
   streaming,
@@ -101,6 +124,274 @@ export function ChatComposer({
   stopGeneration
 }: ChatComposerProps) {
   const [samplingOpen, setSamplingOpen] = useState(false);
+  const [caretPos, setCaretPos] = useState(0);
+  const [selectedIdx, setSelectedIdx] = useState(0);
+  const [dismissedKey, setDismissedKey] = useState<string | null>(null);
+  const [remoteFiles, setRemoteFiles] = useState<string[]>([]);
+  const [filesLoading, setFilesLoading] = useState(false);
+
+  const trigger = useMemo(() => {
+    const pos = Math.max(0, Math.min(caretPos, composerText.length));
+    const before = composerText.slice(0, pos);
+    const slashMatch = /^\/([^\s/]*)$/.exec(before);
+    if (slashMatch) {
+      return { mode: "slash" as const, query: slashMatch[1], start: 0, end: pos, key: `slash:${before}` };
+    }
+    const mentionMatch = /(?:^|\s)@([^\s@]*)$/.exec(before);
+    if (mentionMatch) {
+      const q = mentionMatch[1];
+      const atStart = pos - q.length - 1;
+      return { mode: "mention" as const, query: q, start: atStart, end: pos, key: `mention:${atStart}:${q}` };
+    }
+    return null;
+  }, [composerText, caretPos]);
+
+  const popoverOpen = Boolean(trigger && trigger.key !== dismissedKey && !streaming);
+
+  useEffect(() => {
+    setSelectedIdx(0);
+  }, [trigger?.key]);
+
+  useEffect(() => {
+    if (!popoverOpen || trigger?.mode !== "mention" || !workspaceNodeId) {
+      return;
+    }
+    let cancelled = false;
+    setFilesLoading(true);
+    const timer = window.setTimeout(async () => {
+      try {
+        const url = `/api/nodes/${encodeURIComponent(workspaceNodeId)}/workspace/files?subpath=${encodeURIComponent(
+          workspaceSubpath
+        )}&q=${encodeURIComponent(trigger.query)}&limit=20`;
+        const res = await fetch(url);
+        if (!res.ok) return;
+        const data = (await res.json()) as { files?: string[] };
+        if (!cancelled) {
+          setRemoteFiles(Array.isArray(data.files) ? data.files : []);
+        }
+      } catch {
+        // ignore transient fetch errors while typing
+      } finally {
+        if (!cancelled) setFilesLoading(false);
+      }
+    }, 140);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [popoverOpen, trigger?.mode, trigger?.query, workspaceNodeId, workspaceSubpath]);
+
+  const popoverItems = useMemo<ComposerPopoverItem[]>(() => {
+    if (!trigger) return [];
+    const q = trigger.query.toLowerCase();
+    if (trigger.mode === "slash") {
+      const actions: ComposerPopoverItem[] = [
+        {
+          id: "plan",
+          kind: "action",
+          label: "/plan",
+          description: "Switch to read-only Plan Mode",
+          badge: "Action",
+          value: "/plan "
+        },
+        {
+          id: "build",
+          kind: "action",
+          label: "/build",
+          description: "Switch to Build Mode (full tools)",
+          badge: "Action",
+          value: "/build "
+        },
+        {
+          id: "compact",
+          kind: "action",
+          label: "/compact",
+          description: "Compact conversation context now",
+          badge: "Action",
+          value: "/compact"
+        },
+        {
+          id: "remember",
+          kind: "action",
+          label: "/remember",
+          description: "Save a persistent memory fact",
+          badge: "Action",
+          value: "/remember "
+        },
+        {
+          id: "swarm",
+          kind: "action",
+          label: "/swarm",
+          description: "Enable Swarm multi-agent mode",
+          badge: "Action",
+          value: "/swarm "
+        },
+        {
+          id: "web",
+          kind: "action",
+          label: "/web",
+          description: "Enable Web Search for this chat",
+          badge: "Action",
+          value: "/web "
+        },
+        {
+          id: "clear",
+          kind: "action",
+          label: "/clear",
+          description: "Start a new conversation",
+          badge: "Action",
+          value: "/clear"
+        }
+      ];
+      const skillItems: ComposerPopoverItem[] = availableSkills.map((sk) => ({
+        id: sk.id,
+        kind: "skill",
+        label: `/${sk.id}`,
+        description: sk.description || sk.name,
+        badge: "Skill",
+        value: `/${sk.id} `
+      }));
+      return [...actions, ...skillItems]
+        .filter(
+          (it) =>
+            !q ||
+            it.label.toLowerCase().includes(q) ||
+            it.description.toLowerCase().includes(q)
+        )
+        .slice(0, 16);
+    }
+
+    const gitItems: ComposerPopoverItem[] = [
+      {
+        id: "git_diff:all",
+        kind: "git",
+        label: "@git-diff",
+        description: "Attach current unstaged workspace diff",
+        badge: "Git",
+        value: "all"
+      },
+      {
+        id: "git_status:status",
+        kind: "git",
+        label: "@git-status",
+        description: "Attach current Git status & branch",
+        badge: "Git",
+        value: "status"
+      }
+    ];
+    const artItems: ComposerPopoverItem[] = artifacts.map((art) => ({
+      id: `artifact:${art.id}`,
+      kind: "artifact",
+      label: `@${art.slug}`,
+      description: `${art.kind} · v${art.current_version}`,
+      badge: "Artifact",
+      value: art.id
+    }));
+    const workerItems: ComposerPopoverItem[] = swarmAgents.map((ag) => ({
+      id: `worker:${ag.id}`,
+      kind: "worker",
+      label: `@${ag.role}`,
+      description: `${ag.status} · ${ag.model}`,
+      badge: "Worker",
+      value: ag.id
+    }));
+    const fileItems: ComposerPopoverItem[] = remoteFiles.map((fp) => ({
+      id: `file:${fp}`,
+      kind: "file",
+      label: fp,
+      description: "Workspace file",
+      badge: "File",
+      value: fp
+    }));
+
+    return [...gitItems, ...artItems, ...workerItems, ...fileItems]
+      .filter(
+        (it) =>
+          !q ||
+          it.label.toLowerCase().includes(q) ||
+          it.value.toLowerCase().includes(q) ||
+          it.description.toLowerCase().includes(q)
+      )
+      .slice(0, 18);
+  }, [trigger, availableSkills, artifacts, swarmAgents, remoteFiles]);
+
+  const handleSelectPopoverItem = (item: ComposerPopoverItem) => {
+    if (!trigger) return;
+    if (trigger.mode === "slash") {
+      const nextText = item.value + composerText.slice(trigger.end);
+      setComposerText(nextText);
+      setDismissedKey(null);
+      window.requestAnimationFrame(() => {
+        const el = textareaRef.current;
+        if (el) {
+          el.focus();
+          el.setSelectionRange(item.value.length, item.value.length);
+          setCaretPos(item.value.length);
+        }
+      });
+      return;
+    }
+
+    const mentionKind: ChatMentionRef["kind"] =
+      item.kind === "file"
+        ? "file"
+        : item.kind === "artifact"
+          ? "artifact"
+          : item.kind === "worker"
+            ? "worker"
+            : item.id === "git_status:status"
+              ? "git_status"
+              : "git_diff";
+    const nextRef: ChatMentionRef = {
+      kind: mentionKind,
+      value: item.value,
+      label: item.label.replace(/^@/, "")
+    };
+    setAttachedMentions((prev) => {
+      if (prev.some((m) => m.kind === nextRef.kind && m.value === nextRef.value)) return prev;
+      return [...prev, nextRef];
+    });
+    const beforeAt = composerText.slice(0, trigger.start);
+    const afterAt = composerText.slice(trigger.end).replace(/^\s+/, "");
+    const nextText = beforeAt + (beforeAt && afterAt && !beforeAt.endsWith(" ") ? " " : "") + afterAt;
+    setComposerText(nextText);
+    setDismissedKey(null);
+    window.requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(beforeAt.length, beforeAt.length);
+        setCaretPos(beforeAt.length);
+      }
+    });
+  };
+
+  const handleWrappedKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (popoverOpen && popoverItems.length > 0) {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setSelectedIdx((i) => (i + 1) % popoverItems.length);
+        return;
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setSelectedIdx((i) => (i - 1 + popoverItems.length) % popoverItems.length);
+        return;
+      }
+      if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
+        e.preventDefault();
+        const chosen = popoverItems[Math.min(selectedIdx, popoverItems.length - 1)];
+        if (chosen) handleSelectPopoverItem(chosen);
+        return;
+      }
+      if (e.key === "Escape" && trigger) {
+        e.preventDefault();
+        setDismissedKey(trigger.key);
+        return;
+      }
+    }
+    handleComposerKeyDown(e);
+  };
 
   const hasCustomSampling = Boolean(
     sampling.temperature ||
@@ -185,6 +476,40 @@ export function ChatComposer({
           </div>
         )}
 
+        {popoverOpen && trigger && (
+          <ComposerPopover
+            mode={trigger.mode}
+            items={popoverItems}
+            selectedIndex={Math.min(selectedIdx, Math.max(0, popoverItems.length - 1))}
+            loading={filesLoading}
+            onHoverIndex={setSelectedIdx}
+            onSelect={handleSelectPopoverItem}
+          />
+        )}
+
+        {attachedMentions.length > 0 && (
+          <div className="composer-mentions" aria-label="Pinned context mentions">
+            {attachedMentions.map((m) => (
+              <span key={`${m.kind}:${m.value}`} className="composer-mention-chip">
+                <AtSign size={11} aria-hidden="true" />
+                <span>{m.label || m.value}</span>
+                <button
+                  type="button"
+                  className="composer-mention-chip__rm"
+                  aria-label={`Remove mention ${m.label || m.value}`}
+                  onClick={() =>
+                    setAttachedMentions((prev) =>
+                      prev.filter((it) => !(it.kind === m.kind && it.value === m.value))
+                    )
+                  }
+                >
+                  <X size={10} aria-hidden="true" />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+
         <label htmlFor={composerId} className="visually-hidden">
           Message Splitch
         </label>
@@ -193,10 +518,15 @@ export function ChatComposer({
           id={composerId}
           className="chat-composer__input"
           value={composerText}
-          onChange={(e) => setComposerText(e.target.value)}
-          onKeyDown={handleComposerKeyDown}
+          onChange={(e) => {
+            setComposerText(e.target.value);
+            setCaretPos(e.target.selectionStart ?? e.target.value.length);
+            setDismissedKey(null);
+          }}
+          onSelect={(e) => setCaretPos(e.currentTarget.selectionStart ?? composerText.length)}
+          onKeyDown={handleWrappedKeyDown}
           onPaste={handlePaste}
-          placeholder="Message Splitch…"
+          placeholder="Message Splitch… (/ for actions & skills, @ for context)"
           disabled={streaming}
         />
 

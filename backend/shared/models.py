@@ -709,9 +709,17 @@ class ChatMessageRecord(BaseModel):
     created_at: float
 
 
+class ChatMentionRef(BaseModel):
+    kind: Literal["file", "artifact", "worker", "git_diff", "git_status"]
+    value: str
+    label: str = ""
+
+
 class ChatSendRequest(BaseModel):
     content: str
     images: list[str] = Field(default_factory=list)
+    mentions: list[ChatMentionRef] = Field(default_factory=list)
+    invoke_skills: list[str] = Field(default_factory=list)
     temperature: float | None = Field(default=None, ge=0.0, le=2.0)
     top_p: float | None = Field(default=None, ge=0.0, le=1.0)
     top_k: int | None = Field(default=None, ge=0, le=500)
@@ -1476,6 +1484,53 @@ class GitActionResponse(BaseModel):
     output: str = ""
     commit_sha: str = ""
     error: str | None = None
+
+
+class WorkspaceFileSearchResponse(BaseModel):
+    subpath: str = ""
+    query: str = ""
+    files: list[str] = Field(default_factory=list)
+    truncated: bool = False
+
+
+class GitGraphRef(BaseModel):
+    name: str
+    kind: Literal["head", "branch", "remote", "tag"]
+    remote: str = ""
+
+
+class GitGraphCommit(BaseModel):
+    hash: str
+    short_hash: str
+    parents: list[str] = Field(default_factory=list)
+    subject: str = ""
+    author: str = ""
+    relative_time: str = ""
+    refs: list[GitGraphRef] = Field(default_factory=list)
+
+
+class GitGraphResponse(BaseModel):
+    is_git_repo: bool = False
+    branch: str = ""
+    commits: list[GitGraphCommit] = Field(default_factory=list)
+    has_more: bool = False
+    error: str | None = None
+
+
+class GitSyncRequest(BaseModel):
+    subpath: str = ""
+    action: Literal["fetch", "pull", "push"]
+
+
+class GitCommitDetailResponse(BaseModel):
+    hash: str
+    short_hash: str
+    subject: str = ""
+    author: str = ""
+    relative_time: str = ""
+    files: list[str] = Field(default_factory=list)
+    diff: str = ""
+    truncated: bool = False
 
 
 # ── Strata Sparse-MoE Engine Schemas ─────────────────────────────────────────

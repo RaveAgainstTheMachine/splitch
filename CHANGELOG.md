@@ -3,6 +3,18 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.36.0] - 2026-12-06
+
+### Features (@ Mentions, / Actions & Skills, Git Graph & Multi-Agent Split UI)
+- **`@` Mentions & `/` Actions / Skills Palette (`dashboard/src/components/chat/ComposerPopover.tsx`, `ChatComposer.tsx`, `ChatTab.tsx`, `backend/router/chat_context.py`):**
+  - Added keyboard-navigable `ComposerPopover` for `/` built-in actions (`/plan`, `/build`, `/compact`, `/remember`, `/swarm`, `/web`, `/clear`) and installed `/<skill-id>` one-shot skill invocation (`invoke_skills`).
+  - Added `@` inline autocomplete for workspace files (`GET /api/nodes/{node_id}/workspace/files`), conversation artifacts, `@git-diff` / `@git-status`, and active swarm workers, with removable context chips and deduplicated 8 KB/item (24 KB total) server-side injection in `prepare_chat_turn()`.
+- **VS Code-Style Source Control Git Graph (`dashboard/src/components/chat/GitGraphSection.tsx`, `WorkspaceExplorer.tsx`, `backend/agent/workspace_git.py`, `backend/router/workspace_api.py`):**
+  - Added `GET /api/nodes/{node_id}/git/graph`, `GET /api/nodes/{node_id}/git/commit`, and `POST /api/nodes/{node_id}/git/sync` (`fetch`, `pull`, `push`).
+  - Added collapsible **Graph** section with Fetch/Pull/Push/Refresh actions, multi-lane SVG commit rail, `HEAD`/branch/remote/tag badges, and click-to-inspect commit details & diff.
+- **Multi-Agent Split UI (`dashboard/src/components/ChatTab.tsx`, `dashboard/src/styles/chat.css`):**
+  - Extended `swarmLayout` to `"single" | "split" | "tile"` with a **Single | Split | Tile** header control, docking `SwarmTileGrid` beside the Coordinator thread with a resizable `.chat-splitter` drag handle.
+
 ## [0.35.0] - 2026-12-06
 
 ### Features (Plans, Artifacts & Step Checklist Phase 2)

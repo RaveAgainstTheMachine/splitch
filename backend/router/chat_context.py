@@ -35,6 +35,7 @@ from backend.router.skills_api import scan_installed_skills, search_skills_regis
 from backend.router.telemetry import ClusterState
 from backend.router.web_search import WEB_TOOLS_SCHEMA
 from backend.shared.models import (
+    ChatMentionRef,
     ChatMessageRecord,
     ChatRulesConfig,
     CompactResponse,
@@ -578,6 +579,118 @@ def _records_to_openai_messages(
     return openai_msgs
 
 
+async def _resolve_mentions_context(
+    *,
+    mentions: list[ChatMentionRef],
+    conv: ConversationSummary,
+    cluster: ClusterState,
+    store: ChatStore,
+) -> str:
+    if not mentions:
+        return ""
+
+    exec_node = resolve_exec_node(cluster, conv.exec_node)
+    chunks: list[str] = []
+    seen: set[tuple[str, str]] = set()
+    total_chars = 0
+    max_item = 8000
+    max_total = 24000
+
+    async with httpx.AsyncClient(timeout=httpx.Timeout(6.0, connect=3.0)) as client:
+        for ref in mentions:
+            key = (ref.kind, ref.value)
+            if key in seen:
+                continue
+            seen.add(key)
+
+            block = ""
+            if ref.kind == "artifact":
+                art = await asyncio.to_thread(store.get_artifact, conv.id, ref.value)
+                if art is not None:
+                    body = art.content[:max_item]
+                    trunc = "\n...[truncated]" if len(art.content) > max_item else ""
+                    block = f"### Artifact `{art.slug}` ({art.kind}, v{art.current_version})\n{body}{trunc}"
+            elif ref.kind == "worker":
+                runs = await asyncio.to_thread(store.list_swarm_runs, conv.id)
+                for run in runs[:1]:
+                    agent = next(
+                        (
+                            a
+                            for a in run.agents
+                            if a.id == ref.value or a.role.lower() == ref.value.lower()
+                        ),
+                        None,
+                    )
+                    if agent is not None:
+                        out = (agent.output or agent.error or "")[:max_item]
+                        block = (
+                            f"### Swarm Worker `@{agent.role}` (`{agent.id}`, status={agent.status})\n"
+                            f"Task: {agent.task}\n{out}"
+                        )
+            elif exec_node is not None and exec_node.online:
+                try:
+                    if ref.kind == "file":
+                        r = await client.get(
+                            f"{exec_node.agent_url}/workspace/file",
+                            params={"subpath": conv.workspace_subpath, "path": ref.value},
+                            auth=cluster.agent_auth(),
+                        )
+                        if r.status_code == 200:
+                            data = r.json()
+                            content = str(data.get("content") or "")
+                            if data.get("is_binary"):
+                                block = f"### File `{ref.value}`\n(binary file)"
+                            else:
+                                body = content[:max_item]
+                                trunc = "\n...[truncated]" if len(content) > max_item else ""
+                                lang = str(data.get("language") or "")
+                                block = f"### File `{ref.value}`\n```{lang}\n{body}\n```{trunc}"
+                    elif ref.kind == "git_diff":
+                        target_path = "" if ref.value in ("", "all", "git-diff") else ref.value
+                        r = await client.get(
+                            f"{exec_node.agent_url}/workspace/git/diff",
+                            params={
+                                "subpath": conv.workspace_subpath,
+                                "path": target_path,
+                                "staged": False,
+                            },
+                            auth=cluster.agent_auth(),
+                        )
+                        if r.status_code == 200:
+                            diff = str(r.json().get("diff") or "").strip() or "(no unstaged diff)"
+                            block = f"### Git Diff (`{target_path or 'workspace'}`)\n```diff\n{diff[:max_item]}\n```"
+                    elif ref.kind == "git_status":
+                        r = await client.get(
+                            f"{exec_node.agent_url}/workspace/git/status",
+                            params={"subpath": conv.workspace_subpath},
+                            auth=cluster.agent_auth(),
+                        )
+                        if r.status_code == 200:
+                            st = r.json()
+                            lines = [
+                                f"- {c.get('index_status', ' ')}{c.get('worktree_status', ' ')} {c.get('path', '')}"
+                                for c in (st.get("changes") or [])[:80]
+                            ]
+                            summary = "\n".join(lines) if lines else "(clean working tree)"
+                            block = (
+                                f"### Git Status (branch `{st.get('branch', '')}`)\n{summary[:max_item]}"
+                            )
+                except (httpx.HTTPError, ValueError):
+                    pass
+
+            if not block:
+                continue
+            if total_chars + len(block) > max_total:
+                remaining = max_total - total_chars
+                if remaining > 120:
+                    chunks.append(block[:remaining] + "\n...[mention budget cap reached]")
+                break
+            chunks.append(block)
+            total_chars += len(block)
+
+    return "\n\n".join(chunks)
+
+
 async def prepare_chat_turn(
     *,
     conv: ConversationSummary,
@@ -589,6 +702,8 @@ async def prepare_chat_turn(
     media_service: MediaService | None,
     memory_store: MemoryStore | None = None,
     user_prompt: str = "",
+    mentions: list[ChatMentionRef] | None = None,
+    invoke_skills: list[str] | None = None,
 ) -> tuple[list[bytes], PreparedChatTurn]:
     """Assemble system prompt, auto-compact history when needed, and load tools."""
     events: list[bytes] = []
@@ -609,10 +724,27 @@ async def prepare_chat_turn(
         conv.enabled_skills,
         conv.enabled_mcps,
     )
+    invoked_valid: list[str] = []
+    if invoke_skills:
+        installed_ids = {
+            s.id for s in await asyncio.to_thread(scan_installed_skills, skills_dir)
+        }
+        for sid in invoke_skills:
+            clean_sid = sid.strip()
+            if clean_sid and clean_sid in installed_ids:
+                invoked_valid.append(clean_sid)
+                if clean_sid not in eff_skills:
+                    eff_skills.append(clean_sid)
 
     skills_text = await asyncio.to_thread(load_selected_skills, skills_dir, eff_skills)
     if skills_text:
         sys_parts.append(f"Active Skills:\n{skills_text}")
+    if invoked_valid:
+        sys_parts.append(
+            "User explicitly invoked skill(s) for this turn: "
+            + ", ".join(f"`/{s}`" for s in dict.fromkeys(invoked_valid))
+            + ". Follow their instructions closely."
+        )
 
     if conv.web_search_enabled:
         sys_parts.append(
@@ -846,6 +978,16 @@ async def prepare_chat_turn(
             "research, review, or multi-node execution, call `spawn_agent` to launch focused "
             "workers (default `readonly=true`) and `wait_agents` to collect their results."
         )
+
+    if mentions:
+        mention_ctx = await _resolve_mentions_context(
+            mentions=mentions,
+            conv=active_conv,
+            cluster=cluster,
+            store=store,
+        )
+        if mention_ctx:
+            sys_parts.append(f"Pinned @Mention Context:\n{mention_ctx}")
 
     history_records = [
         m for m in all_history if m.created_at > active_conv.compacted_through_ts

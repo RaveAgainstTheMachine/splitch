@@ -924,8 +924,11 @@ async def test_ui_confirm_delete_trash_bulk_and_pin_e2e(tmp_path: Path) -> None:
                     json={"content": "Seeded E2E handoff", "kind": "handoff", "mentions": ["Coder"]},
                 )
                 await cdp("Page.reload")
-                await wait_until("Boolean(document.querySelector('button[aria-label=\"Toggle Swarm Tile Grid\"]'))")
-                await eval_js("document.querySelector('button[aria-label=\"Toggle Swarm Tile Grid\"]').click()")
+                await wait_until("Boolean(document.querySelector('.swarm-layout-group'))")
+                await eval_js(
+                    "Array.from(document.querySelectorAll('.swarm-layout-group button'))"
+                    ".find(b => (b.textContent || '').trim() === 'Tile').click()"
+                )
                 await wait_until(
                     "document.querySelectorAll('.swarm-tile').length === 2 && "
                     "(document.querySelector('.swarm-tile-grid-shell')?.textContent || '').includes('WS Live') && "
@@ -1048,6 +1051,62 @@ async def test_ui_confirm_delete_trash_bulk_and_pin_e2e(tmp_path: Path) -> None:
                 )
                 updated_art = chat_store.get_artifact(active_id, art_v1.id)
                 assert updated_art is not None and updated_art.status == "approved"
+
+                # Test / slash popover -> /plan & @ mention popover -> removable chip
+                await eval_js("""(() => {
+                    const ta = document.querySelector('textarea.chat-composer__input');
+                    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+                    setter.call(ta, '/pl');
+                    ta.dispatchEvent(new Event('input', { bubbles: true }));
+                    ta.setSelectionRange(3, 3);
+                    ta.dispatchEvent(new Event('select', { bubbles: true }));
+                })()""")
+                await wait_until(
+                    "(document.querySelector('.composer-popover')?.textContent || '').includes('/plan')"
+                )
+                await eval_js("""(() => {
+                    const btn = Array.from(document.querySelectorAll('.composer-popover__item'))
+                      .find(b => (b.textContent || '').includes('/plan'));
+                    btn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+                })()""")
+                await wait_until(
+                    "(document.querySelector('textarea.chat-composer__input')?.value || '').startsWith('/plan')"
+                )
+
+                await eval_js("""(() => {
+                    const ta = document.querySelector('textarea.chat-composer__input');
+                    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+                    setter.call(ta, '@git');
+                    ta.dispatchEvent(new Event('input', { bubbles: true }));
+                    ta.setSelectionRange(4, 4);
+                    ta.dispatchEvent(new Event('select', { bubbles: true }));
+                })()""")
+                await wait_until(
+                    "(document.querySelector('.composer-popover')?.textContent || '').includes('@git-diff')"
+                )
+                await eval_js("""(() => {
+                    const btn = Array.from(document.querySelectorAll('.composer-popover__item'))
+                      .find(b => (b.textContent || '').includes('@git-diff'));
+                    btn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+                })()""")
+                await wait_until(
+                    "(document.querySelector('.composer-mentions')?.textContent || '').includes('git-diff')"
+                )
+                await eval_js("document.querySelector('.composer-mention-chip__rm').click()")
+                await wait_until("!document.querySelector('.composer-mention-chip')")
+
+                # Test Multi-Agent Split UI (Single | Split | Tile) on seeded_run
+                await wait_until(
+                    "(document.querySelector('.swarm-layout-group')?.textContent || '').includes('Split')"
+                )
+                await eval_js(
+                    "Array.from(document.querySelectorAll('.swarm-layout-group button'))"
+                    ".find(b => (b.textContent || '').trim() === 'Split').click()"
+                )
+                await wait_until(
+                    "Boolean(document.querySelector('.chat-swarm-split .chat-swarm-split__thread')) && "
+                    "Boolean(document.querySelector('.chat-swarm-split .swarm-tile-grid-shell'))"
+                )
         finally:
             chrome.terminate()
             try:

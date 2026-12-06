@@ -15,6 +15,7 @@ import {
   Sparkles
 } from "lucide-react";
 import type { ConfirmState } from "../ConfirmDialog";
+import { GitGraphSection } from "./GitGraphSection";
 import type {
   GitFileChange,
   GitStatusResponse,
@@ -487,6 +488,13 @@ export function WorkspaceExplorer({
               })
             )}
           </div>
+
+          <GitGraphSection
+            nodeId={nodeId}
+            subpath={subpath}
+            onError={onError}
+            onAfterSync={onRefreshGit}
+          />
         </div>
       )}
     </div>

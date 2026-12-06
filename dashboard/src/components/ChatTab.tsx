@@ -36,6 +36,7 @@ import type {
   AgentStatusState,
   AgentStepItem,
   ArtifactRecord,
+  ChatMentionRef,
   ChatMessageRecord,
   ConversationSummary,
   DashboardSnapshot,
@@ -94,6 +95,7 @@ export function ChatTab({
 
   const [composerText, setComposerText] = useState("");
   const [attachedImages, setAttachedImages] = useState<string[]>([]);
+  const [attachedMentions, setAttachedMentions] = useState<ChatMentionRef[]>([]);
   const [sampling, setSampling] = useState<SamplingConfig>(DEFAULT_SAMPLING);
   const [dragActive, setDragActive] = useState(false);
 
@@ -117,7 +119,15 @@ export function ChatTab({
   const [swarmWorkerMsgs, setSwarmWorkerMsgs] = useState<SwarmWorkerMessage[]>([]);
   const [swarmLiveText, setSwarmLiveText] = useState<Record<string, string>>({});
   const [swarmLiveReasoning, setSwarmLiveReasoning] = useState<Record<string, string>>({});
-  const [swarmLayout, setSwarmLayout] = useState<"single" | "tile">("single");
+  const [swarmLayout, setSwarmLayout] = useState<"single" | "split" | "tile">("single");
+  const [swarmSplitWidth, setSwarmSplitWidth] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem("splitch_swarm_split_width"));
+      return Number.isFinite(saved) && saved >= 280 && saved <= 760 ? saved : 440;
+    } catch {
+      return 440;
+    }
+  });
   const [swarmBoardPosts, setSwarmBoardPosts] = useState<SwarmBoardPost[]>([]);
   const [swarmWsConnected, setSwarmWsConnected] = useState(false);
   const [swarmPulseAgents, setSwarmPulseAgents] = useState<Record<string, boolean>>({});
@@ -156,7 +166,10 @@ export function ChatTab({
   }, [activeId]);
 
   const latestSwarmRun = swarmRuns.length > 0 ? swarmRuns[swarmRuns.length - 1] : null;
-  const activeTileRunId = swarmLayout === "tile" && latestSwarmRun ? latestSwarmRun.id : null;
+  const activeTileRunId =
+    (swarmLayout === "tile" || swarmLayout === "split") && latestSwarmRun
+      ? latestSwarmRun.id
+      : null;
 
   useEffect(() => {
     if (!activeTileRunId) {
@@ -1350,20 +1363,81 @@ export function ChatTab({
     }
   };
 
-  const sendPrompt = async (promptText: string, promptImages: string[], convOverride?: string) => {
+  const sendPrompt = async (
+    promptText: string,
+    promptImages: string[],
+    convOverride?: string,
+    promptMentions?: ChatMentionRef[]
+  ) => {
     const trimmed = promptText.trim();
-    if (!trimmed && promptImages.length === 0) return;
+    const mentionsToSend = promptMentions ?? [];
+    if (!trimmed && promptImages.length === 0 && mentionsToSend.length === 0) return;
     if (streaming) return;
 
-    if (trimmed === "/plan" || trimmed.startsWith("/plan ")) {
-      updateConfig({ agent_mode: "plan" });
-      const rest = trimmed.slice(5).trim();
-      if (!rest && promptImages.length === 0) {
-        setCompactNotice("Switched to Plan Mode (read-only)");
-        window.setTimeout(() => setCompactNotice(null), 3000);
+    const showToast = (msg: string) => {
+      setCompactNotice(msg);
+      window.setTimeout(() => setCompactNotice(null), 3000);
+    };
+
+    let effectivePrompt = trimmed;
+    const invokeSkills: string[] = [];
+
+    if (effectivePrompt.startsWith("/")) {
+      const spaceIdx = effectivePrompt.search(/\s/);
+      const cmd = (spaceIdx === -1 ? effectivePrompt : effectivePrompt.slice(0, spaceIdx))
+        .slice(1)
+        .toLowerCase();
+      const rest = spaceIdx === -1 ? "" : effectivePrompt.slice(spaceIdx).trim();
+
+      if (cmd === "plan") {
+        updateConfig({ agent_mode: "plan" });
+        if (!rest && promptImages.length === 0 && mentionsToSend.length === 0) {
+          showToast("Switched to Plan Mode (read-only)");
+          return;
+        }
+        effectivePrompt = rest;
+      } else if (cmd === "build") {
+        updateConfig({ agent_mode: "build" });
+        if (!rest && promptImages.length === 0 && mentionsToSend.length === 0) {
+          showToast("Switched to Build Mode");
+          return;
+        }
+        effectivePrompt = rest;
+      } else if (cmd === "compact") {
+        await compactNow();
         return;
+      } else if (cmd === "clear") {
+        await createConversation();
+        return;
+      } else if (cmd === "swarm") {
+        updateConfig({ swarm_enabled: true });
+        if (!rest && promptImages.length === 0 && mentionsToSend.length === 0) {
+          showToast("Enabled Swarm Mode");
+          return;
+        }
+        effectivePrompt = rest;
+      } else if (cmd === "web") {
+        updateConfig({ web_search_enabled: true });
+        if (!rest && promptImages.length === 0 && mentionsToSend.length === 0) {
+          showToast("Enabled Web Search");
+          return;
+        }
+        effectivePrompt = rest;
+      } else {
+        const matchedSkill = skills.find((s) => s.id.toLowerCase() === cmd);
+        if (matchedSkill) {
+          invokeSkills.push(matchedSkill.id);
+          if (!rest && promptImages.length === 0 && mentionsToSend.length === 0) {
+            const next = Array.from(
+              new Set([...(effectiveConfig.enabled_skills ?? []), matchedSkill.id])
+            );
+            updateConfig({ enabled_skills: next });
+            showToast(`Enabled skill /${matchedSkill.id}`);
+            return;
+          }
+          effectivePrompt = rest;
+        }
       }
-      promptText = rest;
     }
 
     let targetId = convOverride ?? activeId;
@@ -1384,7 +1458,7 @@ export function ChatTab({
       id: tempUserId,
       conversation_id: targetId,
       role: "user",
-      content: trimmed,
+      content: effectivePrompt,
       reasoning: "",
       images: promptImages,
       tool_calls: [],
@@ -1404,8 +1478,10 @@ export function ChatTab({
 
     try {
       const bodyPayload: Record<string, unknown> = {
-        content: trimmed,
-        images: promptImages
+        content: effectivePrompt,
+        images: promptImages,
+        mentions: mentionsToSend,
+        invoke_skills: invokeSkills
       };
       const optFloat = (v: string) => {
         const n = v.trim() !== "" ? Number(v) : Number.NaN;
@@ -1720,10 +1796,12 @@ export function ChatTab({
     if (streaming) return;
     const text = composerText;
     const imgs = attachedImages;
-    if (!text.trim() && imgs.length === 0) return;
+    const mentions = attachedMentions;
+    if (!text.trim() && imgs.length === 0 && mentions.length === 0) return;
     setComposerText("");
     setAttachedImages([]);
-    void sendPrompt(text, imgs);
+    setAttachedMentions([]);
+    void sendPrompt(text, imgs, undefined, mentions);
   };
 
   const handleComposerKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -2183,16 +2261,27 @@ export function ChatTab({
             )}
 
             {latestSwarmRun && (
-              <button
-                type="button"
-                className={`btn btn--sm ${swarmLayout === "tile" ? "btn--accent" : "btn--ghost"}`}
-                onClick={() => setSwarmLayout((m) => (m === "tile" ? "single" : "tile"))}
-                title="Toggle Swarm Tile Grid"
-                aria-label="Toggle Swarm Tile Grid"
-                aria-pressed={swarmLayout === "tile"}
-              >
-                <LayoutGrid size={13} aria-hidden="true" /> Tile Grid
-              </button>
+              <div className="swarm-layout-group" role="group" aria-label="Swarm layout">
+                {(["single", "split", "tile"] as const).map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    className={`btn btn--sm ${swarmLayout === mode ? "btn--accent" : "btn--ghost"}`}
+                    onClick={() => setSwarmLayout(mode)}
+                    aria-pressed={swarmLayout === mode}
+                    title={
+                      mode === "single"
+                        ? "Coordinator thread only"
+                        : mode === "split"
+                          ? "Side-by-side Coordinator + Swarm workers"
+                          : "Full-width Swarm Tile Grid"
+                    }
+                  >
+                    {mode === "tile" && <LayoutGrid size={12} aria-hidden="true" />}
+                    {mode === "single" ? "Single" : mode === "split" ? "Split" : "Tile"}
+                  </button>
+                ))}
+              </div>
             )}
 
             <label
@@ -2268,7 +2357,9 @@ export function ChatTab({
             onOpenWorktreeDiff={(_wtSub, filePath) => void openWorkspaceDiff(filePath, false)}
           />
         ) : (
-          <ChatMessageList
+          <div className={swarmLayout === "split" && latestSwarmRun ? "chat-swarm-split" : "chat-swarm-single"}>
+            <div className="chat-swarm-split__thread">
+              <ChatMessageList
           activeId={activeId}
           activeConv={activeConv}
           visibleMessages={visibleMessages}
@@ -2330,6 +2421,67 @@ export function ChatTab({
             }
           }}
         />
+            </div>
+            {swarmLayout === "split" && latestSwarmRun && (
+              <>
+                <div
+                  className="chat-splitter"
+                  role="separator"
+                  tabIndex={0}
+                  aria-orientation="vertical"
+                  aria-label="Resize Swarm split pane"
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    const splitter = e.currentTarget;
+                    const startX = e.clientX;
+                    const startW = swarmSplitWidth;
+                    splitter.setPointerCapture(e.pointerId);
+                    const onMove = (mv: PointerEvent) => {
+                      const next = Math.max(280, Math.min(760, startW - (mv.clientX - startX)));
+                      setSwarmSplitWidth(next);
+                    };
+                    const onUp = (up: PointerEvent) => {
+                      if (splitter.hasPointerCapture(up.pointerId)) {
+                        splitter.releasePointerCapture(up.pointerId);
+                      }
+                      window.removeEventListener("pointermove", onMove);
+                      window.removeEventListener("pointerup", onUp);
+                      try {
+                        localStorage.setItem("splitch_swarm_split_width", String(swarmSplitWidth));
+                      } catch {
+                        // ignore storage errors
+                      }
+                    };
+                    window.addEventListener("pointermove", onMove);
+                    window.addEventListener("pointerup", onUp);
+                  }}
+                />
+                <div
+                  className="chat-swarm-split__pane"
+                  style={{ width: `${swarmSplitWidth}px` }}
+                >
+                  <SwarmTileGrid
+                    run={latestSwarmRun}
+                    posts={swarmBoardPosts}
+                    worktreeItems={worktreeItems}
+                    worktreeLoading={worktreeLoading}
+                    liveTextByAgent={swarmLiveText}
+                    liveReasoningByAgent={swarmLiveReasoning}
+                    pulseAgentIds={swarmPulseAgents}
+                    wsConnected={swarmWsConnected}
+                    onClose={() => setSwarmLayout("single")}
+                    onCancelAgent={handleCancelSwarmAgent}
+                    onSteerAgent={handleSteerSwarmAgent}
+                    onPostBoard={handlePostSwarmBoard}
+                    onRefreshWorktrees={() => void fetchWorktrees(latestSwarmRun.id)}
+                    onMergeWorktree={handleMergeWorktree}
+                    onDiscardWorktree={handleDiscardWorktree}
+                    onOpenWorktreeDiff={(_wtSub, filePath) => void openWorkspaceDiff(filePath, false)}
+                  />
+                </div>
+              </>
+            )}
+          </div>
         )}
 
         <AgentStepsBar steps={activeConv?.steps ?? []} />
@@ -2343,6 +2495,13 @@ export function ChatTab({
           setDragActive={setDragActive}
           attachedImages={attachedImages}
           setAttachedImages={setAttachedImages}
+          attachedMentions={attachedMentions}
+          setAttachedMentions={setAttachedMentions}
+          availableSkills={skills}
+          artifacts={convArtifacts}
+          swarmAgents={latestSwarmRun?.agents ?? []}
+          workspaceNodeId={wsNodeId}
+          workspaceSubpath={effectiveConfig.workspace_subpath}
           composerText={composerText}
           setComposerText={setComposerText}
           streaming={streaming}

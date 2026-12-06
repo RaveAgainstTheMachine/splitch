@@ -201,6 +201,7 @@ Authenticated with `SPLITCH_AGENT_TOKEN` when configured:
 | `POST` | `/sync/mcp-script` | Write a custom generated Python MCP script to local node. |
 | `GET` | `/workspace/dirs` | List sandboxed subdirectories (requires `SPLITCH_ENABLE_TOOLS=1`). |
 | `GET` | `/workspace/tree` | Lazy directory listing with file sizes (requires `SPLITCH_ENABLE_TOOLS=1`). |
+| `GET` | `/workspace/files` | Search workspace file paths with ignored-dir pruning (requires `SPLITCH_ENABLE_TOOLS=1`). |
 | `GET` | `/workspace/file` | Read-only file viewer (256 KB cap, binary detection, language inference). |
 | `GET` | `/workspace/git/status` | Git branch, ahead/behind, and staged/unstaged/untracked changes. |
 | `GET` | `/workspace/git/diff` | Unified diff for staged or working-tree/untracked files. |
@@ -208,6 +209,9 @@ Authenticated with `SPLITCH_AGENT_TOKEN` when configured:
 | `POST` | `/workspace/git/unstage` | Unstage selected workspace paths (`git restore --staged --`). |
 | `POST` | `/workspace/git/discard` | Discard working-tree changes or remove untracked files. |
 | `POST` | `/workspace/git/commit` | Commit staged changes with message. |
+| `GET` | `/workspace/git/graph` | Topological Git commit graph with parent hashes and branch/remote/tag refs. |
+| `GET` | `/workspace/git/commit` | Commit metadata, changed files, and truncated patch for a specific commit hash. |
+| `POST` | `/workspace/git/sync` | Run safe remote sync (`fetch`, `pull --ff-only`, or `push`). |
 | `POST` | `/system/update` | Signed self-update endpoint for worker node agents (`splitch-router` → `splitch-agent`). |
 | `POST` | `/system/rollback` | Signed rollback endpoint for worker node agents. |
 | `POST` | `/desktop/sync-theme` | Signed router → agent push to sync local desktop/app-menu/`.icns`/`.lnk` icons. |
@@ -276,6 +280,7 @@ Authenticated with `SPLITCH_AGENT_TOKEN` when configured:
 | `POST` | `/api/system/rollback-cluster` | Roll back online worker nodes and router to their previous git revision. |
 | `GET` | `/api/system/update-cluster/status` | Poll live per-node progress for the active cluster update/rollback job. |
 | `GET` | `/api/nodes/{node_id}/workspace/tree` | Proxy lazy directory tree listing for a tools-enabled node. |
+| `GET` | `/api/nodes/{node_id}/workspace/files` | Proxy workspace file path search for `@` mention autocomplete. |
 | `GET` | `/api/nodes/{node_id}/workspace/file` | Proxy read-only file content for a tools-enabled node. |
 | `GET` | `/api/nodes/{node_id}/git/status` | Proxy Git repository status for a tools-enabled node. |
 | `GET` | `/api/nodes/{node_id}/git/diff` | Proxy unified diff for a file (`staged=true\|false`). |
@@ -283,6 +288,9 @@ Authenticated with `SPLITCH_AGENT_TOKEN` when configured:
 | `POST` | `/api/nodes/{node_id}/git/unstage` | Unstage selected paths on target node. |
 | `POST` | `/api/nodes/{node_id}/git/discard` | Discard uncommitted changes on target node. |
 | `POST` | `/api/nodes/{node_id}/git/commit` | Commit staged changes on target node. |
+| `GET` | `/api/nodes/{node_id}/git/graph` | Proxy topological Git commit graph and refs for target node. |
+| `GET` | `/api/nodes/{node_id}/git/commit` | Proxy commit metadata, changed files, and patch diff for target node. |
+| `POST` | `/api/nodes/{node_id}/git/sync` | Proxy Git `fetch`, `pull --ff-only`, or `push` on target node. |
 | `POST` | `/api/nodes/{node_id}/git/generate-commit-message` | Summarize staged/working diff into a Conventional Commit message via `/v1/chat/completions`. |
 
 ---
