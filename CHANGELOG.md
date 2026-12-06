@@ -3,6 +3,12 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.36.1] - 2026-12-06
+
+### Improvements
+- **System Prompt Session State & Commands Awareness (`backend/router/chat_context.py`):**
+  - `prepare_chat_turn()` now injects a compact 2-line `Session State` (`mode`, `tools`, `swarm`, `web`, `memory`, `auto_compact`, `node`) and `User Commands & Mentions` (`/plan`, `/build`, `/compact`, `/remember`, `/swarm`, `/web`, `/clear`, `/<skill-id>`, `@file`, `@artifact`, `@git-diff`, `@git-status`, `@worker`) header into the stable system prompt prefix.
+
 ## [0.36.0] - 2026-12-06
 
 ### Features (@ Mentions, / Actions & Skills, Git Graph & Multi-Agent Split UI)

@@ -707,9 +707,24 @@ async def prepare_chat_turn(
 ) -> tuple[list[bytes], PreparedChatTurn]:
     """Assemble system prompt, auto-compact history when needed, and load tools."""
     events: list[bytes] = []
+    node_label = conv.exec_node.strip() or "auto"
     sys_parts = [
         "You are Splitch, a precise local AI engineering assistant.",
         "Be concise, accurate, and use tools directly when inspecting or modifying workspace files.",
+        (
+            f"Session State: mode={conv.agent_mode}, "
+            f"tools={'on' if conv.tools_enabled else 'off'}, "
+            f"swarm={'on' if conv.swarm_enabled else 'off'}, "
+            f"web={'on' if conv.web_search_enabled else 'off'}, "
+            f"memory={conv.memory_mode}, "
+            f"auto_compact={'on' if conv.auto_compact else 'off'}, "
+            f"node={node_label}."
+        ),
+        (
+            "User Commands & Mentions: `/plan`, `/build`, `/compact`, `/remember`, "
+            "`/swarm`, `/web`, `/clear`, `/<skill-id>`, plus `@file`, `@artifact`, "
+            "`@git-diff`, `@git-status`, `@worker`."
+        ),
     ]
     rules_cfg = await asyncio.to_thread(load_chat_rules, data_dir)
     if rules_cfg.global_rules.strip():

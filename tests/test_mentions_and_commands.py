@@ -200,6 +200,9 @@ def test_prepare_chat_turn_mentions_and_invoke_skills(tmp_path: Path) -> None:
         assert "audit-skill" in turn.eff_skills
         assert "nonexistent-skill" not in turn.eff_skills
         sys_msg = turn.openai_msgs[0]["content"]
+        assert "Session State: mode=" in sys_msg
+        assert "tools=on" in sys_msg
+        assert "User Commands & Mentions: `/plan`, `/build`, `/compact`" in sys_msg
         assert "Always check boundaries." in sys_msg
         assert "User explicitly invoked skill(s) for this turn: `/audit-skill`" in sys_msg
         assert "Pinned @Mention Context:" in sys_msg
@@ -517,3 +520,46 @@ def test_git_graph_empty_repo_and_invalid_sync(tmp_path: Path) -> None:
     with pytest.raises(HTTPException) as missing_commit:
         get_git_commit_detail(str(tmp_path), "empty_repo", "deadbeef")
     assert missing_commit.value.status_code == 404
+
+
+def test_session_state_and_commands_non_default_flags(tmp_path: Path) -> None:
+    data_dir = tmp_path / "data"
+    skills_dir = tmp_path / "skills"
+    data_dir.mkdir()
+    skills_dir.mkdir()
+    store = ChatStore(data_dir / "chat.db")
+
+    conv = store.create_conversation(
+        ConversationCreate(
+            title="Non-default Session Test",
+            agent_mode="plan",
+            tools_enabled=False,
+            swarm_enabled=True,
+            web_search_enabled=True,
+            memory_mode="read_only",
+            auto_compact=False,
+            exec_node="rig-1",
+            workspace_subpath=".",
+        )
+    )
+
+    cfg = SplitchConfig()
+    cluster = ClusterState(cfg)
+
+    _, turn = asyncio.run(
+        prepare_chat_turn(
+            conv=conv,
+            cluster=cluster,
+            store=store,
+            data_dir=data_dir,
+            skills_dir=skills_dir,
+            scopes_file=data_dir / "scopes.json",
+            media_service=None,
+            user_prompt="Hello",
+        )
+    )
+
+    sys_msg = turn.openai_msgs[0]["content"]
+    assert "Session State: mode=plan, tools=off, swarm=on, web=on, memory=read_only, auto_compact=off, node=rig-1." in sys_msg
+    assert "User Commands & Mentions: `/plan`, `/build`, `/compact`, `/remember`, `/swarm`, `/web`, `/clear`, `/<skill-id>`, plus `@file`, `@artifact`, `@git-diff`, `@git-status`, `@worker`." in sys_msg
+
