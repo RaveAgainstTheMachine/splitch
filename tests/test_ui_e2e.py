@@ -1045,11 +1045,21 @@ async def test_ui_confirm_delete_trash_bulk_and_pin_e2e(tmp_path: Path) -> None:
                 await cdp("Page.reload")
                 await wait_until(
                     "(document.querySelector('.agent-steps-bar')?.textContent || '').includes('Steps (1/2 done)') && "
+                    "document.querySelector('.agent-steps__toggle')?.getAttribute('aria-expanded') === 'true' && "
+                    "(document.querySelector('.agent-steps__row--done')?.textContent || '').includes('Inspect DB') && "
+                    "(document.querySelector('.agent-steps__row--active')?.textContent || '').includes('Verify UI') && "
+                    "Boolean(document.querySelector('.agent-steps__dots')) && "
                     "Boolean(document.querySelector('button[aria-label=\"Toggle Artifacts Pane\"]'))"
                 )
-                await eval_js("document.querySelector('.agent-steps-bar button').click()")
+                await eval_js("document.querySelector('.agent-steps__toggle').click()")
                 await wait_until(
-                    "(document.querySelector('.agent-steps-bar')?.textContent || '').includes('Inspect DB')"
+                    "document.querySelector('.agent-steps__toggle')?.getAttribute('aria-expanded') === 'false' && "
+                    "!document.querySelector('.agent-steps__list')"
+                )
+                await eval_js("document.querySelector('.agent-steps__toggle').click()")
+                await wait_until(
+                    "document.querySelector('.agent-steps__toggle')?.getAttribute('aria-expanded') === 'true' && "
+                    "Boolean(document.querySelector('.agent-steps__list'))"
                 )
                 await eval_js("document.querySelector('button[aria-label=\"Toggle Artifacts Pane\"]').click()")
                 await wait_until(

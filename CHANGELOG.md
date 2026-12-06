@@ -3,6 +3,13 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.39.1] - 2026-12-06
+
+### Antigravity-Style Live Execution Steps Checklist
+- **`AgentStepsBar` Visual & Ergonomic Polish (`dashboard/src/components/chat/AgentStepsBar.tsx`, `dashboard/src/styles/chat.css`):**
+  - Auto-expands the live checklist card whenever an `in_progress` step is active (while remaining collapsible via the header toggle).
+  - Styled completed (`done`) steps with dimmed typography, active (`in_progress`) steps with bright primary text and an animated 2×2 pulsing SVG dot-grid indicator (`prefers-reduced-motion` aware), and removed redundant right-hand status text labels.
+
 ## [0.39.0] - 2026-12-06
 
 ### Benchmarking, KV-Cache Persistence, Model Compare & Wiki Sync

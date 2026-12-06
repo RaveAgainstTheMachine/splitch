@@ -5,8 +5,6 @@ import {
   ChevronDown,
   ChevronRight,
   Circle,
-  ListChecks,
-  Loader2,
   SkipForward
 } from "lucide-react";
 import type { AgentStepItem } from "../../types";
@@ -15,85 +13,88 @@ export interface AgentStepsBarProps {
   steps: AgentStepItem[];
 }
 
+function StepDotsIcon() {
+  return (
+    <svg
+      className="agent-steps__dots"
+      width="14"
+      height="14"
+      viewBox="0 0 14 14"
+      fill="currentColor"
+      aria-hidden="true"
+    >
+      <circle cx="4.5" cy="4.5" r="1.4" className="agent-steps__dot agent-steps__dot--1" />
+      <circle cx="9.5" cy="4.5" r="1.4" className="agent-steps__dot agent-steps__dot--2" />
+      <circle cx="4.5" cy="9.5" r="1.4" className="agent-steps__dot agent-steps__dot--3" />
+      <circle cx="9.5" cy="9.5" r="1.4" className="agent-steps__dot agent-steps__dot--4" />
+    </svg>
+  );
+}
+
 export function AgentStepsBar({ steps }: AgentStepsBarProps) {
-  const [expanded, setExpanded] = useState(false);
+  const [expandedOverride, setExpandedOverride] = useState<boolean | null>(null);
 
   if (!steps || steps.length === 0) return null;
 
   const doneCount = steps.filter((s) => s.status === "done").length;
   const activeStep = steps.find((s) => s.status === "in_progress");
+  const hasActive = Boolean(activeStep);
+  const expanded = expandedOverride ?? hasActive;
 
   return (
-    <section
-      className="agent-steps-bar"
-      style={{
-        border: "1px solid var(--border)",
-        borderRadius: "6px",
-        background: "var(--bg-elevated)",
-        margin: "0 0.75rem 0.45rem",
-        padding: "0.35rem 0.6rem",
-        fontSize: "0.8rem"
-      }}
-    >
+    <section className="agent-steps-bar" aria-label="Execution steps">
       <button
         type="button"
-        onClick={() => setExpanded((v) => !v)}
+        className="agent-steps__toggle"
+        onClick={() => setExpandedOverride(!expanded)}
         aria-expanded={expanded}
-        style={{
-          width: "100%",
-          background: "transparent",
-          border: "none",
-          color: "inherit",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: "0.5rem",
-          cursor: "pointer",
-          padding: 0,
-          textAlign: "left"
-        }}
       >
-        <span style={{ display: "flex", alignItems: "center", gap: "0.4rem", minWidth: 0 }}>
-          {expanded ? <ChevronDown size={13} aria-hidden="true" /> : <ChevronRight size={13} aria-hidden="true" />}
-          <ListChecks size={13} aria-hidden="true" />
-          <strong>
+        <span className="agent-steps__summary">
+          {expanded ? (
+            <ChevronDown size={13} aria-hidden="true" />
+          ) : (
+            <ChevronRight size={13} aria-hidden="true" />
+          )}
+          <span className="agent-steps__count">
             Steps ({doneCount}/{steps.length} done)
-          </strong>
-          {activeStep && (
-            <span className="muted" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-              — {activeStep.title}
-            </span>
+          </span>
+          {!expanded && activeStep && (
+            <span className="agent-steps__active-preview">— {activeStep.title}</span>
           )}
         </span>
       </button>
 
       {expanded && (
-        <ul
-          style={{
-            listStyle: "none",
-            margin: "0.4rem 0 0",
-            padding: 0,
-            display: "flex",
-            flexDirection: "column",
-            gap: "0.25rem"
-          }}
-        >
-          {steps.map((s, idx) => (
-            <li
-              key={`${idx}-${s.title}`}
-              style={{ display: "flex", alignItems: "center", gap: "0.4rem" }}
-            >
-              {s.status === "done" && <CheckCircle2 size={13} className="text-ok" aria-hidden="true" />}
-              {s.status === "in_progress" && <Loader2 size={13} aria-hidden="true" />}
-              {s.status === "pending" && <Circle size={13} className="muted" aria-hidden="true" />}
-              {s.status === "failed" && <AlertCircle size={13} className="text-err" aria-hidden="true" />}
-              {s.status === "skipped" && <SkipForward size={13} className="muted" aria-hidden="true" />}
-              <span className={s.status === "skipped" ? "muted" : undefined}>{s.title}</span>
-              <span className="muted" style={{ fontSize: "0.72rem", marginInlineStart: "auto" }}>
-                {s.status}
-              </span>
-            </li>
-          ))}
+        <ul className="agent-steps__list">
+          {steps.map((s, idx) => {
+            const stateClass =
+              s.status === "done"
+                ? "agent-steps__row--done"
+                : s.status === "in_progress"
+                  ? "agent-steps__row--active"
+                  : s.status === "failed"
+                    ? "agent-steps__row--failed"
+                    : s.status === "skipped"
+                      ? "agent-steps__row--skipped"
+                      : "agent-steps__row--pending";
+
+            return (
+              <li
+                key={`${idx}-${s.title}`}
+                className={`agent-steps__row ${stateClass}`}
+                aria-label={`${s.title} (${s.status})`}
+              >
+                <span className="agent-steps__icon">
+                  {s.status === "done" && <CheckCircle2 size={14} aria-hidden="true" />}
+                  {s.status === "in_progress" && <StepDotsIcon />}
+                  {s.status === "pending" && <Circle size={14} aria-hidden="true" />}
+                  {s.status === "failed" && <AlertCircle size={14} aria-hidden="true" />}
+                  {s.status === "skipped" && <SkipForward size={14} aria-hidden="true" />}
+                </span>
+                <span className="agent-steps__title">{s.title}</span>
+              </li>
+            );
+          })}
         </ul>
       )}
     </section>
