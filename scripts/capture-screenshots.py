@@ -135,8 +135,8 @@ async def capture_all() -> None:
                 id="m1",
                 conversation_id=c1.id,
                 role="user",
-                content="Review @src/security.py and draft a rollout checklist in Plan Mode.",
-                created_at=now - 20,
+                content="Audit @backend/router/policy.py and design same-GPU multi-agent slot admission so 2–4 panes can share one GPU cleanly.",
+                created_at=now - 60,
             )
         )
         store.add_message(
@@ -144,8 +144,80 @@ async def capture_all() -> None:
                 id="m2",
                 conversation_id=c1.id,
                 role="assistant",
-                content="Audited `src/security.py` read-only and drafted `implementation_plan.md` for approval:\n\n- Fail-closed approval nonces\n- Signed `/mcp/execute` `env` + loader denylist\n- Same-GPU slot admission across panes",
-                meta={"node": "dual-rig", "model": "Qwen3-32B-Q4_K_M", "tps": 48.2},
+                reasoning="Checking check_node_eligibility() and ClusterState.acquire_gpu_slot() to verify whether loaded models skip extra VRAM reservation.",
+                content=(
+                    "Inspected `backend/router/policy.py` and `telemetry.py`. Same-model co-location already shares parallel slots (`-np`) with zero extra weight VRAM:\n\n"
+                    "```python\n"
+                    "if not model_loaded and not model_reserved and vram_total > 0:\n"
+                    "    effective_free = max(0.0, vram_free - pending_other)\n"
+                    "    if effective_free < max(guards.min_vram_free_mb, est_vram_mb):\n"
+                    "        return f\"{node.node_id}_vram_low\"\n"
+                    "```\n\n"
+                    "- **Same loaded model (1–4 panes):** routes to the same GPU immediately.\n"
+                    "- **Different model:** co-locates if `effective_free` fits, otherwise spills to `gpu-1`."
+                ),
+                tool_calls=[
+                    {
+                        "id": "tc1",
+                        "type": "function",
+                        "function": {
+                            "name": "read_file",
+                            "arguments": "{\"path\": \"backend/router/policy.py\", \"start_line\": 135, \"end_line\": 195}",
+                        },
+                    },
+                    {
+                        "id": "tc2",
+                        "type": "function",
+                        "function": {
+                            "name": "grep_search",
+                            "arguments": "{\"query\": \"acquire_gpu_slot\"}",
+                        },
+                    },
+                ],
+                meta={"node": "dual-rig", "model": "Qwen3-32B-Q4_K_M", "tps": 52.4},
+                created_at=now - 45,
+            )
+        )
+        store.add_message(
+            ChatMessageRecord(
+                id="m2_t1",
+                conversation_id=c1.id,
+                role="tool",
+                tool_call_id="tc1",
+                tool_name="read_file",
+                content="def check_node_eligibility(node, target_model, ...): # 60 lines read",
+                meta={"ok": True},
+                created_at=now - 44,
+            )
+        )
+        store.add_message(
+            ChatMessageRecord(
+                id="m2_t2",
+                conversation_id=c1.id,
+                role="tool",
+                tool_call_id="tc2",
+                tool_name="grep_search",
+                content="backend/router/telemetry.py:135: def acquire_gpu_slot(...)",
+                meta={"ok": True},
+                created_at=now - 43,
+            )
+        )
+        store.add_message(
+            ChatMessageRecord(
+                id="m2b",
+                conversation_id=c1.id,
+                role="user",
+                content="Draft `implementation_plan.md` with the rollout checklist and pause for approval.",
+                created_at=now - 25,
+            )
+        )
+        store.add_message(
+            ChatMessageRecord(
+                id="m2c",
+                conversation_id=c1.id,
+                role="assistant",
+                content="Saved `implementation_plan.md` (`v1`) and updated the step checklist. Click **Approve & Execute** in the Artifacts drawer to switch to Build Mode.",
+                meta={"node": "dual-rig", "model": "Qwen3-32B-Q4_K_M", "tps": 54.1},
                 created_at=now - 10,
             )
         )
@@ -154,8 +226,8 @@ async def capture_all() -> None:
                 id="m3",
                 conversation_id=c2.id,
                 role="user",
-                content="Verify replay cache eviction & CORS boundaries.",
-                created_at=now - 15,
+                content="Run an adversarial pass on `/mcp/execute`, `NonceReplayCache`, and CORS boundaries.",
+                created_at=now - 35,
             )
         )
         store.add_message(
@@ -163,7 +235,34 @@ async def capture_all() -> None:
                 id="m4",
                 conversation_id=c2.id,
                 role="assistant",
-                content="Verified `NonceReplayCache` evicts oldest entry only at 2048 cap and CORS restricts credentials to explicit router origins.",
+                content=(
+                    "| Surface | Hardening Applied | Status |\n"
+                    "| --- | --- | --- |\n"
+                    "| `/mcp/execute` | Signs `env` + blocks `LD_*`, `PATH`, `NODE_OPTIONS` | **Verified** |\n"
+                    "| `NonceReplayCache` | Checks key before capacity; evicts oldest only | **Verified** |\n"
+                    "| UI Sessions | Random `token_urlsafe(32)` + sliding 24h TTL | **Verified** |\n"
+                    "| CORS | Explicit router origin(s); `:5173` dev-only | **Verified** |\n\n"
+                    "All 26 tests in `tests/test_security.py` pass with zero replay or env-injection gaps."
+                ),
+                meta={"node": "mac", "model": "DeepSeek-R1-Distill-14B"},
+                created_at=now - 20,
+            )
+        )
+        store.add_message(
+            ChatMessageRecord(
+                id="m5",
+                conversation_id=c2.id,
+                role="user",
+                content="Confirmed — what about container zombie PIDs in `test_run_command_process_group_kill_and_output_cap`?",
+                created_at=now - 12,
+            )
+        )
+        store.add_message(
+            ChatMessageRecord(
+                id="m6",
+                conversation_id=c2.id,
+                role="assistant",
+                content="Patched to inspect `/proc/<pid>/status` and treat `State: Z` as terminated when running in minimal containers without an init reaper.",
                 meta={"node": "mac", "model": "DeepSeek-R1-Distill-14B"},
                 created_at=now - 5,
             )
@@ -171,8 +270,9 @@ async def capture_all() -> None:
         store.update_conversation_steps(
             c1.id,
             [
-                AgentStepItem(title="Audit security.py & mcp_stdio.py", status="done"),
-                AgentStepItem(title="Draft rollout plan artifact", status="done"),
+                AgentStepItem(title="Inspect policy.py & slot admission", status="done"),
+                AgentStepItem(title="Verify security boundaries & nonces", status="done"),
+                AgentStepItem(title="Draft implementation_plan.md", status="done"),
                 AgentStepItem(title="Await user approval to execute", status="in_progress"),
             ],
         )

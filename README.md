@@ -50,7 +50,7 @@
 
 <p align="center">
   <a href="docs/assets/screenshots/chat-preview.png">
-    <img src="docs/assets/screenshots/chat-preview.png?v=0.38.0" alt="Splitch Agent Chat IDE (Multi-Pane Split, Role Presets, Plan Mode)" width="100%" />
+    <img src="docs/assets/screenshots/chat-preview.png?v=0.38.0b" alt="Splitch Agent Chat IDE (Multi-Pane Split, Role Presets, Plan Mode)" width="100%" />
   </a>
   <br />
   <strong>Agent Chat IDE &amp; Multi-Pane Split</strong> — <sub>Independent Split/Tile panes with Role presets, same-GPU slot admission, `@` mentions, `/` skills, Plan/Approve gate &amp; live inspector · <em>click for full resolution</em></sub>
