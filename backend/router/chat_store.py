@@ -448,6 +448,10 @@ class ChatStore:
                 conn.execute(
                     "ALTER TABLE conversations ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0"
                 )
+            if "memory_mode" not in cols:
+                conn.execute(
+                    "ALTER TABLE conversations ADD COLUMN memory_mode TEXT NOT NULL DEFAULT 'read_write'"
+                )
         if sys.platform != "win32":
             with contextlib.suppress(OSError):
                 self.db_path.chmod(0o600)
@@ -465,6 +469,11 @@ class ChatStore:
             swarm_enabled=bool(row["swarm_enabled"]),
             auto_approve=bool(row["auto_approve"]),
             auto_compact=bool(row["auto_compact"]),
+            memory_mode=(
+                row["memory_mode"]
+                if row["memory_mode"] in ("off", "read_only", "read_write")
+                else "read_write"
+            ),
             pinned=bool(row["pinned"]),
             compacted_summary=row["compacted_summary"] or "",
             compacted_through_ts=float(row["compacted_through_ts"] or 0.0),
@@ -520,10 +529,10 @@ class ChatStore:
                 """
                 INSERT INTO conversations
                 (id, title, model, exec_node, workspace_subpath, tools_enabled, web_search_enabled,
-                 swarm_enabled, auto_approve, auto_compact, pinned, compacted_summary, compacted_through_ts,
+                 swarm_enabled, auto_approve, auto_compact, memory_mode, pinned, compacted_summary, compacted_through_ts,
                  enabled_skills_json, enabled_mcps_json, system_prompt, deleted_at,
                  created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 0.0, ?, ?, ?, NULL, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 0.0, ?, ?, ?, NULL, ?, ?)
                 """,
                 (
                     conv_id,
@@ -536,6 +545,7 @@ class ChatStore:
                     int(bool(req.swarm_enabled)),
                     int(req.auto_approve),
                     int(req.auto_compact),
+                    req.memory_mode,
                     int(req.pinned),
                     json.dumps(req.enabled_skills),
                     json.dumps(req.enabled_mcps),
@@ -564,7 +574,7 @@ class ChatStore:
                 UPDATE conversations SET
                   title = ?, model = ?, exec_node = ?, workspace_subpath = ?,
                   tools_enabled = ?, web_search_enabled = ?, swarm_enabled = ?,
-                  auto_approve = ?, auto_compact = ?,
+                  auto_approve = ?, auto_compact = ?, memory_mode = ?,
                   pinned = ?, enabled_skills_json = ?, enabled_mcps_json = ?,
                   system_prompt = ?, updated_at = ?
                 WHERE id = ?
@@ -579,6 +589,7 @@ class ChatStore:
                     int(updated.swarm_enabled),
                     int(updated.auto_approve),
                     int(updated.auto_compact),
+                    updated.memory_mode,
                     int(updated.pinned),
                     json.dumps(updated.enabled_skills),
                     json.dumps(updated.enabled_mcps),

@@ -3,6 +3,18 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.29.0] - 2026-12-06
+
+### Features (Long-Term Context & Memory Phase 1)
+- **SQLite WAL + FTS5 Long-Term Memory Store (`backend/router/memory_store.py`, `backend/router/memory_api.py`, `backend/shared/models.py`, `dashboard/src/types.ts`):**
+  - Added `memories` and `memories_fts` (Porter-stemmed FTS5 with `AFTER INSERT/UPDATE/DELETE` triggers) in `chats.db` with automatic secret redaction (`sk-`, `ghp_`, `hf_`, `ed25519:`, `Bearer`, PEM private keys) and safe FTS5 query sanitization.
+  - Added `/api/memories` CRUD, FTS5 search, and Markdown export (`GET /api/memories/export`).
+- **Core Memory Injection, Native Memory Tools & `/remember` (`backend/router/chat_context.py`, `backend/router/chat_api.py`, `backend/router/chat_store.py`):**
+  - Added per-conversation `memory_mode` (`"off" | "read_only" | "read_write"`), `<core_memory>` prompt injection scoped to `global`, `project:<ws_key>`, and `chat:<conv_id>`, and native `memory_search`, `memory_save`, and `memory_forget` tools.
+  - Added `/remember <fact>` and `/remember global <fact>` chat shortcuts that persist directly to `core` memory without an upstream LLM round-trip.
+- **Structured 5-Section Compaction (`backend/router/chat_context.py`):**
+  - Upgraded `run_compaction()` to output `Active Goal`, `Confirmed Facts & Paths`, `Failed Approaches (DO NOT RETRY)`, `Files Modified / Inspected`, and `Open Next Steps`, preserving prior `Failed Approaches` across repeated compactions.
+
 ## [0.28.0] - 2026-12-04
 
 ### Features & Reliability

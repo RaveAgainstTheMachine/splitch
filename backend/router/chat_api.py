@@ -24,10 +24,9 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 
 from backend.router.chat_context import (
-    adjust_reasoning_effort_on_error as _adjust_reasoning_effort_on_error,
-)
-from backend.router.chat_context import (
+    MEMORY_TOOL_NAMES,
     execute_discovery_tool,
+    execute_memory_tool,
     load_chat_rules,
     load_scopes,
     norm_ws_key,
@@ -35,6 +34,9 @@ from backend.router.chat_context import (
     run_compaction,
     save_chat_rules,
     save_scopes,
+)
+from backend.router.chat_context import (
+    adjust_reasoning_effort_on_error as _adjust_reasoning_effort_on_error,
 )
 from backend.router.chat_context import (
     matches_cmd_prefix_or_pattern as _matches_cmd_prefix_or_pattern,  # noqa: F401
@@ -53,6 +55,7 @@ from backend.router.chat_mcp import (
 )
 from backend.router.chat_store import ChatStore
 from backend.router.media_api import MediaService
+from backend.router.memory_store import MemoryStore
 from backend.router.policy import resolve_route
 from backend.router.swarm import SwarmManager
 from backend.router.telemetry import ClusterState
@@ -69,6 +72,7 @@ from backend.shared.models import (
     ConversationSummary,
     ConversationUpdate,
     MediaGenerateRequest,
+    MemoryCreateRequest,
     ScopedExtensionsConfig,
     ScopeRule,
     SwarmRunRecord,
@@ -85,9 +89,11 @@ def build_chat_router(
     data_dir: Path,
     skills_dir: Path,
     media_service: MediaService | None = None,
+    memory_store: MemoryStore | None = None,
 ) -> APIRouter:
     router = APIRouter(prefix="/api/chat", tags=["chat"])
     store = ChatStore(data_dir / "chats.db")
+    mem_store = memory_store or MemoryStore(data_dir / "chats.db")
     scopes_file = data_dir / "workspace_scopes.json"
     pending_approvals: dict[str, asyncio.Future[bool]] = {}
     swarm_mgr = SwarmManager(
@@ -288,6 +294,40 @@ def build_chat_router(
         async def _event_stream() -> AsyncGenerator[bytes, None]:
             yield _sse("user_saved", user_msg.model_dump())
 
+            stripped_req = req.content.strip()
+            if stripped_req == "/remember" or stripped_req.startswith("/remember "):
+                fact_raw = stripped_req[len("/remember"):].strip()
+                scope = f"project:{norm_ws_key(conv.workspace_subpath)}"
+                if fact_raw.lower().startswith("global "):
+                    scope = "global"
+                    fact_raw = fact_raw[7:].strip()
+                if conv.memory_mode != "read_write":
+                    reply_txt = f"Memory is currently `{conv.memory_mode}` for this conversation."
+                elif not fact_raw:
+                    reply_txt = "Usage: `/remember <fact>` (or `/remember global <fact>`)."
+                else:
+                    try:
+                        rec = await asyncio.to_thread(
+                            mem_store.add_memory,
+                            MemoryCreateRequest(scope=scope, kind="core", content=fact_raw, importance=0.85),
+                            source_conv_id=conv_id,
+                        )
+                        reply_txt = f"Remembered in `{rec.scope}` (`core`, id `{rec.id}`): {rec.content}"
+                    except ValueError as exc:
+                        reply_txt = f"Could not save memory: {exc}"
+                asst_msg = ChatMessageRecord(
+                    id=uuid.uuid4().hex[:12],
+                    conversation_id=conv_id,
+                    role="assistant",
+                    content=reply_txt,
+                    meta={"memory_shortcut": True},
+                    created_at=time.time(),
+                )
+                await asyncio.to_thread(store.add_message, asst_msg)
+                yield _sse("token", {"text": reply_txt})
+                yield _sse("done", {"message": asst_msg.model_dump()})
+                return
+
             prep_events, turn = await prepare_chat_turn(
                 conv=conv,
                 cluster=cluster,
@@ -296,6 +336,7 @@ def build_chat_router(
                 skills_dir=skills_dir,
                 scopes_file=scopes_file,
                 media_service=media_service,
+                memory_store=mem_store,
             )
             for pkt in prep_events:
                 yield pkt
@@ -897,6 +938,14 @@ def build_chat_router(
                         elif t_name == "web_fetch":
                             tool_ok, tool_output = await execute_web_fetch(
                                 str(parsed_args.get("url", ""))
+                            )
+                        elif t_name in MEMORY_TOOL_NAMES:
+                            tool_ok, tool_output = await execute_memory_tool(
+                                t_name,
+                                parsed_args,
+                                memory_store=mem_store,
+                                conv=active_conv,
+                                ws_key=norm_ws_key(active_conv.workspace_subpath),
                             )
                         elif t_name in ("suggest_mcp", "suggest_skill"):
                             try:

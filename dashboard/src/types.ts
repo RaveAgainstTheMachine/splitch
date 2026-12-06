@@ -374,6 +374,7 @@ export interface ConversationSummary {
   swarm_enabled: boolean;
   auto_approve: boolean;
   auto_compact: boolean;
+  memory_mode?: "off" | "read_only" | "read_write";
   pinned: boolean;
   compacted_summary: string;
   compacted_through_ts: number;
@@ -383,6 +384,30 @@ export interface ConversationSummary {
   deleted_at: number | null;
   created_at: number;
   updated_at: number;
+}
+
+export type MemoryKind = "core" | "fact" | "decision" | "gotcha" | "preference";
+export type MemoryMode = "off" | "read_only" | "read_write";
+
+export interface MemoryRecord {
+  id: string;
+  scope: string;
+  kind: MemoryKind;
+  content: string;
+  tags: string[];
+  file_refs: string[];
+  source_conv_id: string;
+  importance: number;
+  confidence: number;
+  hit_count: number;
+  created_at: number;
+  updated_at: number;
+  last_accessed_at: number;
+}
+
+export interface MemorySearchResponse {
+  query: string;
+  items: MemoryRecord[];
 }
 
 export interface WorkspaceDirListing {

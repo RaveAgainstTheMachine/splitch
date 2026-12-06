@@ -519,6 +519,7 @@ class ConversationSummary(BaseModel):
     swarm_enabled: bool = False
     auto_approve: bool = False
     auto_compact: bool = True
+    memory_mode: Literal["off", "read_only", "read_write"] = "read_write"
     pinned: bool = False
     compacted_summary: str = ""
     compacted_through_ts: float = 0.0
@@ -540,6 +541,7 @@ class ConversationCreate(BaseModel):
     swarm_enabled: bool | None = None
     auto_approve: bool = False
     auto_compact: bool = True
+    memory_mode: Literal["off", "read_only", "read_write"] = "read_write"
     pinned: bool = False
     enabled_skills: list[str] = Field(default_factory=list)
     enabled_mcps: list[str] = Field(default_factory=list)
@@ -563,6 +565,7 @@ class ConversationUpdate(BaseModel):
     swarm_enabled: bool | None = None
     auto_approve: bool | None = None
     auto_compact: bool | None = None
+    memory_mode: Literal["off", "read_only", "read_write"] | None = None
     pinned: bool | None = None
     enabled_skills: list[str] | None = None
     enabled_mcps: list[str] | None = None
@@ -579,6 +582,50 @@ class CompactResponse(BaseModel):
     estimated_tokens_before: int = 0
     estimated_tokens_after: int = 0
     detail: str | None = None
+
+
+MemoryKind = Literal["core", "fact", "decision", "gotcha", "preference"]
+MemoryMode = Literal["off", "read_only", "read_write"]
+
+
+class MemoryRecord(BaseModel):
+    id: str
+    scope: str = "global"
+    kind: MemoryKind = "fact"
+    content: str
+    tags: list[str] = Field(default_factory=list)
+    file_refs: list[str] = Field(default_factory=list)
+    source_conv_id: str = ""
+    importance: float = 0.5
+    confidence: float = 1.0
+    hit_count: int = 0
+    created_at: float
+    updated_at: float
+    last_accessed_at: float
+
+
+class MemoryCreateRequest(BaseModel):
+    scope: str = "global"
+    kind: MemoryKind = "fact"
+    content: str
+    tags: list[str] = Field(default_factory=list)
+    file_refs: list[str] = Field(default_factory=list)
+    importance: float = 0.5
+    confidence: float = 1.0
+
+
+class MemoryUpdateRequest(BaseModel):
+    scope: str | None = None
+    kind: MemoryKind | None = None
+    content: str | None = None
+    tags: list[str] | None = None
+    file_refs: list[str] | None = None
+    importance: float | None = None
+
+
+class MemorySearchResponse(BaseModel):
+    query: str = ""
+    items: list[MemoryRecord] = Field(default_factory=list)
 
 
 class ConversationBulkRequest(BaseModel):

@@ -38,6 +38,8 @@ from backend.router.config import default_data_root, load_config
 from backend.router.kv_api import build_kv_router
 from backend.router.mcp_api import build_mcp_router
 from backend.router.media_api import build_media_router
+from backend.router.memory_api import build_memory_router
+from backend.router.memory_store import MemoryStore
 from backend.router.models_api import build_models_router
 from backend.router.provision_api import JoinTokenManager, build_provision_router
 from backend.router.proxy import build_openai_models_list, forward_inference
@@ -404,8 +406,18 @@ async def _security_and_auth_middleware(request: Request, call_next):
 
 
 _media_router, _media_service = build_media_router(cluster, DATA_DIR)
+_memory_store = MemoryStore(DATA_DIR / "chats.db")
 app.include_router(_media_router)
-app.include_router(build_chat_router(cluster, DATA_DIR, SKILLS_DIR, media_service=_media_service))
+app.include_router(
+    build_chat_router(
+        cluster,
+        DATA_DIR,
+        SKILLS_DIR,
+        media_service=_media_service,
+        memory_store=_memory_store,
+    )
+)
+app.include_router(build_memory_router(DATA_DIR, store=_memory_store))
 app.include_router(build_models_router(cluster, DATA_DIR))
 app.include_router(build_strata_router(cluster))
 app.include_router(build_kv_router(cluster))

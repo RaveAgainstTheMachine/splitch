@@ -28,6 +28,7 @@ from backend.router.chat_store import (
 )
 from backend.router.mcp_api import annotate_mcp_egress, search_mcp_registry_items
 from backend.router.media_api import MediaService
+from backend.router.memory_store import MemoryStore
 from backend.router.policy import resolve_route
 from backend.router.skills_api import scan_installed_skills, search_skills_registry_items
 from backend.router.telemetry import ClusterState
@@ -38,9 +39,101 @@ from backend.shared.models import (
     CompactResponse,
     ConversationSummary,
     McpServerConfig,
+    MemoryCreateRequest,
     ScopedExtensionsConfig,
     ScopeRule,
 )
+
+MEMORY_TOOLS_READ_SCHEMA: list[dict[str, Any]] = [
+    {
+        "type": "function",
+        "function": {
+            "name": "memory_search",
+            "description": (
+                "Search Splitch's persistent cross-session long-term memory (FTS5 lexical search) "
+                "for project facts, past decisions, file gotchas, or user preferences."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Keywords, file path, or symbol to search"},
+                    "scope": {
+                        "type": "string",
+                        "enum": ["all", "global", "project", "chat"],
+                        "description": "Scope filter (default 'all')",
+                    },
+                    "limit": {"type": "integer", "description": "Max results (1-20, default 6)"},
+                },
+                "required": ["query"],
+            },
+        },
+    }
+]
+
+MEMORY_TOOLS_WRITE_SCHEMA: list[dict[str, Any]] = [
+    {
+        "type": "function",
+        "function": {
+            "name": "memory_save",
+            "description": (
+                "Save a durable fact, architectural decision, bug gotcha, or preference to "
+                "Splitch's persistent cross-session memory."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "content": {"type": "string", "description": "Concise, self-contained fact to remember"},
+                    "scope": {
+                        "type": "string",
+                        "enum": ["project", "global", "chat"],
+                        "description": "Memory scope (default 'project')",
+                    },
+                    "kind": {
+                        "type": "string",
+                        "enum": ["fact", "decision", "gotcha", "preference", "core"],
+                        "description": "Memory category (default 'fact'; 'core' is always injected in prompt)",
+                    },
+                    "tags": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Optional short tags",
+                    },
+                    "file_refs": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Optional relative file paths this memory applies to",
+                    },
+                },
+                "required": ["content"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "memory_forget",
+            "description": "Delete an obsolete or incorrect memory record by its ID.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "memory_id": {"type": "string", "description": "Memory ID to delete"},
+                },
+                "required": ["memory_id"],
+            },
+        },
+    },
+]
+
+MEMORY_TOOL_NAMES: set[str] = {"memory_search", "memory_save", "memory_forget"}
+
+
+def resolve_memory_scope(raw_scope: str, ws_key: str, conv_id: str) -> str:
+    sc = (raw_scope or "project").strip().lower()
+    if sc == "global":
+        return "global"
+    if sc == "chat":
+        return f"chat:{conv_id}"
+    return f"project:{ws_key}"
 
 
 def sse_event(event: str, data: dict[str, Any]) -> bytes:
@@ -289,10 +382,15 @@ async def run_compaction(
             {
                 "role": "system",
                 "content": (
-                    "Condense the conversation history into a crisp, high-signal engineering summary. "
-                    "Preserve: user goals, technical decisions, file paths, symbol names, tool results, "
-                    "errors fixed, and unresolved next steps. Omit pleasantries and verbatim large outputs. "
-                    "Use concise markdown bullets."
+                    "Condense the conversation history into a crisp, structured working-state summary. "
+                    "Output EXACTLY these 5 markdown sections (use '- None' if empty):\n"
+                    "## Active Goal\n"
+                    "## Confirmed Facts & Paths\n"
+                    "## Failed Approaches (DO NOT RETRY)\n"
+                    "## Files Modified / Inspected\n"
+                    "## Open Next Steps\n\n"
+                    "Preserve exact file paths, symbol names, error messages, and failed commands/approaches "
+                    "so they are never repeated. Omit pleasantries and verbatim large outputs."
                 ),
             },
             {
@@ -352,6 +450,17 @@ async def run_compaction(
         summary_text = "\n".join(
             f"- **{m.role}**: {(m.content or '')[:180].replace(chr(10), ' ')}" for m in older[:12]
         )
+
+    # Preserve prior Failed Approaches (DO NOT RETRY) if the model omitted that section
+    if (
+        conv.compacted_summary.strip()
+        and "## Failed Approaches (DO NOT RETRY)" in conv.compacted_summary
+        and "## Failed Approaches (DO NOT RETRY)" not in summary_text
+    ):
+            failed_block = conv.compacted_summary.split("## Failed Approaches (DO NOT RETRY)", 1)[1]
+            failed_block = failed_block.split("\n## ", 1)[0].strip()
+            if failed_block:
+                summary_text = f"{summary_text.rstrip()}\n\n## Failed Approaches (DO NOT RETRY)\n{failed_block}"
 
     watermark = older[-1].created_at
     await asyncio.to_thread(store.save_compaction, conv.id, summary_text, watermark)
@@ -460,6 +569,7 @@ async def prepare_chat_turn(
     skills_dir: Path,
     scopes_file: Path,
     media_service: MediaService | None,
+    memory_store: MemoryStore | None = None,
 ) -> tuple[list[bytes], PreparedChatTurn]:
     """Assemble system prompt, auto-compact history when needed, and load tools."""
     events: list[bytes] = []
@@ -535,6 +645,18 @@ async def prepare_chat_turn(
             f"<conversation_summary>\n{active_conv.compacted_summary.strip()}\n</conversation_summary>"
         )
 
+    ws_key = norm_ws_key(active_conv.workspace_subpath)
+    if memory_store is not None and active_conv.memory_mode != "off":
+        active_scopes = ["global", f"project:{ws_key}", f"chat:{active_conv.id}"]
+        core_mems = await asyncio.to_thread(memory_store.list_core_memories, active_scopes)
+        if core_mems:
+            core_lines = [
+                f"- [{m.id}] ({m.scope}) {m.content}" for m in core_mems
+            ]
+            sys_parts.append(
+                "<core_memory>\n" + "\n".join(core_lines) + "\n</core_memory>"
+            )
+
     mcp_map = await asyncio.to_thread(load_mcp_configs, data_dir, eff_mcps)
     all_installed_mcps = await asyncio.to_thread(load_all_mcp_configs, data_dir)
     tools_payload: list[dict[str, Any]] = []
@@ -604,6 +726,10 @@ async def prepare_chat_turn(
         sys_parts.append("\n".join(mcp_ctx_lines))
     if active_conv.web_search_enabled:
         tools_payload.extend(WEB_TOOLS_SCHEMA)
+    if memory_store is not None and active_conv.memory_mode != "off":
+        tools_payload.extend(MEMORY_TOOLS_READ_SCHEMA)
+        if active_conv.memory_mode == "read_write":
+            tools_payload.extend(MEMORY_TOOLS_WRITE_SCHEMA)
     if media_service is not None and media_service.has_healthy_backend():
         tools_payload.extend(MEDIA_TOOLS_SCHEMA)
     if active_conv.swarm_enabled:
@@ -720,3 +846,76 @@ async def execute_discovery_tool(
             "registry_matches": sk_reg_matches,
         }
     )
+
+
+async def execute_memory_tool(
+    t_name: str,
+    parsed_args: dict[str, Any],
+    *,
+    memory_store: MemoryStore | None,
+    conv: ConversationSummary,
+    ws_key: str,
+) -> tuple[bool, str]:
+    """Execute `memory_search`, `memory_save`, or `memory_forget` against MemoryStore."""
+    if memory_store is None or conv.memory_mode == "off":
+        return False, "Long-term memory is disabled for this conversation."
+
+    if t_name == "memory_search":
+        q = str(parsed_args.get("query") or "").strip()
+        if not q:
+            return False, "Missing 'query' argument for memory_search."
+        raw_scope = str(parsed_args.get("scope") or "all").strip().lower()
+        if raw_scope == "all":
+            scopes = ["global", f"project:{ws_key}", f"chat:{conv.id}"]
+        else:
+            scopes = [resolve_memory_scope(raw_scope, ws_key, conv.id)]
+        limit = max(1, min(20, int(parsed_args.get("limit") or 6)))
+        hits = await asyncio.to_thread(memory_store.search_fts, q, scopes=scopes, limit=limit)
+        if not hits:
+            return True, f"No memories matched '{q}'."
+        await asyncio.to_thread(memory_store.touch_hits, [h.id for h in hits])
+        lines = [
+            f"- [{h.id}] ({h.scope}, {h.kind}) {h.content}"
+            + (f" [files: {', '.join(h.file_refs)}]" if h.file_refs else "")
+            for h in hits
+        ]
+        return True, "\n".join(lines)
+
+    if conv.memory_mode != "read_write":
+        return False, f"Cannot execute {t_name}: conversation memory_mode is '{conv.memory_mode}'."
+
+    if t_name == "memory_save":
+        content = str(parsed_args.get("content") or "").strip()
+        if not content:
+            return False, "Missing 'content' argument for memory_save."
+        scope = resolve_memory_scope(str(parsed_args.get("scope") or "project"), ws_key, conv.id)
+        raw_kind = str(parsed_args.get("kind") or "fact").strip().lower()
+        kind = raw_kind if raw_kind in ("core", "fact", "decision", "gotcha", "preference") else "fact"
+        tags = [str(t) for t in (parsed_args.get("tags") or []) if str(t).strip()]
+        file_refs = [str(f) for f in (parsed_args.get("file_refs") or []) if str(f).strip()]
+        try:
+            rec = await asyncio.to_thread(
+                memory_store.add_memory,
+                MemoryCreateRequest(
+                    scope=scope,
+                    kind=kind,  # type: ignore[arg-type]
+                    content=content,
+                    tags=tags,
+                    file_refs=file_refs,
+                ),
+                source_conv_id=conv.id,
+            )
+            return True, f"Saved memory [{rec.id}] in scope '{rec.scope}' ({rec.kind})."
+        except ValueError as exc:
+            return False, str(exc)
+
+    if t_name == "memory_forget":
+        mem_id = str(parsed_args.get("memory_id") or "").strip()
+        if not mem_id:
+            return False, "Missing 'memory_id' argument for memory_forget."
+        deleted = await asyncio.to_thread(memory_store.delete_memory, mem_id)
+        if not deleted:
+            return False, f"Memory '{mem_id}' not found."
+        return True, f"Deleted memory [{mem_id}]."
+
+    return False, f"Unknown memory tool: {t_name}"
