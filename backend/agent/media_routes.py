@@ -474,7 +474,7 @@ def build_media_agent_router(main_getter: Callable[[], Any]) -> APIRouter:
 
         return Response(content=raw, media_type="video/webm")
 
-    @router.api_route("/media/proxy/{path:path}", methods=["GET", "POST"])
+    @router.api_route("/media/proxy/{path:path}", methods=["GET", "POST"], include_in_schema=False)
     async def proxy_local_media_engine(path: str, request: Request) -> Response:
         """Proxy router media requests to the node's local sd-server/ComfyUI over the agent port."""
         m = main_getter()

@@ -539,6 +539,7 @@ def test_hmac_tool_approval_and_non_loopback_rejection(tmp_path: Path, monkeypat
         payload["tool"],
         payload["arguments"],
         payload["workspace_subpath"],
+        nonce="hmac-ok-1",
     )
     r_ok = tc.post(
         "/tools/execute",
@@ -546,6 +547,7 @@ def test_hmac_tool_approval_and_non_loopback_rejection(tmp_path: Path, monkeypat
             "Authorization": "Bearer shared-node-secret",
             "X-Splitch-Approval-Ts": ts_ok,
             "X-Splitch-Approval-Sig": sig_ok,
+            "X-Splitch-Approval-Nonce": "hmac-ok-1",
         },
         json=payload,
     )
@@ -1526,3 +1528,213 @@ def test_nonce_replay_and_ed25519_body_binding(
     }
     assert tc.post("/tools/execute", headers=hmac_hdrs, json=write_payload).status_code == 200
     assert tc.post("/tools/execute", headers=hmac_hdrs, json=write_payload).status_code == 403
+
+
+def test_empty_nonce_rejected_and_mcp_execute_requires_approval(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from backend.agent import main as agent_mod
+    from backend.shared.secrets import (
+        generate_ed25519_keypair,
+        load_ed25519_private_key,
+        load_ed25519_public_key,
+        sign_tool_approval_ed25519,
+        verify_tool_approval_ed25519,
+    )
+    from backend.shared.security import NonceReplayCache, sign_tool_approval, verify_tool_approval
+
+    cache = NonceReplayCache()
+    ts_h, sig_h = sign_tool_approval("sec", "write_file", {"path": "a.txt"}, "", nonce="")
+    assert (
+        verify_tool_approval(
+            "sec", ts_h, sig_h, "write_file", {"path": "a.txt"}, "", nonce="", replay_cache=cache
+        )
+        is False
+    )
+
+    priv_p, pub_c = generate_ed25519_keypair(tmp_path / "k.pem", tmp_path / "k.pub")
+    priv = load_ed25519_private_key(str(priv_p))
+    pub = load_ed25519_public_key(pub_c)
+    ts_e, sig_e = sign_tool_approval_ed25519(priv, "write_file", {"path": "a.txt"}, "", nonce="")
+    assert (
+        verify_tool_approval_ed25519(
+            pub, ts_e, sig_e, "write_file", {"path": "a.txt"}, "", nonce="", replay_cache=cache
+        )
+        is False
+    )
+
+    monkeypatch.setattr(agent_mod, "ENABLE_TOOLS", True)
+    monkeypatch.setattr(agent_mod, "WORKSPACE_ROOT", str(tmp_path))
+    monkeypatch.setattr(agent_mod, "ROUTER_PUBLIC_KEY", None)
+    monkeypatch.setattr(agent_mod, "AGENT_TOKEN", "mcp-secret")
+    tc = TestClient(agent_mod.app)
+    mcp_payload = {
+        "server_id": "srv1",
+        "command": "echo",
+        "args": ["hi"],
+        "env": {},
+        "workspace_subpath": "",
+        "action": "list_tools",
+        "tool_name": "",
+        "arguments": {},
+    }
+    r_no_approval = tc.post(
+        "/mcp/execute",
+        headers={"Authorization": "Bearer mcp-secret"},
+        json=mcp_payload,
+    )
+    assert r_no_approval.status_code == 403
+
+
+def test_session_cookie_random_revocable_and_cors_restricted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from backend.router import app as router_mod
+
+    monkeypatch.setattr(router_mod, "API_KEY", "sess-key-123")
+    monkeypatch.setattr(router_mod, "API_KEY_HASH", "")
+    tc = TestClient(router_mod.app)
+
+    r1 = tc.post("/api/auth/login", json={"api_key": "sess-key-123"})
+    assert r1.status_code == 200
+    cookie1 = r1.cookies.get(router_mod.SESSION_COOKIE_NAME)
+    assert cookie1
+
+    # Logout revokes the token server-side
+    r_out = tc.post("/api/auth/logout", cookies={router_mod.SESSION_COOKIE_NAME: cookie1})
+    assert r_out.status_code == 200
+    r_after = tc.get("/api/settings", cookies={router_mod.SESSION_COOKIE_NAME: cookie1})
+    assert r_after.status_code == 401
+
+    # Second login issues a fresh distinct random token
+    r2 = tc.post("/api/auth/login", json={"api_key": "sess-key-123"})
+    assert r2.status_code == 200
+    cookie2 = r2.cookies.get(router_mod.SESSION_COOKIE_NAME)
+    assert cookie2 and cookie2 != cookie1
+
+    # Arbitrary localhost port is NOT allowed in CORS Access-Control-Allow-Origin
+    r_cors = tc.options(
+        "/api/status",
+        headers={
+            "Origin": "http://127.0.0.1:59999",
+            "Access-Control-Request-Method": "GET",
+        },
+    )
+    assert "access-control-allow-origin" not in {k.lower() for k in r_cors.headers}
+
+
+def test_mcp_approval_headers_hmac_and_ed25519_accepted_and_reject_replay(tmp_path: Path) -> None:
+    from backend.router.chat_mcp import _mcp_approval_headers
+    from backend.router.config import SplitchConfig
+    from backend.router.telemetry import ClusterState
+    from backend.shared.models import AgentMcpExecRequest
+    from backend.shared.secrets import (
+        generate_ed25519_keypair,
+        load_ed25519_private_key,
+        load_ed25519_public_key,
+        verify_tool_approval_ed25519,
+    )
+    from backend.shared.security import NonceReplayCache, verify_tool_approval
+
+    payload = AgentMcpExecRequest(
+        server_id="fs-mcp",
+        command="npx",
+        args=["-y", "@modelcontextprotocol/server-filesystem", "."],
+        env={},
+        workspace_subpath="sub/proj",
+        action="call_tool",
+        tool_name="read_file",
+        arguments={"path": "README.md"},
+    )
+    expected_args = {
+        "server_id": payload.server_id,
+        "command": payload.command,
+        "args": payload.args,
+        "action": payload.action,
+        "tool_name": payload.tool_name,
+        "arguments": payload.arguments,
+    }
+
+    # 1. Ed25519 mode: router_private_key takes precedence over agent_token
+    priv_path, pub_compact = generate_ed25519_keypair(
+        tmp_path / "mcp_ed25519.pem",
+        tmp_path / "mcp_ed25519.pub",
+    )
+    priv = load_ed25519_private_key(str(priv_path))
+    pub = load_ed25519_public_key(pub_compact)
+
+    cluster = ClusterState(SplitchConfig(), data_dir=tmp_path)
+    cluster.router_private_key = priv
+    cluster.agent_token = "fallback-hmac-secret"
+
+    ed_headers = _mcp_approval_headers(cluster, payload)
+    assert ed_headers["X-Splitch-Router-Approved"] == "1"
+    assert ed_headers["X-Splitch-Approval-Nonce"]
+    assert ed_headers["X-Splitch-Approval-Sig"].startswith("ed25519:")
+
+    ed_cache = NonceReplayCache()
+    assert (
+        verify_tool_approval_ed25519(
+            pub,
+            ed_headers["X-Splitch-Approval-Ts"],
+            ed_headers["X-Splitch-Approval-Sig"],
+            "mcp_execute",
+            expected_args,
+            payload.workspace_subpath,
+            nonce=ed_headers["X-Splitch-Approval-Nonce"],
+            replay_cache=ed_cache,
+        )
+        is True
+    )
+    # Exact replay of Ed25519 MCP approval headers must be rejected
+    assert (
+        verify_tool_approval_ed25519(
+            pub,
+            ed_headers["X-Splitch-Approval-Ts"],
+            ed_headers["X-Splitch-Approval-Sig"],
+            "mcp_execute",
+            expected_args,
+            payload.workspace_subpath,
+            nonce=ed_headers["X-Splitch-Approval-Nonce"],
+            replay_cache=ed_cache,
+        )
+        is False
+    )
+
+    # 2. HMAC mode: when router_private_key is None and agent_token is set
+    cluster.router_private_key = None
+    cluster.agent_token = "mcp-hmac-secret"
+    hmac_headers = _mcp_approval_headers(cluster, payload)
+    assert hmac_headers["X-Splitch-Router-Approved"] == "1"
+    assert hmac_headers["X-Splitch-Approval-Nonce"]
+    assert not hmac_headers["X-Splitch-Approval-Sig"].startswith("ed25519:")
+
+    hmac_cache = NonceReplayCache()
+    assert (
+        verify_tool_approval(
+            "mcp-hmac-secret",
+            hmac_headers["X-Splitch-Approval-Ts"],
+            hmac_headers["X-Splitch-Approval-Sig"],
+            "mcp_execute",
+            expected_args,
+            payload.workspace_subpath,
+            nonce=hmac_headers["X-Splitch-Approval-Nonce"],
+            replay_cache=hmac_cache,
+        )
+        is True
+    )
+    # Exact replay of HMAC MCP approval headers must be rejected
+    assert (
+        verify_tool_approval(
+            "mcp-hmac-secret",
+            hmac_headers["X-Splitch-Approval-Ts"],
+            hmac_headers["X-Splitch-Approval-Sig"],
+            "mcp_execute",
+            expected_args,
+            payload.workspace_subpath,
+            nonce=hmac_headers["X-Splitch-Approval-Nonce"],
+            replay_cache=hmac_cache,
+        )
+        is False
+    )
+

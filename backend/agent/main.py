@@ -1659,6 +1659,67 @@ async def delete_workspace_worktree(agent_id: str, subpath: str = "") -> Worktre
     return await asyncio.to_thread(remove_git_worktree, WORKSPACE_ROOT, subpath, agent_id)
 
 
+def _require_tool_approval(
+    request: Request,
+    tool: str,
+    arguments: dict[str, object],
+    workspace_subpath: str,
+) -> None:
+    if AGENT_TOKEN or ROUTER_PUBLIC_KEY is not None:
+        ts_hdr = request.headers.get("x-splitch-approval-ts", "")
+        sig_hdr = request.headers.get("x-splitch-approval-sig", "")
+        nonce_hdr = request.headers.get("x-splitch-approval-nonce", "")
+        ok_ed25519 = bool(
+            ROUTER_PUBLIC_KEY is not None
+            and verify_tool_approval_ed25519(
+                ROUTER_PUBLIC_KEY,
+                ts_hdr,
+                sig_hdr,
+                tool,
+                arguments,
+                workspace_subpath,
+                nonce=nonce_hdr,
+                replay_cache=DEFAULT_TOOL_NONCE_CACHE,
+            )
+        )
+        ok_hmac = bool(
+            AGENT_TOKEN
+            and verify_tool_approval(
+                AGENT_TOKEN,
+                ts_hdr,
+                sig_hdr,
+                tool,
+                arguments,
+                workspace_subpath,
+                nonce=nonce_hdr,
+                replay_cache=DEFAULT_TOOL_NONCE_CACHE,
+            )
+        )
+        if not (ok_ed25519 or ok_hmac):
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    f"Execution of mutating tool '{tool}' requires a valid "
+                    "router-signed Ed25519 or HMAC approval assertion "
+                    "(X-Splitch-Approval-Ts / X-Splitch-Approval-Sig)."
+                ),
+            )
+    else:
+        peer_host = request.client.host if request.client else ""
+        has_router_approval = (
+            request.headers.get("x-splitch-router-approved", "").strip() == "1"
+        )
+        if not (ALLOW_UNAUTH_TOOLS and has_router_approval and is_loopback_host(peer_host)):
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    f"Execution of mutating tool '{tool}' requires signed router auth "
+                    "(configure SPLITCH_ROUTER_PUBLIC_KEY via `splitch secret init-agent-keys` "
+                    "or SPLITCH_AGENT_TOKEN; local dev override: SPLITCH_ALLOW_UNAUTH_TOOLS=1)."
+                ),
+            )
+
+
 @app.post("/tools/execute", response_model=ToolExecResponse)
 async def execute_workspace_tool(req: ToolExecRequest, request: Request) -> ToolExecResponse:
     if not ENABLE_TOOLS:
@@ -1667,59 +1728,7 @@ async def execute_workspace_tool(req: ToolExecRequest, request: Request) -> Tool
             detail="Workspace tools are disabled on this node (start with --enable-tools or SPLITCH_ENABLE_TOOLS=1)",
         )
     if req.tool in _MUTATING_WORKSPACE_TOOLS:
-        if AGENT_TOKEN or ROUTER_PUBLIC_KEY is not None:
-            ts_hdr = request.headers.get("x-splitch-approval-ts", "")
-            sig_hdr = request.headers.get("x-splitch-approval-sig", "")
-            nonce_hdr = request.headers.get("x-splitch-approval-nonce", "")
-            ok_ed25519 = bool(
-                ROUTER_PUBLIC_KEY is not None
-                and verify_tool_approval_ed25519(
-                    ROUTER_PUBLIC_KEY,
-                    ts_hdr,
-                    sig_hdr,
-                    req.tool,
-                    req.arguments,
-                    req.workspace_subpath,
-                    nonce=nonce_hdr,
-                    replay_cache=DEFAULT_TOOL_NONCE_CACHE,
-                )
-            )
-            ok_hmac = bool(
-                AGENT_TOKEN
-                and verify_tool_approval(
-                    AGENT_TOKEN,
-                    ts_hdr,
-                    sig_hdr,
-                    req.tool,
-                    req.arguments,
-                    req.workspace_subpath,
-                    nonce=nonce_hdr,
-                    replay_cache=DEFAULT_TOOL_NONCE_CACHE,
-                )
-            )
-            if not (ok_ed25519 or ok_hmac):
-                raise HTTPException(
-                    status_code=403,
-                    detail=(
-                        f"Execution of mutating tool '{req.tool}' requires a valid "
-                        "router-signed Ed25519 or HMAC approval assertion "
-                        "(X-Splitch-Approval-Ts / X-Splitch-Approval-Sig)."
-                    ),
-                )
-        else:
-            peer_host = request.client.host if request.client else ""
-            has_router_approval = (
-                request.headers.get("x-splitch-router-approved", "").strip() == "1"
-            )
-            if not (ALLOW_UNAUTH_TOOLS and has_router_approval and is_loopback_host(peer_host)):
-                raise HTTPException(
-                    status_code=403,
-                    detail=(
-                        f"Execution of mutating tool '{req.tool}' requires signed router auth "
-                        "(configure SPLITCH_ROUTER_PUBLIC_KEY via `splitch secret init-agent-keys` "
-                        "or SPLITCH_AGENT_TOKEN; local dev override: SPLITCH_ALLOW_UNAUTH_TOOLS=1)."
-                    ),
-                )
+        _require_tool_approval(request, req.tool, req.arguments, req.workspace_subpath)
     if req.tool != "run_command":
         return await asyncio.to_thread(_exec_fs_tool, req)
 
@@ -1741,7 +1750,7 @@ async def execute_workspace_tool(req: ToolExecRequest, request: Request) -> Tool
 
 
 @app.post("/mcp/execute", response_model=AgentMcpExecResponse)
-async def execute_agent_mcp(req: AgentMcpExecRequest) -> AgentMcpExecResponse:
+async def execute_agent_mcp(req: AgentMcpExecRequest, request: Request) -> AgentMcpExecResponse:
     if not ENABLE_TOOLS:
         raise HTTPException(
             status_code=403,
@@ -1749,6 +1758,19 @@ async def execute_agent_mcp(req: AgentMcpExecRequest) -> AgentMcpExecResponse:
         )
     if not req.command.strip():
         raise HTTPException(status_code=400, detail="MCP server missing command")
+    _require_tool_approval(
+        request,
+        "mcp_execute",
+        {
+            "server_id": req.server_id,
+            "command": req.command,
+            "args": req.args,
+            "action": req.action,
+            "tool_name": req.tool_name,
+            "arguments": req.arguments,
+        },
+        req.workspace_subpath,
+    )
     # Ensure workspace_subpath is confined to WORKSPACE_ROOT before spawning
     _resolve_workspace_path(req.workspace_subpath, ".")
     env, cwd = build_stdio_mcp_env(req.env, WORKSPACE_ROOT, req.workspace_subpath)

@@ -371,6 +371,7 @@ def build_jeveration_agent_router(main_getter: Callable[[], Any]) -> APIRouter:
     @router.api_route(
         "/jeveration/proxy/{path:path}",
         methods=["GET", "POST"],
+        include_in_schema=False,
     )
     async def proxy_local_jeveration(path: str, request: Request) -> Response:
         """Proxy router Jeveration requests to the node's local worker over the agent port."""

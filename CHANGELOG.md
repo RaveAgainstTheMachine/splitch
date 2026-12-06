@@ -3,6 +3,20 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.37.3] - 2026-12-06
+
+### Security & Hardening
+- **Fail-Closed Approval Nonces (`backend/shared/security.py`, `backend/shared/secrets.py`):**
+  - `verify_tool_approval()` and `verify_tool_approval_ed25519()` now reject empty nonces whenever `replay_cache` is active.
+- **Signed Approval Gate on `/mcp/execute` (`backend/agent/main.py`, `backend/router/chat_mcp.py`):**
+  - Extracted `_require_tool_approval()` and enforced router-signed Ed25519/HMAC approval headers on `/mcp/execute`, matching `/tools/execute`.
+- **Random Revocable UI Session Tokens & Tightened CORS (`backend/router/app.py`):**
+  - Replaced static HMAC session cookie with random `secrets.token_urlsafe(32)` per-session tokens with 24h TTL and server-side revocation on `/api/auth/logout`.
+  - Restricted CORS to explicit router origin(s) (plus `:5173` only when `SPLITCH_DEV_CORS=1`) instead of any `localhost:<port>`.
+- **Pytest Host Guard & OpenAPI / Preflight Cleanup (`backend/shared/security.py`, `backend/agent/*_routes.py`, `scripts/preflight.sh`):**
+  - `is_loopback_host()` and `is_allowed_host_header()` now require `"pytest" in sys.modules` in addition to `PYTEST_CURRENT_TEST`.
+  - Marked internal agent proxy routes `include_in_schema=False` (eliminating duplicate FastAPI `operation_id` warnings) and added duplicate `CHANGELOG.md` release heading detection to `scripts/preflight.sh`.
+
 ## [0.37.2] - 2026-12-06
 
 ### Features

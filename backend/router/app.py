@@ -8,11 +8,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import hashlib
 import hmac
 import ipaddress
 import os
 import re
+import secrets
 import socket
 import time
 import uuid
@@ -143,17 +143,29 @@ HSTS_ENABLED = (
     not in ("0", "false", "no", "off")
 )
 
+_DEFAULT_PORT = int(config.router.port)
+_DEFAULT_CORS_ORIGINS = [
+    f"http://127.0.0.1:{_DEFAULT_PORT}",
+    f"http://localhost:{_DEFAULT_PORT}",
+    f"https://127.0.0.1:{_DEFAULT_PORT}",
+    f"https://localhost:{_DEFAULT_PORT}",
+]
+if os.getenv("SPLITCH_DEV_CORS", "").strip().lower() in ("1", "true", "yes", "on"):
+    _DEFAULT_CORS_ORIGINS.extend(["http://127.0.0.1:5173", "http://localhost:5173"])
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=_EXTRA_ORIGINS,
-    allow_origin_regex=r"https?://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?",
+    allow_origins=list(dict.fromkeys([*_DEFAULT_CORS_ORIGINS, *_EXTRA_ORIGINS])),
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-API-Key", "X-Requested-With"],
 )
 
 
 SESSION_COOKIE_NAME = "splitch_session"
+_SESSION_TTL_S = 86400.0
+_SESSION_TOKENS: dict[str, float] = {}
+_INTERNAL_SESSION_TOKEN = secrets.token_urlsafe(32)
 _AUTH_EXEMPT_PATHS = {"/api/auth/status", "/api/auth/login", "/api/auth/logout"}
 _LOGIN_FAILURES: dict[str, deque[float]] = {}
 _CSP_HEADER = (
@@ -286,11 +298,40 @@ def _verify_api_key(candidate: str) -> bool:
     return bool(API_KEY and hmac.compare_digest(cleaned, API_KEY))
 
 
-def _session_cookie_token(secret: str | None = None) -> str:
-    signing_key = (secret if secret is not None else SESSION_SECRET) or API_KEY
-    return hmac.new(
-        signing_key.encode("utf-8"), b"splitch-ui-session-v1", hashlib.sha256
-    ).hexdigest()
+def _prune_expired_sessions(now: float | None = None) -> None:
+    cur = time.time() if now is None else now
+    expired = [k for k, exp in _SESSION_TOKENS.items() if exp <= cur]
+    for k in expired:
+        _SESSION_TOKENS.pop(k, None)
+
+
+def _issue_session_token() -> str:
+    now = time.time()
+    _prune_expired_sessions(now)
+    if len(_SESSION_TOKENS) >= 512:
+        oldest = min(_SESSION_TOKENS.items(), key=lambda kv: kv[1])[0]
+        _SESSION_TOKENS.pop(oldest, None)
+    tok = secrets.token_urlsafe(32)
+    _SESSION_TOKENS[tok] = now + _SESSION_TTL_S
+    return tok
+
+
+def _verify_session_token(candidate: str) -> bool:
+    cleaned = candidate.strip()
+    if not cleaned:
+        return False
+    now = time.time()
+    _prune_expired_sessions(now)
+    if hmac.compare_digest(cleaned, _INTERNAL_SESSION_TOKEN):
+        return True
+    exp = _SESSION_TOKENS.get(cleaned)
+    return not (exp is None or exp <= now)
+
+
+def _revoke_session_token(candidate: str) -> None:
+    cleaned = candidate.strip()
+    if cleaned:
+        _SESSION_TOKENS.pop(cleaned, None)
 
 
 def _internal_loopback_auth_headers() -> dict[str, str]:
@@ -298,7 +339,7 @@ def _internal_loopback_auth_headers() -> dict[str, str]:
         return {}
     if API_KEY:
         return {"Authorization": f"Bearer {API_KEY}"}
-    return {"Cookie": f"{SESSION_COOKIE_NAME}={_session_cookie_token()}"}
+    return {"Cookie": f"{SESSION_COOKIE_NAME}={_INTERNAL_SESSION_TOKEN}"}
 
 
 def _auth_method(request: Request) -> Literal["open", "header", "cookie", "none"]:
@@ -313,7 +354,7 @@ def _auth_method(request: Request) -> Literal["open", "header", "cookie", "none"
     if header_tok and _verify_api_key(header_tok):
         return "header"
     cookie_tok = request.cookies.get(SESSION_COOKIE_NAME, "").strip()
-    if cookie_tok and hmac.compare_digest(cookie_tok, _session_cookie_token()):
+    if cookie_tok and _verify_session_token(cookie_tok):
         return "cookie"
     return "none"
 
@@ -542,18 +583,19 @@ async def login_session(
     _LOGIN_FAILURES.pop(ip, None)
     response.set_cookie(
         key=SESSION_COOKIE_NAME,
-        value=_session_cookie_token(),
+        value=_issue_session_token(),
         httponly=True,
         secure=_is_https_request(request),
         samesite="strict",
-        max_age=86400 * 30,
+        max_age=int(_SESSION_TTL_S),
         path="/",
     )
     return AuthStatusResponse(auth_required=True, authenticated=True)
 
 
 @app.post("/api/auth/logout", response_model=AuthStatusResponse)
-async def logout_session(response: Response) -> AuthStatusResponse:
+async def logout_session(request: Request, response: Response) -> AuthStatusResponse:
+    _revoke_session_token(request.cookies.get(SESSION_COOKIE_NAME, ""))
     response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
     return AuthStatusResponse(auth_required=_auth_enabled(), authenticated=not _auth_enabled())
 
@@ -1138,9 +1180,7 @@ async def ws_status(websocket: WebSocket) -> None:
         tok = websocket.query_params.get("token", "").strip()
         cookie_tok = websocket.cookies.get(SESSION_COOKIE_NAME, "").strip()
         ok_query = bool(tok and _verify_api_key(tok))
-        ok_cookie = bool(
-            cookie_tok and hmac.compare_digest(cookie_tok, _session_cookie_token())
-        )
+        ok_cookie = bool(cookie_tok and _verify_session_token(cookie_tok))
         if not (ok_query or ok_cookie):
             await websocket.close(code=1008)
             return
@@ -1162,9 +1202,7 @@ async def ws_swarm_run(websocket: WebSocket, run_id: str) -> None:
         tok = websocket.query_params.get("token", "").strip()
         cookie_tok = websocket.cookies.get(SESSION_COOKIE_NAME, "").strip()
         ok_query = bool(tok and _verify_api_key(tok))
-        ok_cookie = bool(
-            cookie_tok and hmac.compare_digest(cookie_tok, _session_cookie_token())
-        )
+        ok_cookie = bool(cookie_tok and _verify_session_token(cookie_tok))
         if not (ok_query or ok_cookie):
             await websocket.close(code=1008)
             return

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -20,11 +21,53 @@ from backend.shared.models import (
     McpServerConfig,
     NodeStatus,
 )
-from backend.shared.secrets import resolve_env_map
+from backend.shared.secrets import resolve_env_map, sign_tool_approval_ed25519
+from backend.shared.security import sign_tool_approval
 from backend.version import __version__ as VERSION
 
 if TYPE_CHECKING:
     from backend.router.telemetry import ClusterState
+
+
+def _mcp_approval_headers(
+    cluster: ClusterState | None, payload: AgentMcpExecRequest
+) -> dict[str, str]:
+    nonce = secrets.token_hex(8)
+    headers: dict[str, str] = {
+        "X-Splitch-Router-Approved": "1",
+        "X-Splitch-Approval-Nonce": nonce,
+    }
+    if cluster is None:
+        return headers
+    args = {
+        "server_id": payload.server_id,
+        "command": payload.command,
+        "args": payload.args,
+        "action": payload.action,
+        "tool_name": payload.tool_name,
+        "arguments": payload.arguments,
+    }
+    if cluster.router_private_key is not None:
+        ts_hdr, sig_hdr = sign_tool_approval_ed25519(
+            cluster.router_private_key,
+            "mcp_execute",
+            args,
+            payload.workspace_subpath,
+            nonce=nonce,
+        )
+        headers["X-Splitch-Approval-Ts"] = ts_hdr
+        headers["X-Splitch-Approval-Sig"] = sig_hdr
+    elif cluster.agent_token:
+        ts_hdr, sig_hdr = sign_tool_approval(
+            cluster.agent_token,
+            "mcp_execute",
+            args,
+            payload.workspace_subpath,
+            nonce=nonce,
+        )
+        headers["X-Splitch-Approval-Ts"] = ts_hdr
+        headers["X-Splitch-Approval-Sig"] = sig_hdr
+    return headers
 
 
 def resolve_exec_node(cluster: ClusterState, requested_node_id: str) -> NodeStatus | None:
@@ -104,10 +147,12 @@ async def call_mcp_tool(
             arguments=arguments,
         )
         try:
+            headers = _mcp_approval_headers(cluster, payload)
             if cluster is not None:
                 r = await cluster.proxy_client.post(
                     f"{exec_node.agent_url}/mcp/execute",
                     json=payload.model_dump(),
+                    headers=headers,
                     auth=cluster.agent_auth(),
                     timeout=25.0,
                 )
@@ -116,6 +161,7 @@ async def call_mcp_tool(
                     r = await client.post(
                         f"{exec_node.agent_url}/mcp/execute",
                         json=payload.model_dump(),
+                        headers=headers,
                     )
             if r.status_code >= 400:
                 return f"MCP error: HTTP {r.status_code} from {exec_node.node_id}: {r.text[:200]}"
@@ -192,10 +238,12 @@ async def fetch_mcp_tools(
             action="list_tools",
         )
         try:
+            headers = _mcp_approval_headers(cluster, payload)
             if cluster is not None:
                 r = await cluster.proxy_client.post(
                     f"{exec_node.agent_url}/mcp/execute",
                     json=payload.model_dump(),
+                    headers=headers,
                     auth=cluster.agent_auth(),
                     timeout=10.0,
                 )
@@ -204,6 +252,7 @@ async def fetch_mcp_tools(
                     r = await client.post(
                         f"{exec_node.agent_url}/mcp/execute",
                         json=payload.model_dump(),
+                        headers=headers,
                     )
             if r.status_code == 200:
                 parsed = AgentMcpExecResponse.model_validate(r.json())

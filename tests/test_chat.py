@@ -1545,7 +1545,7 @@ def test_exec_node_mcp_proxy_uses_agent_workspace(
 
     monkeypatch.setattr(agent_main, "WORKSPACE_ROOT", str(agent_ws))
     monkeypatch.setattr(agent_main, "ENABLE_TOOLS", True)
-    monkeypatch.setattr(agent_main, "AGENT_TOKEN", "")
+    monkeypatch.setattr(agent_main, "AGENT_TOKEN", "mcp-test-tok")
     monkeypatch.setattr(agent_main, "ROUTER_PUBLIC_KEY", None)
     monkeypatch.setenv("SPLITCH_WORKSPACE_ROOT", str(tmp_path / "wrong_router_home"))
 
@@ -1570,6 +1570,7 @@ def test_exec_node_mcp_proxy_uses_agent_workspace(
         args=["-u", "-c", mcp_script],
     )
     cluster = ClusterState(SplitchConfig())
+    cluster.agent_token = "mcp-test-tok"
     cluster._proxy_client = httpx.AsyncClient(transport=httpx.ASGITransport(app=agent_main.app))
     exec_node = NodeStatus(
         node_id="pc",

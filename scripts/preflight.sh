@@ -153,6 +153,11 @@ changelog_txt = Path("CHANGELOG.md").read_text(encoding="utf-8")
 if f"## [{ver}]" not in changelog_txt:
     print(f"[preflight] ERROR: CHANGELOG.md missing release heading '## [{ver}]'", file=sys.stderr)
     sys.exit(1)
+cl_headings = re.findall(r"(?m)^## \[([^\]]+)\]", changelog_txt)
+dup_headings = sorted({h for h in cl_headings if cl_headings.count(h) > 1})
+if dup_headings:
+    print(f"[preflight] ERROR: Duplicate CHANGELOG.md release headings: {dup_headings}", file=sys.stderr)
+    sys.exit(1)
 
 readme_txt = Path("README.md").read_text(encoding="utf-8")
 stale_pins = [

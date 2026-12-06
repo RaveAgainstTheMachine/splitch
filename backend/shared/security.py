@@ -14,6 +14,7 @@ import hmac
 import ipaddress
 import json
 import os
+import sys
 import threading
 import time
 from collections.abc import Iterable
@@ -101,16 +102,22 @@ def verify_tool_approval(
     now = time.time() if now_ts is None else now_ts
     if abs(now - ts_val) > max_age_s:
         return False
+    nonce_clean = (nonce or "").strip()
+    if replay_cache is not None and not nonce_clean:
+        return False
     _, expected = sign_tool_approval(
-        secret, tool, arguments, workspace_subpath, timestamp=ts_val, nonce=nonce
+        secret, tool, arguments, workspace_subpath, timestamp=ts_val, nonce=nonce_clean
     )
     if not hmac.compare_digest(expected, sig_header.strip().lower()):
         return False
     return not (
         replay_cache is not None
-        and nonce
-        and replay_cache.seen_or_record(f"hmac:{ts_val}:{nonce}", ttl_s=float(max_age_s * 2))
+        and replay_cache.seen_or_record(f"hmac:{ts_val}:{nonce_clean}", ttl_s=float(max_age_s * 2))
     )
+
+
+def _is_running_under_pytest() -> bool:
+    return bool(os.getenv("PYTEST_CURRENT_TEST")) and "pytest" in sys.modules
 
 
 def is_loopback_host(host: str | None) -> bool:
@@ -118,7 +125,7 @@ def is_loopback_host(host: str | None) -> bool:
     if not host:
         return False
     cleaned = host.strip().lower()
-    if cleaned == "localhost" or (cleaned == "testclient" and os.getenv("PYTEST_CURRENT_TEST")):
+    if cleaned == "localhost" or (cleaned == "testclient" and _is_running_under_pytest()):
         return True
     try:
         return ipaddress.ip_address(cleaned).is_loopback
@@ -164,7 +171,7 @@ def is_allowed_host_header(
         return False
     if hostname in ("localhost", "splitch.internal"):
         return True
-    if os.getenv("PYTEST_CURRENT_TEST") and hostname in ("testserver", "testclient"):
+    if _is_running_under_pytest() and hostname in ("testserver", "testclient"):
         return True
     try:
         ipaddress.ip_address(hostname)

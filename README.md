@@ -161,12 +161,12 @@ One command installs or updates Splitch — verifying SHA-256 checksums for pinn
 curl -fsSL https://raw.githubusercontent.com/RaveAgainstTheMachine/splitch/main/install.sh | sh
 
 # Inspect-first & pinned release tag (recommended for production/shared hosts)
-curl -fsSLO https://raw.githubusercontent.com/RaveAgainstTheMachine/splitch/v0.37.2/install.sh
+curl -fsSLO https://raw.githubusercontent.com/RaveAgainstTheMachine/splitch/v0.37.3/install.sh
 less install.sh
-SPLITCH_REF=v0.37.2 sh install.sh
+SPLITCH_REF=v0.37.3 sh install.sh
 
 # Windows (PowerShell)
-irm https://raw.githubusercontent.com/RaveAgainstTheMachine/splitch/v0.37.2/install.ps1 | iex
+irm https://raw.githubusercontent.com/RaveAgainstTheMachine/splitch/v0.37.3/install.ps1 | iex
 ```
 
 > **Supply-chain note:** Set `SPLITCH_REQUIRE_SIGNED_UPDATES=1` to require `git verify-commit` signature verification before `splitch update` fast-forwards any node.

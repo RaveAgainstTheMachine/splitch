@@ -281,10 +281,16 @@ def test_ed25519_asymmetric_agent_auth_and_tool_approval(tmp_path: Path, monkeyp
         tool_payload["tool"],
         tool_payload["arguments"],
         tool_payload["workspace_subpath"],
+        nonce="ed-ok-1",
     )
     r_ok = tc.post(
         "/tools/execute",
-        headers={**hdrs_exec, "X-Splitch-Approval-Ts": ts_ok, "X-Splitch-Approval-Sig": sig_ok},
+        headers={
+            **hdrs_exec,
+            "X-Splitch-Approval-Ts": ts_ok,
+            "X-Splitch-Approval-Sig": sig_ok,
+            "X-Splitch-Approval-Nonce": "ed-ok-1",
+        },
         json=tool_payload,
     )
     assert r_ok.status_code == 200 and r_ok.json()["ok"] is True

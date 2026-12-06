@@ -349,7 +349,7 @@ def build_strata_agent_router(main_getter: Callable[[], Any]) -> APIRouter:
         except RuntimeError as exc:
             raise HTTPException(status_code=500, detail=str(exc)) from exc
 
-    @router.api_route("/strata/proxy/{path:path}", methods=["GET", "POST"])
+    @router.api_route("/strata/proxy/{path:path}", methods=["GET", "POST"], include_in_schema=False)
     async def proxy_local_strata_engine(path: str, request: Request) -> Response:
         """Zero-copy streaming SSE proxy from router to local loopback `strata-server`."""
         m = main_getter()

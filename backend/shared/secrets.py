@@ -737,6 +737,8 @@ def verify_tool_approval_ed25519(
         return False
     payload = _canonical_tool_payload(tool, arguments, workspace_subpath)
     nonce_clean = nonce.strip()
+    if replay_cache is not None and not nonce_clean:
+        return False
     msg = (
         f"tool:{ts_val}:{nonce_clean}:{payload}".encode()
         if nonce_clean
@@ -748,7 +750,6 @@ def verify_tool_approval_ed25519(
         return False
     return not (
         replay_cache is not None
-        and nonce_clean
         and replay_cache.seen_or_record(
             f"ed25519-tool:{ts_val}:{nonce_clean}", ttl_s=float(max_age_s * 2)
         )
