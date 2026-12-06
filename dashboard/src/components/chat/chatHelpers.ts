@@ -68,3 +68,50 @@ export function fmtTokenCompact(n: number): string {
   if (n >= 1000) return `${(n / 1000).toFixed(1).replace(/\.0$/, "")}k`;
   return String(n);
 }
+
+export interface RolePreset {
+  id: string;
+  label: string;
+  systemPrompt: string;
+}
+
+export const ROLE_PRESETS: RolePreset[] = [
+  { id: "default", label: "Role: Default", systemPrompt: "" },
+  {
+    id: "architect",
+    label: "Role: Architect",
+    systemPrompt:
+      "[Role: Architect] Focus on system architecture, cross-boundary schemas, trade-offs, and concise implementation plans before edits."
+  },
+  {
+    id: "coder",
+    label: "Role: Coder",
+    systemPrompt:
+      "[Role: Coder] Write clean, minimal, production-ready code reusing existing repo patterns, then verify with tests."
+  },
+  {
+    id: "reviewer",
+    label: "Role: Reviewer",
+    systemPrompt:
+      "[Role: Reviewer] Perform adversarial review for correctness, security, concurrency hazards, edge cases, and missing tests."
+  },
+  {
+    id: "debugger",
+    label: "Role: Debugger",
+    systemPrompt:
+      "[Role: Debugger] Isolate root cause from logs/state first, reproduce cleanly, and apply the smallest verified fix."
+  },
+  {
+    id: "researcher",
+    label: "Role: Researcher",
+    systemPrompt:
+      "[Role: Researcher] Explore files and docs read-only and report exact file paths, symbol names, and observed behavior."
+  }
+];
+
+export function inferRolePresetId(systemPrompt: string | undefined): string {
+  const trimmed = (systemPrompt || "").trim();
+  if (!trimmed) return "default";
+  const matched = ROLE_PRESETS.find((r) => r.id !== "default" && trimmed.startsWith(`[Role: ${r.label.replace("Role: ", "")}]`));
+  return matched ? matched.id : "custom";
+}

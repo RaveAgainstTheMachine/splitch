@@ -6,7 +6,7 @@ import type {
   ConversationSummary,
   DashboardSnapshot
 } from "../../types";
-import { parseSseChunk } from "./chatHelpers";
+import { ROLE_PRESETS, inferRolePresetId, parseSseChunk } from "./chatHelpers";
 
 export interface SecondaryChatPaneProps {
   convId: string;
@@ -15,6 +15,7 @@ export interface SecondaryChatPaneProps {
   focused: boolean;
   onFocus: () => void;
   onChangeConv: (nextConvId: string) => void;
+  onConvUpdated?: (updated: ConversationSummary) => void;
   onClose: () => void;
   onError: (msg: string | null) => void;
 }
@@ -26,6 +27,7 @@ export function SecondaryChatPane({
   focused,
   onFocus,
   onChangeConv,
+  onConvUpdated,
   onClose,
   onError
 }: SecondaryChatPaneProps) {
@@ -64,7 +66,9 @@ export function SecondaryChatPane({
     }
   }, [messages.length, streaming]);
 
-  const patchConv = async (patch: Partial<Pick<ConversationSummary, "model" | "exec_node">>) => {
+  const patchConv = async (
+    patch: Partial<Pick<ConversationSummary, "model" | "exec_node" | "system_prompt">>
+  ) => {
     if (!convId) return;
     try {
       const res = await fetch(`/api/chat/conversations/${encodeURIComponent(convId)}`, {
@@ -73,7 +77,9 @@ export function SecondaryChatPane({
         body: JSON.stringify(patch)
       });
       if (res.ok) {
-        setConv((await res.json()) as ConversationSummary);
+        const updated = (await res.json()) as ConversationSummary;
+        setConv(updated);
+        onConvUpdated?.(updated);
       }
     } catch (err) {
       onError(err instanceof Error ? err.message : "Failed to update pane settings");
@@ -233,6 +239,29 @@ export function SecondaryChatPane({
               {c.title}
             </option>
           ))}
+        </select>
+
+        <select
+          className="chat-pane-card__select"
+          value={inferRolePresetId(conv?.system_prompt)}
+          aria-label="Pane role"
+          onChange={(e) => {
+            const preset = ROLE_PRESETS.find((r) => r.id === e.target.value);
+            if (preset) {
+              void patchConv({ system_prompt: preset.systemPrompt });
+            }
+          }}
+          disabled={streaming}
+          title="Assign role preset to this pane"
+        >
+          {ROLE_PRESETS.map((r) => (
+            <option key={r.id} value={r.id}>
+              {r.label}
+            </option>
+          ))}
+          {inferRolePresetId(conv?.system_prompt) === "custom" && (
+            <option value="custom">Role: Custom</option>
+          )}
         </select>
 
         <select

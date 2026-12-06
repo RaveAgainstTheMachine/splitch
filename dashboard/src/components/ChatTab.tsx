@@ -31,7 +31,9 @@ import { SwarmTileGrid } from "./chat/SwarmTileGrid";
 import { WorkspaceViewerPane, type WorkspaceInspectTarget } from "./chat/WorkspaceViewerPane";
 import {
   DEFAULT_DRAFT,
+  ROLE_PRESETS,
   type DraftChatConfig,
+  inferRolePresetId,
   parseSseChunk,
   readFileAsDataUrl
 } from "./chat/chatHelpers";
@@ -2337,16 +2339,40 @@ export function ChatTab({
             </div>
 
             {chatLayout !== "single" && (
-              <button
-                type="button"
-                className={`btn btn--sm ${broadcastMode ? "btn--accent" : "btn--ghost"}`}
-                onClick={() => setBroadcastMode((v) => !v)}
-                aria-pressed={broadcastMode}
-                title="Broadcast prompt to all open chat panes simultaneously"
-              >
-                <Radio size={12} aria-hidden="true" />
-                Broadcast
-              </button>
+              <>
+                <select
+                  className="chat-pane-card__select"
+                  value={inferRolePresetId(effectiveConfig.system_prompt)}
+                  aria-label="Primary pane role"
+                  disabled={streaming}
+                  title="Assign role preset to primary pane"
+                  onChange={(e) => {
+                    const preset = ROLE_PRESETS.find((r) => r.id === e.target.value);
+                    if (preset) {
+                      updateConfig({ system_prompt: preset.systemPrompt });
+                    }
+                  }}
+                >
+                  {ROLE_PRESETS.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.label}
+                    </option>
+                  ))}
+                  {inferRolePresetId(effectiveConfig.system_prompt) === "custom" && (
+                    <option value="custom">Role: Custom</option>
+                  )}
+                </select>
+                <button
+                  type="button"
+                  className={`btn btn--sm ${broadcastMode ? "btn--accent" : "btn--ghost"}`}
+                  onClick={() => setBroadcastMode((v) => !v)}
+                  aria-pressed={broadcastMode}
+                  title="Broadcast prompt to all open chat panes simultaneously"
+                >
+                  <Radio size={12} aria-hidden="true" />
+                  Broadcast
+                </button>
+              </>
             )}
 
             {latestSwarmRun && (
@@ -2597,6 +2623,11 @@ export function ChatTab({
                   onChangeConv={(nextId) =>
                     setSecondaryPaneIds((prev) =>
                       prev.map((oldId, i) => (i === idx ? nextId : oldId))
+                    )
+                  }
+                  onConvUpdated={(updated) =>
+                    setConversations((prev) =>
+                      prev.map((c) => (c.id === updated.id ? updated : c))
                     )
                   }
                   onClose={() => {

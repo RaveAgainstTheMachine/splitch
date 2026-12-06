@@ -860,6 +860,14 @@ async def test_ui_confirm_delete_trash_bulk_and_pin_e2e(tmp_path: Path) -> None:
                     "Boolean(document.querySelector('.chat-multi-split')) && "
                     "document.querySelectorAll('.chat-pane-card').length === 1"
                 )
+                await eval_js("""(() => {
+                    const sel = document.querySelector('select[aria-label="Pane role"]');
+                    sel.value = 'reviewer';
+                    sel.dispatchEvent(new Event('change', { bubbles: true }));
+                })()""")
+                await wait_until(
+                    "document.querySelector('select[aria-label=\"Pane role\"]')?.value === 'reviewer'"
+                )
                 await eval_js(
                     "Array.from(document.querySelectorAll('.chat-layout-group button'))"
                     ".find(b => (b.textContent || '').trim() === 'Tile').click()"

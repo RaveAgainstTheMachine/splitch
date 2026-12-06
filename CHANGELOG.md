@@ -3,11 +3,11 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
-## [0.37.1] - 2026-12-06
+## [0.37.2] - 2026-12-06
 
-### Fixes & Verification
-- **Swarm File Write Lock Path Canonicalization & Aliasing Protection (`backend/router/swarm.py`, `tests/test_swarm.py`):**
-  - Enhanced `SwarmManager._norm_lock_path()` with robust `posixpath.normpath` path normalization and workspace resolution to prevent aliased relative paths (e.g. `src/../README.md`) from bypassing advisory file write locks in shared swarm runs.
+### Features
+- **Per-Pane Role Assignment in Split / Tile Chat (`dashboard/src/components/chat/chatHelpers.ts`, `SecondaryChatPane.tsx`, `ChatTab.tsx`):**
+  - Added `ROLE_PRESETS` (`Default`, `Architect`, `Coder`, `Reviewer`, `Debugger`, `Researcher`) and per-pane **Role** selectors on both `SecondaryChatPane` and the primary pane when in `Split` or `Tile` mode, persisting each pane's `[Role: ...]` system prompt across Broadcast and independent turns.
 
 ## [0.37.1] - 2026-12-06
 
