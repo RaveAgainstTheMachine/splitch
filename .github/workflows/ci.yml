@@ -46,7 +46,41 @@ jobs:
         run: |
           sh -n install.sh
           sh -n scripts/preflight.sh
+          sh -n scripts/bump-version.sh
           uv run --no-sync python -c "import json, tomllib; from pathlib import Path; from backend.version import __version__, is_valid_semver; assert is_valid_semver(__version__); assert __version__ == tomllib.loads(Path('pyproject.toml').read_text())['project']['version'] == json.loads(Path('dashboard/package.json').read_text())['version']"
+
+      - name: Verify docs, wiki & splitch.example.toml parity
+        run: |
+          uv run --no-sync python - <<'PY'
+          import re, sys, tomllib
+          from pathlib import Path
+          from backend.router.app import app
+          from backend.router.config import SplitchConfig
+          from backend.version import __version__ as ver
+
+          SplitchConfig.model_validate(tomllib.loads(Path("splitch.example.toml").read_text(encoding="utf-8")))
+          assert f"v{ver}" in Path("AGENTS.md").read_text(encoding="utf-8"), "AGENTS.md version drift"
+          assert f"## [{ver}]" in Path("CHANGELOG.md").read_text(encoding="utf-8"), "CHANGELOG.md missing version"
+          doc_files = [Path("README.md"), Path("AGENTS.md"), *sorted(Path("docs/wiki").glob("*.md"))]
+          link_re = re.compile(r"\[[^\]]+\]\(([^)#]+)(?:#[^)]*)?\)")
+          for doc in doc_files:
+              for target in link_re.findall(doc.read_text(encoding="utf-8")):
+                  t = target.strip()
+                  if not t or "://" in t or t.startswith("mailto:"):
+                      continue
+                  assert (doc.parent / t).resolve().exists(), f"{doc}: broken link -> {t}"
+          api_ref = Path("docs/wiki/API-Reference.md").read_text(encoding="utf-8")
+          cfg_doc = Path("docs/wiki/Configuration-and-Routing.md").read_text(encoding="utf-8")
+          ex_toml = Path("splitch.example.toml").read_text(encoding="utf-8")
+          for p in sorted(app.openapi().get("paths", {})):
+              if p.startswith(("/api/", "/v1/", "/infill")):
+                  assert p in api_ref or p.split("{", 1)[0].rstrip("/") in api_ref, f"Undocumented route: {p}"
+          for sec_name in ("router", "guards", "tls", "security"):
+              sec_cls = type(getattr(SplitchConfig(), sec_name))
+              for field in sec_cls.model_fields:
+                  assert field in ex_toml or field in cfg_doc, f"Undocumented config: {sec_name}.{field}"
+          print("Docs & API parity verified for v" + ver)
+          PY
 
       - name: Run Ruff static analysis
         run: uv run --no-sync ruff check backend tests

@@ -14,6 +14,7 @@ approval_policy = "ask"              # "ask" | "auto_edits" | "turbo_safe" | "fu
 shell_allowlist = ["pytest", "ruff", "git status", "git diff", "git log", "rg", "ls", "cat"]
 shell_denylist = ["rm -rf", "sudo", "git push", "mkfs", "dd if=", "chmod -R 777"]
 max_agent_steps = 8
+max_parallel_agents = 3
 auto_compact_threshold = 0.80
 thinking_display = "collapsed"       # "collapsed" | "expanded" | "hidden"
 completion_notifications = false

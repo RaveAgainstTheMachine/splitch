@@ -89,6 +89,8 @@ curl -X POST http://localhost:8080/api/nodes \
 | `DELETE` | `/api/chat/conversations/{conv_id}/compact` | Clear compacted summary and restore full-history sending. |
 | `POST` | `/api/chat/conversations/{conv_id}/send` | Send user message (`content`, optional `images[]`, `temperature`) and stream SSE events. |
 | `POST` | `/api/chat/approvals/{approval_id}` | Resolve a pending HITL tool approval (`{"approved": true | false}`). |
+| `POST` | `/api/chat/swarms/agents/{agent_id}/cancel` | Cancel an active Swarm worker agent. |
+| `GET` | `/api/chat/swarms/agents/{agent_id}/messages` | Fetch message/tool transcript for a Swarm worker agent. |
 
 #### SSE Events Emitted by `POST /api/chat/conversations/{conv_id}/send`
 Each event is formatted as `event: <name>\ndata: <json>\n\n`:
@@ -295,12 +297,30 @@ Authenticated with `SPLITCH_AGENT_TOKEN` when configured:
 | `POST` / `DELETE` | `/api/settings/secrets` | Write-only AES-256-GCM Vault storage/removal for `hf_token`, `brave_api_key`, `tavily_api_key`. |
 | `GET` / `PATCH` | `/api/desktop/config` | Read or update `DesktopConfig` (`launch_mode`, `auto_tray`, `autostart`, `desktop_icon`). |
 | `POST` | `/api/system/tls/self-signed` | Generate SAN ECDSA self-signed TLS cert & key in `SPLITCH_DATA_ROOT/certs`. |
+| `GET` | `/api/system/tls/ca-bundle` | Download the router's public TLS cert/CA bundle for node enrollment. |
 | `PATCH` | `/api/nodes/{node_id}` | Live-edit node display name, role, GPU yield settings, or URLs (persists across restarts). |
 | `GET` / `POST` | `/api/nodes/{node_id}/engine-config` | Read or update managed `llama-server` runtime flags via systemd drop-in / launchd plist. |
 | `GET` | `/api/nodes/{node_id}/storage/usage` | Inspect node model, cache, partial download, and free disk usage. |
 | `POST` | `/api/nodes/{node_id}/storage/clean-cache` | Safely delete incomplete `.part` pulls and HF/llama cache blobs without touching completed models. |
 | `GET` / `PUT` | `/api/chat/rules` | Read or save `global_rules` (injected into all chat turns) and reusable `PromptPersona` presets. |
 | `GET` / `PUT` | `/api/nodes/{node_id}/workspace/agents-md` | Read or write sandboxed `AGENTS.md` inside the target node's workspace. |
+
+---
+
+## 12. Long-Term Memory, KV-Prefix Paging & Benchmarks
+
+| Method | Path | Description |
+| --- | --- | --- |
+| `GET` / `POST` | `/api/memories` | List, FTS5 search (`?q=`), or create persistent cross-session memories (`global`, `project:<ws>`, `chat:<id>`). |
+| `PATCH` / `DELETE` | `/api/memories/{memory_id}` | Update or delete a memory record. |
+| `GET` | `/api/memories/export` | Export memories as Obsidian-compatible Markdown. |
+| `GET` | `/api/kv/status` | Aggregate `llama-server` KV-prefix snapshot cache status across online nodes. |
+| `POST` | `/api/kv/nodes/{node_id}/save` | Snapshot a `llama-server` slot KV cache to disk on the target node. |
+| `POST` | `/api/kv/nodes/{node_id}/restore` | Restore a saved KV-prefix snapshot into a `llama-server` slot. |
+| `DELETE` | `/api/kv/nodes/{node_id}/entries/{key}` | Delete a specific saved KV-prefix snapshot on the target node. |
+| `POST` | `/api/kv/nodes/{node_id}/clear` | Clear all saved KV-prefix snapshots on the target node. |
+| `POST` | `/api/bench/run` | Run multi-node latency/throughput benchmark across aliases or nodes. |
+| `GET` | `/api/bench/history` | List persisted benchmark run history. |
 
 ---
 

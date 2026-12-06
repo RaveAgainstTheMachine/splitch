@@ -170,7 +170,42 @@ if broken:
     print("[preflight] ERROR: Broken documentation link(s) detected:", file=sys.stderr)
     print("\n".join(broken), file=sys.stderr)
     sys.exit(1)
-print(f"  ✓ splitch.example.toml valid, AGENTS.md/CHANGELOG.md match v{ver}, 0 broken doc links")
+
+# API route & SplitchConfig parity against docs/wiki/
+from backend.router.app import app as _router_app
+api_ref = Path("docs/wiki/API-Reference.md").read_text(encoding="utf-8")
+cfg_doc = Path("docs/wiki/Configuration-and-Routing.md").read_text(encoding="utf-8")
+ex_toml = Path("splitch.example.toml").read_text(encoding="utf-8")
+openapi_paths = sorted(
+    p for p in _router_app.openapi().get("paths", {})
+    if p.startswith(("/api/", "/v1/", "/infill"))
+)
+missing_routes = [
+    p for p in openapi_paths
+    if p not in api_ref and p.split("{", 1)[0].rstrip("/") not in api_ref
+]
+if missing_routes:
+    print("[preflight] ERROR: Undocumented router path(s) missing from docs/wiki/API-Reference.md:", file=sys.stderr)
+    for mr in missing_routes:
+        print(f"  {mr}", file=sys.stderr)
+    sys.exit(1)
+
+missing_cfg = []
+for sec_name in ("router", "guards", "tls", "security"):
+    sec_cls = type(getattr(SplitchConfig(), sec_name))
+    for field in sec_cls.model_fields:
+        if field not in ex_toml and field not in cfg_doc:
+            missing_cfg.append(f"{sec_name}.{field}")
+if missing_cfg:
+    print("[preflight] ERROR: Undocumented SplitchConfig field(s):", file=sys.stderr)
+    for mc in missing_cfg:
+        print(f"  {mc}", file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"  ✓ splitch.example.toml valid, AGENTS.md/CHANGELOG.md match v{ver}, "
+    f"0 broken doc links, {len(openapi_paths)} API paths & config fields documented"
+)
 PY
 
 echo "[preflight 2/6] Validating POSIX shell scripts..."
