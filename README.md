@@ -50,10 +50,10 @@
 
 <p align="center">
   <a href="docs/assets/screenshots/chat-preview.png">
-    <img src="docs/assets/screenshots/chat-preview.png" alt="Splitch Agent Chat IDE with Swarm Inspector" width="100%" />
+    <img src="docs/assets/screenshots/chat-preview.png?v=0.38.0" alt="Splitch Agent Chat IDE (Multi-Pane Split, Role Presets, Plan Mode)" width="100%" />
   </a>
   <br />
-  <strong>Agent Chat IDE &amp; Swarm Inspector</strong> — <sub>Sandboxed workspace tools, parallel multi-node agent swarms, scoped MCP/Skills &amp; live inspector · <em>click for full resolution</em></sub>
+  <strong>Agent Chat IDE &amp; Multi-Pane Split</strong> — <sub>Independent Split/Tile panes with Role presets, same-GPU slot admission, `@` mentions, `/` skills, Plan/Approve gate &amp; live inspector · <em>click for full resolution</em></sub>
 </p>
 
 <details>
@@ -88,7 +88,7 @@
     </td>
     <td width="50%" valign="top">
       <a href="docs/assets/screenshots/workspace-git.png">
-        <img src="docs/assets/screenshots/workspace-git.png" alt="Workspace File Tree & Git Review" width="100%" loading="lazy" />
+        <img src="docs/assets/screenshots/workspace-git.png?v=0.38.0" alt="Workspace File Tree, Source Control Git Graph & Artifact Approval" width="100%" loading="lazy" />
       </a>
       <br />
       <strong>Workspace &amp; Git Review</strong> — <sub>IDE file tree, live diff staging &amp; AI commit generator</sub>
@@ -120,7 +120,7 @@
     </td>
     <td width="50%" valign="top">
       <a href="docs/assets/screenshots/settings-agent.png">
-        <img src="docs/assets/screenshots/settings-agent.png" alt="Agent & Chat Settings" width="100%" loading="lazy" />
+        <img src="docs/assets/screenshots/settings-agent.png?v=0.38.0" alt="Agent & Chat Settings (Long-Term Memory & Shell Guard)" width="100%" loading="lazy" />
       </a>
       <br />
       <strong>Agent &amp; Chat Settings</strong> — <sub>Web search (Open Web / Tavily / Brave), context compaction &amp; max-round guardrails</sub>
