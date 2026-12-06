@@ -23,12 +23,15 @@ from collections.abc import AsyncGenerator
 from typing import Any
 
 import httpx
+
+from backend.shared.tasks import spawn_bg
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from backend.router.policy import RouteDecision, estimate_prompt_chars, resolve_route
 from backend.router.telemetry import ClusterState
 from backend.shared.models import AliasConfig, NodeStatus, TraceEntry
+from backend.shared.tasks import spawn_bg
 
 
 def map_anthropic_model_name(
@@ -384,7 +387,7 @@ async def handle_anthropic_messages(request: Request, state: ClusterState) -> Re
             )
             elapsed_ms = round((time.perf_counter() - started) * 1000.0, 1)
             if upstream.status_code >= 400:
-                asyncio.create_task(
+                spawn_bg(
                     state.record_trace(
                         TraceEntry(
                             id=trace_id,

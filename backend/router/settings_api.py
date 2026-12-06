@@ -468,15 +468,16 @@ def build_settings_router(
         except RuntimeError as exc:
             raise HTTPException(status_code=500, detail=str(exc)) from exc
         # Mirror public cert into cluster-ca.pem so local tray/launcher/doctor trust it
-        try:
+        def _mirror_ca() -> None:
             ca_bundle = cert_path.parent / "cluster-ca.pem"
             cert_pem = cert_path.read_text(encoding="utf-8").strip()
             existing = ca_bundle.read_text(encoding="utf-8") if ca_bundle.is_file() else ""
             if cert_pem and cert_pem not in existing:
                 combined = (existing.rstrip() + "\n" + cert_pem + "\n").lstrip()
                 ca_bundle.write_text(combined, encoding="utf-8")
-        except OSError:
-            pass
+
+        with contextlib.suppress(OSError):
+            await asyncio.to_thread(_mirror_ca)
         cluster.config.tls.self_signed = True
         cluster.config.tls.certfile = str(cert_path)
         cluster.config.tls.keyfile = str(key_path)

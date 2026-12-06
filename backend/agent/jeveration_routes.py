@@ -341,7 +341,11 @@ def build_jeveration_agent_router(main_getter: Callable[[], Any]) -> APIRouter:
             if proc.returncode is not None:
                 err_tail = ""
                 with contextlib.suppress(OSError):
-                    err_tail = log_path.read_text("utf-8", errors="replace")[-500:]
+                    err_tail = (
+                        await asyncio.to_thread(
+                            log_path.read_text, encoding="utf-8", errors="replace"
+                        )
+                    )[-500:]
                 st.jev_last_error = err_tail or f"jeveration-worker exited with code {proc.returncode}"
                 raise HTTPException(status_code=500, detail=st.jev_last_error)
             ok, vram_mb = await probe_jeveration_health(st.client, req.port)

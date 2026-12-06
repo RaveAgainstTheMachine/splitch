@@ -101,6 +101,7 @@ from backend.shared.models import (
 )
 from backend.shared.secrets import sign_tool_approval_ed25519
 from backend.shared.security import sign_tool_approval
+from backend.shared.tasks import spawn_bg
 
 
 def build_chat_router(
@@ -1094,7 +1095,7 @@ def build_chat_router(
                                     timeout=10.0,
                                 )
 
-                        asyncio.create_task(_bg_save_kv())
+                        spawn_bg(_bg_save_kv(), name=f"kv_save_{conv_id}")
                     if assembled_tools and _round == max_rounds - 1:
                         assistant_meta["max_rounds_reached"] = True
                         assistant_meta["steps_used"] = max_rounds

@@ -3,6 +3,16 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.40.1] - 2026-12-06
+
+### CI Hardening, Task Supervision & Non-Blocking Async
+- **Frontend Unit Suite & Isolated Chromium E2E (`dashboard/`, `tests/test_ui_e2e.py`, `.github/workflows/ci.yml`):**
+  - Added Vitest + `jsdom` unit tests (`npm test`, wired into `preflight.sh` and CI) and split the monolithic Chromium E2E test into 3 isolated tests using `_chromium_session()`.
+- **Tracked Background Task Supervision (`backend/shared/tasks.py`):**
+  - Added `TaskSupervisor` (`default_supervisor` / `spawn_bg`) retaining strong task references, logging unhandled background exceptions, and draining pending tasks cleanly during router & agent lifespan shutdown.
+- **Non-Blocking Async & Container Hardening (`backend/router/settings_api.py`, `backend/agent/jeveration_routes.py`, `Dockerfile`):**
+  - Offloaded remaining direct `read_text`/`write_text` calls inside `async def` to `asyncio.to_thread` (enforced by AST test) and hardened `Dockerfile` with non-root `USER splitch`, pinned `uv:0.6.14`, `npm ci --ignore-scripts`, and `HEALTHCHECK`.
+
 ## [0.40.0] - 2026-12-06
 
 ### Deterministic Rules Loaded & Runtime Guardrails Proof

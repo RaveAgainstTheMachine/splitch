@@ -212,6 +212,7 @@ from backend.shared.strata_manager import (
     stop_strata_server,  # noqa: F401
     strata_env,  # noqa: F401
 )
+from backend.shared.tasks import default_supervisor, spawn_bg
 from backend.shared.updater import (
     UpdateResult,
     _restart_active_services,
@@ -797,6 +798,7 @@ async def lifespan(_app: FastAPI):
         with contextlib.suppress(asyncio.CancelledError):
             await state._task
         state._task = None
+    await default_supervisor.shutdown()
     if state.client:
         await state.client.aclose()
         state.client = None
@@ -879,7 +881,7 @@ async def model_action(action: Literal["load", "unload"], req: ModelActionReques
             )
         if resp.status_code >= 400:
             raise HTTPException(status_code=resp.status_code, detail=resp.text[:500])
-        asyncio.create_task(state.poll_once())
+        spawn_bg(state.poll_once(), name="agent_poll")
         return {"ok": True, "action": action, "model": req.model}
     except HTTPException:
         raise
@@ -1049,7 +1051,10 @@ async def pull_model_file(req: PullModelRequest, request: Request) -> DownloadJo
             status="downloading",
         )
         state.downloads[job.id] = job
-        asyncio.create_task(_run_hf_mlx_download(job, hf_token_override=hf_token_hdr))
+        spawn_bg(
+            _run_hf_mlx_download(job, hf_token_override=hf_token_hdr),
+            name=f"mlx_dl_{job.id}",
+        )
         return job
 
     if ".." in req.filename or not req.filename.lower().endswith((".gguf", ".safetensors", ".strata")):
@@ -1073,12 +1078,13 @@ async def pull_model_file(req: PullModelRequest, request: Request) -> DownloadJo
         status="downloading",
     )
     state.downloads[job.id] = job
-    asyncio.create_task(
+    spawn_bg(
         _run_hf_download(
             job,
             hf_token_override=hf_token_hdr,
             shard_files=req.shard_files or None,
-        )
+        ),
+        name=f"hf_dl_{job.id}",
     )
     return job
 
@@ -1809,7 +1815,7 @@ def _schedule_delayed_restart(delay_s: float = 1.5) -> None:
         with contextlib.suppress(OSError, RuntimeError):
             await asyncio.to_thread(_restart_active_services)
 
-    asyncio.create_task(_do_restart())
+    spawn_bg(_do_restart(), name="agent_restart")
 
 
 @app.post("/system/update", response_model=UpdateResult)

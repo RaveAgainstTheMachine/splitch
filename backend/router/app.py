@@ -85,6 +85,7 @@ from backend.shared.secrets import (
     verify_secret_hash,
 )
 from backend.shared.security import is_allowed_host_header, is_loopback_host, is_trusted_proxy
+from backend.shared.tasks import default_supervisor, spawn_bg
 from backend.shared.updater import (
     DoctorReport,
     UpdateStatus,
@@ -126,6 +127,7 @@ NODE_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_\-]{0,31}$")
 async def lifespan(_app: FastAPI):
     await cluster.start()
     yield
+    await default_supervisor.shutdown()
     await cluster.stop()
 
 
@@ -714,7 +716,7 @@ def _schedule_router_restart(delay_s: float = 1.5) -> None:
         with contextlib.suppress(OSError, RuntimeError):
             await asyncio.to_thread(_restart_active_services)
 
-    asyncio.create_task(_do_restart())
+    spawn_bg(_do_restart(), name="router_restart")
 
 
 async def _call_worker_agent_system(
