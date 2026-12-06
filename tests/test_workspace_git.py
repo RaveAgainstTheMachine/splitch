@@ -247,7 +247,7 @@ def test_agent_worktree_create_diff_merge_conflict_and_cleanup(
             "/workspace/worktree/merge",
             json={"subpath": "", "agent_id": "agent_a", "strategy": "squash"},
         )
-        assert ma.status_code == 200 and ma.json()["ok"] is True
+        assert ma.status_code == 200 and ma.json()["ok"] is True, ma.json()
         assert (tmp_path / "new_file.txt").read_text(encoding="utf-8") == "hello from a\n"
         _git(tmp_path, "commit", "-m", "merge agent_a")
 
