@@ -3,6 +3,12 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.29.1] - 2026-12-06
+
+### Bug Fix & CI Parity Gates
+- **Agent Model Delete Refresh Lifecycle (`backend/agent/main.py`):** Routed `delete_model_file()`'s background `_refresh_engine_model_index()` through `state.schedule_poll(_refresh_engine_model_index)` so lifespan teardown cancels `state._refresh_task` cleanly on `macos-latest`.
+- **Docs, OpenAPI Route & Config Parity Gate (`scripts/preflight.sh`, `.github/workflows/ci.yml`, `docs/wiki/API-Reference.md`, `splitch.example.toml`):** Enforced full OpenAPI route coverage in `docs/wiki/API-Reference.md` and `SplitchConfig` field coverage in `splitch.example.toml` / `Configuration-and-Routing.md` across both local preflight and GitHub CI.
+
 ## [0.29.0] - 2026-12-06
 
 ### Features (Long-Term Context & Memory Phase 1)

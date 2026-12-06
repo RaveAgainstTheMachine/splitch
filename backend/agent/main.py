@@ -629,8 +629,8 @@ class AgentState:
         self._task: asyncio.Task | None = None
         self._refresh_task: asyncio.Task | None = None
 
-    def schedule_poll(self) -> None:
-        """Schedule an out-of-band telemetry refresh when the agent lifespan is active."""
+    def schedule_poll(self, coro_factory=None) -> None:
+        """Schedule an out-of-band refresh when the agent lifespan is active."""
         if (
             self.client is None
             or self.client.is_closed
@@ -640,7 +640,7 @@ class AgentState:
             return
         if self._refresh_task is not None and not self._refresh_task.done():
             return
-        self._refresh_task = asyncio.create_task(self.poll_once())
+        self._refresh_task = asyncio.create_task((coro_factory or self.poll_once)())
 
     async def poll_once(self) -> None:
         assert self.client is not None
@@ -1421,12 +1421,12 @@ async def delete_model_file(filename: str) -> dict:
             for p in siblings or [target]:
                 await asyncio.to_thread(p.unlink)
                 deleted_names.append(p.name)
-            asyncio.create_task(_refresh_engine_model_index())
+            state.schedule_poll(_refresh_engine_model_index)
             return {"ok": True, "deleted": filename, "deleted_shards": deleted_names}
         if not target.exists():
             raise HTTPException(status_code=404, detail="Model file not found")
         await asyncio.to_thread(target.unlink)
-        asyncio.create_task(_refresh_engine_model_index())
+        state.schedule_poll(_refresh_engine_model_index)
         return {"ok": True, "deleted": filename}
 
     mlx_root = (root / "mlx").resolve()
