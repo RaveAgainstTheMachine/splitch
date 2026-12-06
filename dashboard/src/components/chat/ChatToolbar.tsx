@@ -1,0 +1,369 @@
+import {
+  Columns2,
+  Cpu,
+  Download,
+  FileText,
+  Folder,
+  GitCompareArrows,
+  LayoutGrid,
+  Network,
+  PanelLeftClose,
+  PanelLeftOpen,
+  PanelRightOpen,
+  Radio,
+  SlidersHorizontal,
+  Zap
+} from "lucide-react";
+import type { InspectedArtifact } from "../ArtifactPreview";
+import { RulesGuardPopover } from "./RulesGuardPopover";
+import type { DraftChatConfig } from "./chatHelpers";
+import type {
+  ArtifactRecord,
+  ConversationSummary,
+  DashboardSnapshot,
+  RulesAuditSnapshot,
+  SwarmRunRecord
+} from "../../types";
+
+export interface ModelOption {
+  value: string;
+  label: string;
+}
+
+export interface ChatToolbarProps {
+  sidebarCollapsed: boolean;
+  onToggleSidebar: () => void;
+  modelSelectId: string;
+  execNodeId: string;
+  effectiveConfig: DraftChatConfig;
+  streaming: boolean;
+  modelOptions: ModelOption[];
+  snapshot: DashboardSnapshot | null;
+  updateConfig: (patch: Partial<DraftChatConfig>) => void;
+  openWorkspaceBrowser: () => void;
+  chatLayout: "single" | "split" | "tile";
+  onSetChatLayoutMode: (mode: "single" | "split" | "tile") => void;
+  onCompareModels: () => void;
+  broadcastMode: boolean;
+  onToggleBroadcastMode: () => void;
+  swarmRuns: SwarmRunRecord[];
+  latestSwarmRun: SwarmRunRecord | null;
+  swarmLayout: "single" | "split" | "tile";
+  onSetSwarmLayout: (mode: "single" | "split" | "tile") => void;
+  onInspectSwarmAgent: (runId: string, agentId: string) => void;
+  convArtifacts: ArtifactRecord[];
+  artifactPaneOpen: boolean;
+  onToggleArtifactPane: () => void;
+  inspectedArtifact: InspectedArtifact | null;
+  lastArtifact: InspectedArtifact | null;
+  onOpenArtifactInPane: (artifact: InspectedArtifact) => void;
+  rulesAudit: RulesAuditSnapshot | null;
+  onRefreshRulesAudit: () => void;
+  toolbarMenuOpen: boolean;
+  onToggleToolbarMenu: () => void;
+  onCloseToolbarMenu: () => void;
+  activeConv: ConversationSummary | null;
+  hasMessages: boolean;
+  onExportMarkdown: () => void;
+}
+
+export function ChatToolbar({
+  sidebarCollapsed,
+  onToggleSidebar,
+  modelSelectId,
+  execNodeId,
+  effectiveConfig,
+  streaming,
+  modelOptions,
+  snapshot,
+  updateConfig,
+  openWorkspaceBrowser,
+  chatLayout,
+  onSetChatLayoutMode,
+  onCompareModels,
+  broadcastMode,
+  onToggleBroadcastMode,
+  swarmRuns,
+  latestSwarmRun,
+  swarmLayout,
+  onSetSwarmLayout,
+  onInspectSwarmAgent,
+  convArtifacts,
+  artifactPaneOpen,
+  onToggleArtifactPane,
+  inspectedArtifact,
+  lastArtifact,
+  onOpenArtifactInPane,
+  rulesAudit,
+  onRefreshRulesAudit,
+  toolbarMenuOpen,
+  onToggleToolbarMenu,
+  onCloseToolbarMenu,
+  activeConv,
+  hasMessages,
+  onExportMarkdown
+}: ChatToolbarProps) {
+  return (
+    <header className="chat-toolbar">
+      <div className="chat-toolbar__group">
+        <button
+          type="button"
+          className="btn btn--sm btn--ghost chat-sidebar-toggle"
+          onClick={onToggleSidebar}
+          aria-label={sidebarCollapsed ? "Expand chat sidebar" : "Collapse chat sidebar"}
+          title={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+        >
+          {sidebarCollapsed ? (
+            <PanelLeftOpen size={15} aria-hidden="true" />
+          ) : (
+            <PanelLeftClose size={15} aria-hidden="true" />
+          )}
+        </button>
+
+        <label htmlFor={modelSelectId} className="toolbar-pill">
+          <Zap size={12} aria-hidden="true" className="toolbar-pill__icon" />
+          <span className="visually-hidden">Model</span>
+          <select
+            id={modelSelectId}
+            value={effectiveConfig.model}
+            disabled={streaming}
+            onChange={(e) => updateConfig({ model: e.target.value })}
+          >
+            {modelOptions.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+        </label>
+
+        <label htmlFor={execNodeId} className="toolbar-pill">
+          <Cpu size={12} aria-hidden="true" className="toolbar-pill__icon" />
+          <span className="visually-hidden">Tools Node</span>
+          <select
+            id={execNodeId}
+            value={effectiveConfig.exec_node}
+            disabled={streaming}
+            onChange={(e) => updateConfig({ exec_node: e.target.value })}
+          >
+            <option value="">Auto Node</option>
+            {(snapshot?.nodes ?? []).map((n) => {
+              const vramGb = n.telemetry?.vram_total_mb
+                ? `${(n.telemetry.vram_total_mb / 1024).toFixed(0)}GB`
+                : "";
+              return (
+                <option key={n.node_id} value={n.node_id}>
+                  {n.display_name}
+                  {vramGb ? ` (${vramGb})` : ""}
+                  {n.telemetry?.tools_enabled ? "" : " — tools off"}
+                </option>
+              );
+            })}
+          </select>
+        </label>
+
+        <button
+          type="button"
+          className="toolbar-pill toolbar-pill--btn"
+          disabled={streaming}
+          onClick={openWorkspaceBrowser}
+          title={`Workspace directory: ${effectiveConfig.workspace_subpath || "."}`}
+        >
+          <Folder size={12} aria-hidden="true" className="toolbar-pill__icon" />
+          <span>{effectiveConfig.workspace_subpath || "workspace"}</span>
+        </button>
+      </div>
+
+      <div className="chat-toolbar__group chat-toolbar__toggles">
+        <div className="chat-layout-group" role="group" aria-label="Chat pane layout">
+          {(["single", "split", "tile"] as const).map((mode) => (
+            <button
+              key={mode}
+              type="button"
+              className={`btn btn--sm ${chatLayout === mode ? "btn--accent" : "btn--ghost"}`}
+              onClick={() => onSetChatLayoutMode(mode)}
+              aria-pressed={chatLayout === mode}
+              title={
+                mode === "single"
+                  ? "Single chat pane"
+                  : mode === "split"
+                    ? "Split 2 independent chats side-by-side"
+                    : "Tile up to 4 independent chats"
+              }
+            >
+              {mode === "split" && <Columns2 size={12} aria-hidden="true" />}
+              {mode === "tile" && <LayoutGrid size={12} aria-hidden="true" />}
+              {mode === "single" ? "Single" : mode === "split" ? "Split" : "Tile"}
+            </button>
+          ))}
+        </div>
+
+        {modelOptions.length >= 2 && (
+          <button
+            type="button"
+            className="btn btn--sm btn--ghost"
+            onClick={onCompareModels}
+            title="Compare 2 models side-by-side with Broadcast"
+          >
+            <GitCompareArrows size={12} aria-hidden="true" />
+            Compare
+          </button>
+        )}
+
+        {chatLayout !== "single" && (
+          <button
+            type="button"
+            className={`btn btn--sm ${broadcastMode ? "btn--accent" : "btn--ghost"}`}
+            onClick={onToggleBroadcastMode}
+            aria-pressed={broadcastMode}
+            title="Broadcast prompt to all open chat panes simultaneously"
+          >
+            <Radio size={12} aria-hidden="true" />
+            Broadcast
+          </button>
+        )}
+
+        {swarmRuns.length > 0 && (
+          <button
+            type="button"
+            className="btn btn--sm btn--ghost"
+            onClick={() => {
+              const lastRun = swarmRuns[swarmRuns.length - 1];
+              const firstAgent = lastRun?.agents[0];
+              if (lastRun) {
+                onInspectSwarmAgent(lastRun.id, firstAgent?.id ?? "");
+              }
+            }}
+            title="Open Swarm Inspector"
+            aria-label="Open Swarm Inspector"
+          >
+            <Network size={13} aria-hidden="true" />
+          </button>
+        )}
+
+        {latestSwarmRun && (
+          <div className="swarm-layout-group" role="group" aria-label="Swarm layout">
+            {(["single", "split", "tile"] as const).map((mode) => (
+              <button
+                key={mode}
+                type="button"
+                className={`btn btn--sm ${swarmLayout === mode ? "btn--accent" : "btn--ghost"}`}
+                onClick={() => onSetSwarmLayout(mode)}
+                aria-pressed={swarmLayout === mode}
+                title={
+                  mode === "single"
+                    ? "Coordinator thread only"
+                    : mode === "split"
+                      ? "Side-by-side Coordinator + Swarm workers"
+                      : "Full-width Swarm Tile Grid"
+                }
+              >
+                {mode === "tile" && <LayoutGrid size={12} aria-hidden="true" />}
+                {mode === "single" ? "Single" : mode === "split" ? "Split" : "Tile"}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {convArtifacts.length > 0 && (
+          <button
+            type="button"
+            className={`btn btn--sm ${artifactPaneOpen ? "btn--accent" : "btn--ghost"}`}
+            onClick={onToggleArtifactPane}
+            title="Toggle Persistent Artifacts Pane"
+            aria-label="Toggle Artifacts Pane"
+            aria-pressed={artifactPaneOpen}
+          >
+            <FileText size={13} aria-hidden="true" /> Artifacts ({convArtifacts.length})
+          </button>
+        )}
+
+        {!inspectedArtifact && lastArtifact && (
+          <button
+            type="button"
+            className="btn btn--sm btn--ghost"
+            onClick={() => onOpenArtifactInPane(lastArtifact)}
+            title={`Open ${lastArtifact.label} in split pane`}
+            aria-label="Open artifact split pane"
+          >
+            <PanelRightOpen size={14} aria-hidden="true" />
+          </button>
+        )}
+
+        <RulesGuardPopover audit={rulesAudit} onRefresh={onRefreshRulesAudit} />
+
+        <div className="chat-toolbar__controls-anchor">
+          <button
+            type="button"
+            className={`btn btn--sm ${toolbarMenuOpen ? "btn--accent" : "btn--ghost"}`}
+            aria-expanded={toolbarMenuOpen}
+            aria-label="Chat controls"
+            title="Tools, Swarm, Auto-Approve & Export"
+            onClick={onToggleToolbarMenu}
+          >
+            <SlidersHorizontal size={13} aria-hidden="true" />
+            <span>Controls</span>
+          </button>
+
+          {toolbarMenuOpen && (
+            <div className="chat-toolbar__popover" role="menu" aria-label="Chat controls menu">
+              <label className="toolbar-switch">
+                <span>Tools</span>
+                <input
+                  type="checkbox"
+                  {...({ switch: "" } as Record<string, string>)}
+                  checked={effectiveConfig.tools_enabled}
+                  disabled={streaming}
+                  onChange={(e) => updateConfig({ tools_enabled: e.target.checked })}
+                />
+              </label>
+
+              <label
+                className="toolbar-switch"
+                title="Enable multi-agent swarm delegation across cluster nodes"
+              >
+                <span>Swarm</span>
+                <input
+                  type="checkbox"
+                  {...({ switch: "" } as Record<string, string>)}
+                  checked={effectiveConfig.swarm_enabled}
+                  disabled={streaming}
+                  onChange={(e) => updateConfig({ swarm_enabled: e.target.checked })}
+                />
+              </label>
+
+              <label
+                className="toolbar-switch"
+                title="Skip approval prompts for write_file & run_command"
+              >
+                <span>Auto-Approve</span>
+                <input
+                  type="checkbox"
+                  {...({ switch: "" } as Record<string, string>)}
+                  checked={effectiveConfig.auto_approve}
+                  disabled={streaming}
+                  onChange={(e) => updateConfig({ auto_approve: e.target.checked })}
+                />
+              </label>
+
+              {activeConv && hasMessages && (
+                <button
+                  type="button"
+                  className="btn btn--sm btn--ghost"
+                  style={{ justifyContent: "flex-start" }}
+                  onClick={() => {
+                    onExportMarkdown();
+                    onCloseToolbarMenu();
+                  }}
+                >
+                  <Download size={13} aria-hidden="true" />
+                  Export Markdown
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    </header>
+  );
+}

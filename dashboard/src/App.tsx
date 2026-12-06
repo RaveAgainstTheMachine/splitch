@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useId, useRef, useState } from "react";
 import {
   Activity,
   BookOpen,
@@ -20,11 +20,15 @@ import {
 } from "lucide-react";
 import { ChatTab } from "./components/ChatTab";
 import { ConfirmDialog, type ConfirmState } from "./components/ConfirmDialog";
-import { McpTab } from "./components/McpTab";
-import { MediaTab } from "./components/MediaTab";
-import { ModelsTab } from "./components/ModelsTab";
-import { SettingsDialog, type SettingsTabId } from "./components/SettingsDialog";
-import { SkillsTab } from "./components/SkillsTab";
+import type { SettingsTabId } from "./components/SettingsDialog";
+
+const McpTab = lazy(() => import("./components/McpTab").then((m) => ({ default: m.McpTab })));
+const MediaTab = lazy(() => import("./components/MediaTab").then((m) => ({ default: m.MediaTab })));
+const ModelsTab = lazy(() => import("./components/ModelsTab").then((m) => ({ default: m.ModelsTab })));
+const SettingsDialog = lazy(() =>
+  import("./components/SettingsDialog").then((m) => ({ default: m.SettingsDialog }))
+);
+const SkillsTab = lazy(() => import("./components/SkillsTab").then((m) => ({ default: m.SkillsTab })));
 import { SplitchLogo } from "./components/SplitchLogo";
 import { SplitchWordmark } from "./components/SplitchWordmark";
 import {
@@ -99,6 +103,13 @@ export default function App() {
   const lastRemoteThemeTsRef = useRef<number>(0);
   const initialLocalThemePushedRef = useRef<boolean>(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTabId>("clients");
+  const [visitedTabs, setVisitedTabs] = useState<Record<string, boolean>>(() => ({
+    [activeTab]: true
+  }));
+
+  useEffect(() => {
+    setVisitedTabs((prev) => (prev[activeTab] ? prev : { ...prev, [activeTab]: true }));
+  }, [activeTab]);
 
   const openSettings = (tab: SettingsTabId) => {
     setSettingsTab(tab);
@@ -633,7 +644,11 @@ export default function App() {
             aria-labelledby={tabIds.media}
             hidden={activeTab !== "media" ? ("until-found" as unknown as boolean) : undefined}
           >
-            <MediaTab onError={setErrorMsg} onConfirm={setConfirmState} />
+            {(activeTab === "media" || visitedTabs.media) && (
+              <Suspense fallback={<div className="empty-state">Loading Media Studio…</div>}>
+                <MediaTab onError={setErrorMsg} onConfirm={setConfirmState} />
+              </Suspense>
+            )}
           </div>
 
           <div
@@ -874,15 +889,19 @@ export default function App() {
             aria-labelledby={tabIds.models}
             hidden={activeTab !== "models" ? ("until-found" as unknown as boolean) : undefined}
           >
-            <ModelsTab
-              nodes={snapshot?.nodes ?? []}
-              aliases={snapshot?.aliases ?? []}
-              busyAction={busyAction}
-              onModelAction={triggerModelAction}
-              onStatusRefresh={fetchStatus}
-              onError={setErrorMsg}
-              onConfirm={setConfirmState}
-            />
+            {(activeTab === "models" || visitedTabs.models) && (
+              <Suspense fallback={<div className="empty-state">Loading Models…</div>}>
+                <ModelsTab
+                  nodes={snapshot?.nodes ?? []}
+                  aliases={snapshot?.aliases ?? []}
+                  busyAction={busyAction}
+                  onModelAction={triggerModelAction}
+                  onStatusRefresh={fetchStatus}
+                  onError={setErrorMsg}
+                  onConfirm={setConfirmState}
+                />
+              </Suspense>
+            )}
           </div>
 
           <div
@@ -893,12 +912,16 @@ export default function App() {
             aria-labelledby={tabIds.mcp}
             hidden={activeTab !== "mcp" ? ("until-found" as unknown as boolean) : undefined}
           >
-            <McpTab
-              nodes={snapshot?.nodes ?? []}
-              initialSearch={pendingMcpSearch}
-              onError={setErrorMsg}
-              onConfirm={setConfirmState}
-            />
+            {(activeTab === "mcp" || visitedTabs.mcp) && (
+              <Suspense fallback={<div className="empty-state">Loading MCP Servers…</div>}>
+                <McpTab
+                  nodes={snapshot?.nodes ?? []}
+                  initialSearch={pendingMcpSearch}
+                  onError={setErrorMsg}
+                  onConfirm={setConfirmState}
+                />
+              </Suspense>
+            )}
           </div>
 
           <div
@@ -909,23 +932,29 @@ export default function App() {
             aria-labelledby={tabIds.skills}
             hidden={activeTab !== "skills" ? ("until-found" as unknown as boolean) : undefined}
           >
-            <SkillsTab
-              initialSearch={pendingSkillSearch}
-              onError={setErrorMsg}
-              onConfirm={setConfirmState}
-            />
+            {(activeTab === "skills" || visitedTabs.skills) && (
+              <Suspense fallback={<div className="empty-state">Loading Skills…</div>}>
+                <SkillsTab
+                  initialSearch={pendingSkillSearch}
+                  onError={setErrorMsg}
+                  onConfirm={setConfirmState}
+                />
+              </Suspense>
+            )}
           </div>
         </div>
       </div>
 
-      <SettingsDialog
-        dialogRef={settingsDialogRef}
-        activeTab={settingsTab}
-        onTabChange={setSettingsTab}
-        snapshot={snapshot}
-        onStatusRefresh={fetchStatus}
-        onError={setErrorMsg}
-      />
+      <Suspense fallback={null}>
+        <SettingsDialog
+          dialogRef={settingsDialogRef}
+          activeTab={settingsTab}
+          onTabChange={setSettingsTab}
+          snapshot={snapshot}
+          onStatusRefresh={fetchStatus}
+          onError={setErrorMsg}
+        />
+      </Suspense>
 
       <dialog
         ref={authDialogRef}

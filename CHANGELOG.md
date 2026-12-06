@@ -3,6 +3,14 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.40.2] - 2026-12-06
+
+### Frontend Bundle Code-Splitting & ChatTab Decomposition (Batch 2)
+- **Code-Splitting & Vendor Chunking (`dashboard/vite.config.ts`, `dashboard/src/App.tsx`):**
+  - Added `React.lazy` + `<Suspense>` lazy-loading for `MediaTab`, `ModelsTab`, `McpTab`, `SkillsTab`, and `SettingsDialog`, plus `manualChunks` (`vendor-react`, `vendor-markdown`, `vendor-icons`) reducing the initial entry JS chunk from `860.40 kB` to `~292 kB` (`< 80 kB` gzip) with zero `> 500 kB` Vite warnings.
+- **`ChatTab.tsx` Decomposition (`dashboard/src/hooks/useChatStream.ts`, `dashboard/src/components/chat/ChatToolbar.tsx`):**
+  - Extracted SSE chat streaming, slash-command routing, approval resolution, and abort handling into `useChatStream`, and extracted the chat workspace header/controls into `ChatToolbar`, reducing `ChatTab.tsx` from `3,019` to `2,351` LOC.
+
 ## [0.40.1] - 2026-12-06
 
 ### CI Hardening, Task Supervision & Non-Blocking Async

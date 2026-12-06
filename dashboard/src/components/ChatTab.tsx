@@ -1,21 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Components } from "react-markdown";
-import {
-  Columns2,
-  Cpu,
-  Download,
-  FileText,
-  Folder,
-  GitCompareArrows,
-  LayoutGrid,
-  Network,
-  PanelLeftClose,
-  PanelLeftOpen,
-  PanelRightOpen,
-  Radio,
-  SlidersHorizontal,
-  Zap
-} from "lucide-react";
 import { ArtifactSplitPane, type InspectedArtifact } from "./ArtifactPreview";
 import type { ConfirmState } from "./ConfirmDialog";
 import { classifyClientMcpEgress } from "./McpTab";
@@ -27,7 +11,8 @@ import { ChatComposer, DEFAULT_SAMPLING, type SamplingConfig } from "./chat/Chat
 import { ContextMemoryDialog, WorkspaceBrowserDialog } from "./chat/ChatDialogs";
 import { ChatMessageList } from "./chat/ChatMessageList";
 import { ChatSidebar, type SidebarMode } from "./chat/ChatSidebar";
-import { RulesGuardPopover } from "./chat/RulesGuardPopover";
+import { ChatToolbar } from "./chat/ChatToolbar";
+import { useChatStream } from "../hooks/useChatStream";
 import { SecondaryChatPane } from "./chat/SecondaryChatPane";
 import { SwarmInspectorPane } from "./chat/SwarmInspectorPane";
 import { SwarmTileGrid } from "./chat/SwarmTileGrid";
@@ -37,12 +22,9 @@ import {
   ROLE_PRESETS,
   type DraftChatConfig,
   inferRolePresetId,
-  parseSseChunk,
   readFileAsDataUrl
 } from "./chat/chatHelpers";
 import type {
-  AgentStatusState,
-  AgentStepItem,
   ArtifactRecord,
   ChatMentionRef,
   ChatMessageRecord,
@@ -51,7 +33,6 @@ import type {
   GitDiffResponse,
   GitStatusResponse,
   McpServerConfig,
-  PendingApproval,
   RulesAuditSnapshot,
   ScopedExtensionsConfig,
   SkillItem,
@@ -62,7 +43,6 @@ import type {
   SwarmWorkerMessage,
   SwarmWorktreeSummaryItem,
   SwarmWorktreeSummaryResponse,
-  ToolCallRecord,
   WorkspaceDirListing,
   WorkspaceFileContent
 } from "../types";
@@ -108,11 +88,6 @@ export function ChatTab({
   const [sampling, setSampling] = useState<SamplingConfig>(DEFAULT_SAMPLING);
   const [dragActive, setDragActive] = useState(false);
 
-  const [streaming, setStreaming] = useState(false);
-  const [agentStatus, setAgentStatus] = useState<AgentStatusState | null>(null);
-  const [streamingDraft, setStreamingDraft] = useState<ChatMessageRecord | null>(null);
-  const [streamingTools, setStreamingTools] = useState<ChatMessageRecord[]>([]);
-  const [pendingApprovals, setPendingApprovals] = useState<Record<string, PendingApproval>>({});
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [compacting, setCompacting] = useState(false);
   const [compactNotice, setCompactNotice] = useState<string | null>(null);
@@ -620,7 +595,6 @@ export function ChatTab({
     [inspectedArtifact?.code]
   );
 
-  const abortRef = useRef<AbortController | null>(null);
   const formRef = useRef<HTMLFormElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -787,64 +761,6 @@ export function ChatTab({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [selectMode]);
 
-  // Live context window progress metrics (accounts for non-destructive compaction watermark)
-  const contextStats = useMemo(() => {
-    const watermark = activeConv?.compacted_through_ts ?? 0;
-    const summaryText = activeConv?.compacted_summary ?? "";
-    const allMsgs = streamingDraft ? [...messages, streamingDraft, ...streamingTools] : messages;
-    const activeMsgs =
-      watermark > 0 ? allMsgs.filter((m) => m.created_at > watermark) : allMsgs;
-
-    let lastRealIdx = -1;
-    let lastRealTotal = 0;
-    let maxTokens = 0;
-
-    for (let i = activeMsgs.length - 1; i >= 0; i -= 1) {
-      const meta = activeMsgs[i].meta;
-      if (meta?.context_window && !maxTokens) {
-        maxTokens = meta.context_window;
-      }
-      if (meta?.total_tokens && lastRealIdx === -1) {
-        lastRealIdx = i;
-        lastRealTotal = meta.total_tokens;
-      }
-    }
-
-    if (!maxTokens) {
-      const nodes = snapshot?.nodes ?? [];
-      const targetNode =
-        nodes.find((n) => n.node_id === effectiveConfig.exec_node && n.telemetry?.context_length) ??
-        nodes.find((n) => n.online && n.telemetry?.context_length);
-      maxTokens = targetNode?.telemetry?.context_length ?? 32768;
-    }
-
-    let deltaChars = composerText.length;
-    if (lastRealIdx >= 0 && watermark === 0) {
-      for (let i = lastRealIdx + 1; i < activeMsgs.length; i += 1) {
-        deltaChars += (activeMsgs[i].content?.length ?? 0) + (activeMsgs[i].reasoning?.length ?? 0);
-      }
-      return {
-        used: lastRealTotal + Math.ceil(deltaChars / 4),
-        max: maxTokens,
-        estimated: deltaChars > 0
-      };
-    }
-
-    let baseChars = 180 + (effectiveConfig.system_prompt?.length ?? 0) + summaryText.length;
-    for (const sid of effectiveSkillIds) {
-      const sk = skills.find((s) => s.id === sid);
-      if (sk) baseChars += Math.min(sk.content.length, 8000);
-    }
-    for (const m of activeMsgs) {
-      baseChars += (m.content?.length ?? 0) + (m.reasoning?.length ?? 0);
-    }
-    return {
-      used: Math.ceil((baseChars + deltaChars) / 4),
-      max: maxTokens,
-      estimated: true
-    };
-  }, [activeConv, messages, streamingDraft, streamingTools, composerText, effectiveConfig, effectiveSkillIds, skills, snapshot]);
-
   const loadConversations = async (selectFirst = false) => {
     try {
       const [cRes, tRes] = await Promise.all([
@@ -915,13 +831,6 @@ export function ChatTab({
     el.scrollTop = el.scrollHeight;
   }, [activeId, messagesLoadedTick, messages.length]);
 
-  // Keep viewport pinned to bottom during streaming unless user scrolled up
-  useLayoutEffect(() => {
-    const el = threadRef.current;
-    if (!el || !streaming || userScrolledUpRef.current) return;
-    el.scrollTop = el.scrollHeight;
-  }, [streaming, streamingDraft?.content, streamingDraft?.reasoning, streamingTools.length]);
-
   // IntersectionObserver fallback for floating Jump-to-Bottom when scroll-state queries unsupported
   useEffect(() => {
     if (CSS.supports("container-type", "scroll-state")) return;
@@ -984,8 +893,7 @@ export function ChatTab({
       setSidebarView("chats");
       setActiveId(created.id);
       setMessages([]);
-      setStreamingDraft(null);
-      setStreamingTools([]);
+      clearStreamingState();
       return created;
     } catch (err) {
       onError(err instanceof Error ? err.message : "Failed to create conversation");
@@ -1408,437 +1316,108 @@ export function ChatTab({
     }
   };
 
-  const sendPrompt = async (
-    promptText: string,
-    promptImages: string[],
-    convOverride?: string,
-    promptMentions?: ChatMentionRef[]
-  ) => {
-    const trimmed = promptText.trim();
-    const mentionsToSend = promptMentions ?? [];
-    if (!trimmed && promptImages.length === 0 && mentionsToSend.length === 0) return;
-    if (streaming) return;
+  const {
+    streaming,
+    agentStatus,
+    streamingDraft,
+    streamingTools,
+    pendingApprovals,
+    sendPrompt,
+    stopGeneration,
+    resolveApproval,
+    clearStreamingState
+  } = useChatStream({
+    activeId,
+    skills,
+    effectiveConfig,
+    sampling,
+    completionNotifications,
+    inspectedSwarm,
+    onError,
+    updateConfig,
+    compactNow,
+    createConversation,
+    loadMessages,
+    loadSwarmRuns,
+    loadSwarmWorkerMessages,
+    loadConversations,
+    setMessages,
+    setConversations,
+    setCompacting,
+    setCompactNotice,
+    setConvArtifacts,
+    setSelectedArtifactId,
+    setArtifactPaneOpen,
+    setRulesAudit,
+    setSwarmRuns,
+    setSwarmLiveText,
+    setSwarmLiveReasoning
+  });
 
-    const showToast = (msg: string) => {
-      setCompactNotice(msg);
-      window.setTimeout(() => setCompactNotice(null), 3000);
+  // Live context window progress metrics (accounts for non-destructive compaction watermark)
+  const contextStats = useMemo(() => {
+    const watermark = activeConv?.compacted_through_ts ?? 0;
+    const summaryText = activeConv?.compacted_summary ?? "";
+    const allMsgs = streamingDraft ? [...messages, streamingDraft, ...streamingTools] : messages;
+    const activeMsgs =
+      watermark > 0 ? allMsgs.filter((m) => m.created_at > watermark) : allMsgs;
+
+    let lastRealIdx = -1;
+    let lastRealTotal = 0;
+    let maxTokens = 0;
+
+    for (let i = activeMsgs.length - 1; i >= 0; i -= 1) {
+      const meta = activeMsgs[i].meta;
+      if (meta?.context_window && !maxTokens) {
+        maxTokens = meta.context_window;
+      }
+      if (meta?.total_tokens && lastRealIdx === -1) {
+        lastRealIdx = i;
+        lastRealTotal = meta.total_tokens;
+      }
+    }
+
+    if (!maxTokens) {
+      const nodes = snapshot?.nodes ?? [];
+      const targetNode =
+        nodes.find((n) => n.node_id === effectiveConfig.exec_node && n.telemetry?.context_length) ??
+        nodes.find((n) => n.online && n.telemetry?.context_length);
+      maxTokens = targetNode?.telemetry?.context_length ?? 32768;
+    }
+
+    let deltaChars = composerText.length;
+    if (lastRealIdx >= 0 && watermark === 0) {
+      for (let i = lastRealIdx + 1; i < activeMsgs.length; i += 1) {
+        deltaChars += (activeMsgs[i].content?.length ?? 0) + (activeMsgs[i].reasoning?.length ?? 0);
+      }
+      return {
+        used: lastRealTotal + Math.ceil(deltaChars / 4),
+        max: maxTokens,
+        estimated: deltaChars > 0
+      };
+    }
+
+    let baseChars = 180 + (effectiveConfig.system_prompt?.length ?? 0) + summaryText.length;
+    for (const sid of effectiveSkillIds) {
+      const sk = skills.find((s) => s.id === sid);
+      if (sk) baseChars += Math.min(sk.content.length, 8000);
+    }
+    for (const m of activeMsgs) {
+      baseChars += (m.content?.length ?? 0) + (m.reasoning?.length ?? 0);
+    }
+    return {
+      used: Math.ceil((baseChars + deltaChars) / 4),
+      max: maxTokens,
+      estimated: true
     };
+  }, [activeConv, messages, streamingDraft, streamingTools, composerText, effectiveConfig, effectiveSkillIds, skills, snapshot]);
 
-    let effectivePrompt = trimmed;
-    const invokeSkills: string[] = [];
-
-    if (effectivePrompt.startsWith("/")) {
-      const spaceIdx = effectivePrompt.search(/\s/);
-      const cmd = (spaceIdx === -1 ? effectivePrompt : effectivePrompt.slice(0, spaceIdx))
-        .slice(1)
-        .toLowerCase();
-      const rest = spaceIdx === -1 ? "" : effectivePrompt.slice(spaceIdx).trim();
-
-      if (cmd === "plan") {
-        updateConfig({ agent_mode: "plan" });
-        if (!rest && promptImages.length === 0 && mentionsToSend.length === 0) {
-          showToast("Switched to Plan Mode (read-only)");
-          return;
-        }
-        effectivePrompt = rest;
-      } else if (cmd === "build") {
-        updateConfig({ agent_mode: "build" });
-        if (!rest && promptImages.length === 0 && mentionsToSend.length === 0) {
-          showToast("Switched to Build Mode");
-          return;
-        }
-        effectivePrompt = rest;
-      } else if (cmd === "compact") {
-        await compactNow();
-        return;
-      } else if (cmd === "clear") {
-        await createConversation();
-        return;
-      } else if (cmd === "swarm") {
-        updateConfig({ swarm_enabled: true });
-        if (!rest && promptImages.length === 0 && mentionsToSend.length === 0) {
-          showToast("Enabled Swarm Mode");
-          return;
-        }
-        effectivePrompt = rest;
-      } else if (cmd === "web") {
-        updateConfig({ web_search_enabled: true });
-        if (!rest && promptImages.length === 0 && mentionsToSend.length === 0) {
-          showToast("Enabled Web Search");
-          return;
-        }
-        effectivePrompt = rest;
-      } else {
-        const matchedSkill = skills.find((s) => s.id.toLowerCase() === cmd);
-        if (matchedSkill) {
-          invokeSkills.push(matchedSkill.id);
-          if (!rest && promptImages.length === 0 && mentionsToSend.length === 0) {
-            const next = Array.from(
-              new Set([...(effectiveConfig.enabled_skills ?? []), matchedSkill.id])
-            );
-            updateConfig({ enabled_skills: next });
-            showToast(`Enabled skill /${matchedSkill.id}`);
-            return;
-          }
-          effectivePrompt = rest;
-        }
-      }
-    }
-
-    let targetId = convOverride ?? activeId;
-    if (!targetId) {
-      const created = await createConversation();
-      if (!created) return;
-      targetId = created.id;
-    }
-
-    onError(null);
-    setStreaming(true);
-    setAgentStatus({ round: 1, maxRounds: 0, phase: "routing" });
-    setPendingApprovals({});
-    setStreamingTools([]);
-
-    const tempUserId = `temp-user-${Date.now()}`;
-    const optimisticUser: ChatMessageRecord = {
-      id: tempUserId,
-      conversation_id: targetId,
-      role: "user",
-      content: effectivePrompt,
-      reasoning: "",
-      images: promptImages,
-      tool_calls: [],
-      tool_call_id: null,
-      tool_name: null,
-      meta: {},
-      created_at: Date.now() / 1000
-    };
-    setMessages((prev) => [...prev, optimisticUser]);
-
-    const controller = new AbortController();
-    abortRef.current = controller;
-
-    let activeDraft: ChatMessageRecord | null = null;
-    let activeRoundTools: ChatMessageRecord[] = [];
-    let roundIdx = 0;
-
-    try {
-      const bodyPayload: Record<string, unknown> = {
-        content: effectivePrompt,
-        images: promptImages,
-        mentions: mentionsToSend,
-        invoke_skills: invokeSkills
-      };
-      const optFloat = (v: string) => {
-        const n = v.trim() !== "" ? Number(v) : Number.NaN;
-        return Number.isFinite(n) ? n : undefined;
-      };
-      const optInt = (v: string) => {
-        const n = v.trim() !== "" ? Number.parseInt(v, 10) : Number.NaN;
-        return Number.isFinite(n) ? n : undefined;
-      };
-      const t = optFloat(sampling.temperature);
-      const tp = optFloat(sampling.topP);
-      const tk = optInt(sampling.topK);
-      const mp = optFloat(sampling.minP);
-      const rp = optFloat(sampling.repeatPenalty);
-      const mt = optInt(sampling.maxTokens);
-      const sd = optInt(sampling.seed);
-      const stopSeqs = sampling.stop
-        .split(",")
-        .map((s) => s.trim())
-        .filter(Boolean);
-      if (t !== undefined) bodyPayload.temperature = t;
-      if (tp !== undefined) bodyPayload.top_p = tp;
-      if (tk !== undefined) bodyPayload.top_k = tk;
-      if (mp !== undefined) bodyPayload.min_p = mp;
-      if (rp !== undefined) bodyPayload.repeat_penalty = rp;
-      if (mt !== undefined) bodyPayload.max_tokens = mt;
-      if (sd !== undefined) bodyPayload.seed = sd;
-      if (stopSeqs.length > 0) bodyPayload.stop = stopSeqs;
-      if (sampling.reasoningEffort) bodyPayload.reasoning_effort = sampling.reasoningEffort;
-      if (sampling.enableThinking) {
-        bodyPayload.enable_thinking = sampling.enableThinking === "on";
-      }
-
-      const res = await fetch(`/api/chat/conversations/${encodeURIComponent(targetId)}/send`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(bodyPayload),
-        signal: controller.signal
-      });
-      if (!res.ok || !res.body) {
-        const errBody = await res.json().catch(() => ({}));
-        throw new Error(errBody.detail || `HTTP ${res.status}`);
-      }
-
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = "";
-
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-
-        let splitIdx = buffer.indexOf("\n\n");
-        while (splitIdx !== -1) {
-          const rawBlock = buffer.slice(0, splitIdx);
-          buffer = buffer.slice(splitIdx + 2);
-          splitIdx = buffer.indexOf("\n\n");
-
-          const parsed = parseSseChunk(rawBlock);
-          if (!parsed) continue;
-          const { event, data } = parsed;
-
-          if (event === "user_saved") {
-            const saved = data as unknown as ChatMessageRecord;
-            setMessages((prev) => prev.map((m) => (m.id === tempUserId ? saved : m)));
-          } else if (event === "compacting") {
-            setCompacting(true);
-            setCompactNotice("Auto-compacting earlier messages…");
-          } else if (event === "compacted") {
-            setCompacting(false);
-            setCompactNotice(
-              `Auto-compacted ${String(data.compacted_messages ?? 0)} older messages`
-            );
-            setConversations((prev) =>
-              prev.map((c) =>
-                c.id === targetId
-                  ? {
-                      ...c,
-                      compacted_summary: String(data.summary ?? ""),
-                      compacted_through_ts: Number(data.compacted_through_ts ?? 0)
-                    }
-                  : c
-              )
-            );
-            window.setTimeout(() => setCompactNotice(null), 5000);
-          } else if (event === "memory_recalled") {
-            const cnt = Number(data.count ?? 0);
-            if (cnt > 0) {
-              setCompactNotice(`Recalled ${cnt} long-term memor${cnt === 1 ? "y" : "ies"}`);
-              window.setTimeout(() => setCompactNotice(null), 4000);
-            }
-          } else if (event === "artifact_updated") {
-            const art = data as unknown as ArtifactRecord;
-            if (art?.id) {
-              setConvArtifacts((prev) => [art, ...prev.filter((a) => a.id !== art.id)]);
-              setSelectedArtifactId(art.id);
-              setArtifactPaneOpen(true);
-            }
-          } else if (event === "steps_updated") {
-            const nextSteps = (data.steps as AgentStepItem[] | undefined) ?? [];
-            const targetConvId = String(data.conversation_id ?? activeId ?? "");
-            setConversations((prev) =>
-              prev.map((c) => (c.id === targetConvId ? { ...c, steps: nextSteps } : c))
-            );
-          } else if (event === "meta") {
-            if (activeDraft) {
-              const completedDraft = activeDraft;
-              const completedTools = activeRoundTools;
-              setMessages((prev) => [...prev, completedDraft, ...completedTools]);
-              activeRoundTools = [];
-              setStreamingTools([]);
-            }
-            if (data.rules_audit) {
-              setRulesAudit(data.rules_audit as RulesAuditSnapshot);
-            }
-            roundIdx += 1;
-            activeDraft = {
-              id: `stream-asst-${roundIdx}-${Date.now()}`,
-              conversation_id: targetId,
-              role: "assistant",
-              content: "",
-              reasoning: "",
-              images: [],
-              tool_calls: [],
-              tool_call_id: null,
-              tool_name: null,
-              meta: {
-                node: String(data.node ?? ""),
-                model: String(data.model ?? ""),
-                fallback_reason: (data.fallback_reason as string | null) ?? null,
-                rules_audit: (data.rules_audit as RulesAuditSnapshot | undefined) ?? undefined
-              },
-              created_at: Date.now() / 1000
-            };
-            setStreamingDraft({ ...activeDraft });
-            setAgentStatus({
-              round: Number(data.round ?? roundIdx),
-              maxRounds: Number(data.max_rounds ?? 0),
-              phase: "thinking",
-              node: String(data.node ?? ""),
-              model: String(data.model ?? "")
-            });
-          } else if (event === "reasoning" && activeDraft) {
-            activeDraft.reasoning += String(data.text ?? "");
-            setStreamingDraft({ ...activeDraft });
-            setAgentStatus((prev) => (prev ? { ...prev, phase: "thinking" } : prev));
-          } else if (event === "token" && activeDraft) {
-            activeDraft.content += String(data.text ?? "");
-            setStreamingDraft({ ...activeDraft });
-            setAgentStatus((prev) => (prev ? { ...prev, phase: "generating" } : prev));
-          } else if (event === "tool_call" && activeDraft) {
-            const tc: ToolCallRecord = {
-              id: String(data.id ?? ""),
-              type: "function",
-              function: {
-                name: String(data.name ?? ""),
-                arguments: JSON.stringify(data.arguments ?? {}, null, 2)
-              }
-            };
-            activeDraft.tool_calls = [...activeDraft.tool_calls, tc];
-            setStreamingDraft({ ...activeDraft });
-            setAgentStatus((prev) =>
-              prev ? { ...prev, phase: "tool", toolName: tc.function.name } : prev
-            );
-          } else if (event === "approval_required") {
-            const appr: PendingApproval = {
-              approval_id: String(data.approval_id ?? ""),
-              tool_call_id: String(data.tool_call_id ?? ""),
-              name: String(data.name ?? ""),
-              arguments: (data.arguments as Record<string, unknown>) ?? {},
-              exec_node: String(data.exec_node ?? ""),
-              sandbox: (data.sandbox as string | null) ?? null,
-              swarm_agent_id: (data.swarm_agent_id as string | null) ?? null,
-              swarm_role: (data.swarm_role as string | null) ?? null
-            };
-            setPendingApprovals((prev) => ({ ...prev, [appr.tool_call_id]: appr }));
-            setAgentStatus((prev) =>
-              prev ? { ...prev, phase: "approval", toolName: appr.name } : prev
-            );
-          } else if (event === "swarm_run_started") {
-            const run = data as unknown as SwarmRunRecord;
-            setSwarmRuns((prev) => [...prev.filter((r) => r.id !== run.id), run]);
-          } else if (event === "swarm_agent_update") {
-            const ag = data as unknown as SwarmAgentRecord;
-            setSwarmRuns((prev) =>
-              prev.map((r) =>
-                r.id === ag.run_id
-                  ? {
-                      ...r,
-                      agents: r.agents.some((x) => x.id === ag.id)
-                        ? r.agents.map((x) => (x.id === ag.id ? ag : x))
-                        : [...r.agents, ag]
-                    }
-                  : r
-              )
-            );
-            if (ag.status === "done" || ag.status === "error" || ag.status === "cancelled") {
-              setSwarmLiveText((prev) => {
-                const next = { ...prev };
-                delete next[ag.id];
-                return next;
-              });
-              setSwarmLiveReasoning((prev) => {
-                const next = { ...prev };
-                delete next[ag.id];
-                return next;
-              });
-              if (inspectedSwarm?.agentId === ag.id) {
-                void loadSwarmWorkerMessages(ag.id);
-              }
-            }
-          } else if (event === "swarm_agent_token") {
-            const aid = String(data.agent_id ?? "");
-            const kind = String(data.kind ?? "token");
-            const txt = String(data.text ?? "");
-            if (kind === "reasoning") {
-              setSwarmLiveReasoning((prev) => ({ ...prev, [aid]: (prev[aid] ?? "") + txt }));
-            } else {
-              setSwarmLiveText((prev) => ({ ...prev, [aid]: (prev[aid] ?? "") + txt }));
-            }
-          } else if (event === "swarm_agent_tool") {
-            const aid = String(data.agent_id ?? "");
-            if (inspectedSwarm?.agentId === aid) {
-              void loadSwarmWorkerMessages(aid);
-            }
-          } else if (event === "swarm_run_done") {
-            const rid = String(data.run_id ?? "");
-            const st = String(data.status ?? "done") as SwarmRunRecord["status"];
-            const ags = (data.agents as SwarmAgentRecord[] | undefined) ?? undefined;
-            setSwarmRuns((prev) =>
-              prev.map((r) =>
-                r.id === rid ? { ...r, status: st, agents: ags ?? r.agents } : r
-              )
-            );
-          } else if (event === "tool_result") {
-            const tcId = String(data.id ?? "");
-            setPendingApprovals((prev) => {
-              const copy = { ...prev };
-              delete copy[tcId];
-              return copy;
-            });
-            setAgentStatus((prev) =>
-              prev ? { ...prev, phase: "routing", toolName: undefined } : prev
-            );
-            const toolRec: ChatMessageRecord = {
-              id: `stream-tool-${tcId}-${Date.now()}`,
-              conversation_id: targetId,
-              role: "tool",
-              content: String(data.output ?? ""),
-              reasoning: "",
-              images: [],
-              tool_calls: [],
-              tool_call_id: tcId,
-              tool_name: String(data.name ?? ""),
-              meta: {
-                ok: Boolean(data.ok),
-                diff: (data.diff as string | null) ?? null,
-                verification:
-                  (data.verification as ChatMessageRecord["meta"]["verification"]) ?? null,
-                sandbox: (data.sandbox as string | null) ?? null,
-                media_url: (data.media_url as string | null) ?? null,
-                media_kind: (data.media_kind as "image" | "video" | null) ?? null
-              },
-              created_at: Date.now() / 1000
-            };
-            activeRoundTools = [...activeRoundTools, toolRec];
-            setStreamingTools([...activeRoundTools]);
-          } else if (event === "error") {
-            onError(String(data.message ?? "Chat stream error"));
-          } else if (event === "done") {
-            activeDraft = null;
-            activeRoundTools = [];
-            setStreamingDraft(null);
-            setStreamingTools([]);
-          }
-        }
-      }
-
-      await loadMessages(targetId);
-      await loadSwarmRuns(targetId);
-      await loadConversations(false);
-      if (
-        completionNotifications &&
-        typeof document !== "undefined" &&
-        document.hidden &&
-        typeof Notification !== "undefined" &&
-        Notification.permission === "granted"
-      ) {
-        new Notification("Splitch", { body: "Agent response finished" });
-      }
-    } catch (err) {
-      if (err instanceof DOMException && err.name === "AbortError") {
-        if (activeDraft) {
-          const stoppedDraft: ChatMessageRecord = {
-            ...activeDraft,
-            meta: { ...activeDraft.meta, stopped: true }
-          };
-          setMessages((prev) => [...prev, stoppedDraft, ...activeRoundTools]);
-        }
-      } else {
-        onError(err instanceof Error ? err.message : "Chat request failed");
-      }
-    } finally {
-      abortRef.current = null;
-      setStreaming(false);
-      setAgentStatus(null);
-      setStreamingDraft(null);
-      setStreamingTools([]);
-      setPendingApprovals({});
-    }
-  };
+  // Keep viewport pinned to bottom during streaming unless user scrolled up
+  useLayoutEffect(() => {
+    const el = threadRef.current;
+    if (!el || !streaming || userScrolledUpRef.current) return;
+    el.scrollTop = el.scrollHeight;
+  }, [streaming, streamingDraft?.content, streamingDraft?.reasoning, streamingTools.length]);
 
   const setChatLayoutMode = async (mode: "single" | "split" | "tile"): Promise<string[]> => {
     setChatLayout(mode);
@@ -1947,28 +1526,6 @@ export function ChatTab({
       e.preventDefault();
       if (e.nativeEvent.isComposing || e.keyCode === 229) return;
       formRef.current?.requestSubmit();
-    }
-  };
-
-  const stopGeneration = () => {
-    abortRef.current?.abort();
-  };
-
-  const resolveApproval = async (appr: PendingApproval, approved: boolean) => {
-    try {
-      const res = await fetch(`/api/chat/approvals/${encodeURIComponent(appr.approval_id)}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ approved })
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      setPendingApprovals((prev) => {
-        const copy = { ...prev };
-        delete copy[appr.tool_call_id];
-        return copy;
-      });
-    } catch (err) {
-      onError(err instanceof Error ? err.message : "Failed to submit approval");
     }
   };
 
@@ -2284,267 +1841,42 @@ export function ChatTab({
       )}
 
       <section className="chat-main" aria-label="Agent Chat Workspace">
-        <header className="chat-toolbar">
-          <div className="chat-toolbar__group">
-            <button
-              type="button"
-              className="btn btn--sm btn--ghost chat-sidebar-toggle"
-              onClick={() => setSidebarCollapsed((v) => !v)}
-              aria-label={sidebarCollapsed ? "Expand chat sidebar" : "Collapse chat sidebar"}
-              title={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
-            >
-              {sidebarCollapsed ? (
-                <PanelLeftOpen size={15} aria-hidden="true" />
-              ) : (
-                <PanelLeftClose size={15} aria-hidden="true" />
-              )}
-            </button>
-
-            <label htmlFor={modelSelectId} className="toolbar-pill">
-              <Zap size={12} aria-hidden="true" className="toolbar-pill__icon" />
-              <span className="visually-hidden">Model</span>
-              <select
-                id={modelSelectId}
-                value={effectiveConfig.model}
-                disabled={streaming}
-                onChange={(e) => updateConfig({ model: e.target.value })}
-              >
-                {modelOptions.map((o) => (
-                  <option key={o.value} value={o.value}>
-                    {o.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <label htmlFor={execNodeId} className="toolbar-pill">
-              <Cpu size={12} aria-hidden="true" className="toolbar-pill__icon" />
-              <span className="visually-hidden">Tools Node</span>
-              <select
-                id={execNodeId}
-                value={effectiveConfig.exec_node}
-                disabled={streaming}
-                onChange={(e) => updateConfig({ exec_node: e.target.value })}
-              >
-                <option value="">Auto Node</option>
-                {(snapshot?.nodes ?? []).map((n) => {
-                  const vramGb = n.telemetry?.vram_total_mb
-                    ? `${(n.telemetry.vram_total_mb / 1024).toFixed(0)}GB`
-                    : "";
-                  return (
-                    <option key={n.node_id} value={n.node_id}>
-                      {n.display_name}
-                      {vramGb ? ` (${vramGb})` : ""}
-                      {n.telemetry?.tools_enabled ? "" : " — tools off"}
-                    </option>
-                  );
-                })}
-              </select>
-            </label>
-
-            <button
-              type="button"
-              className="toolbar-pill toolbar-pill--btn"
-              disabled={streaming}
-              onClick={openWorkspaceBrowser}
-              title={`Workspace directory: ${effectiveConfig.workspace_subpath || "."}`}
-            >
-              <Folder size={12} aria-hidden="true" className="toolbar-pill__icon" />
-              <span>{effectiveConfig.workspace_subpath || "workspace"}</span>
-            </button>
-          </div>
-
-          <div className="chat-toolbar__group chat-toolbar__toggles">
-            <div className="chat-layout-group" role="group" aria-label="Chat pane layout">
-              {(["single", "split", "tile"] as const).map((mode) => (
-                <button
-                  key={mode}
-                  type="button"
-                  className={`btn btn--sm ${chatLayout === mode ? "btn--accent" : "btn--ghost"}`}
-                  onClick={() => void setChatLayoutMode(mode)}
-                  aria-pressed={chatLayout === mode}
-                  title={
-                    mode === "single"
-                      ? "Single chat pane"
-                      : mode === "split"
-                        ? "Split 2 independent chats side-by-side"
-                        : "Tile up to 4 independent chats"
-                  }
-                >
-                  {mode === "split" && <Columns2 size={12} aria-hidden="true" />}
-                  {mode === "tile" && <LayoutGrid size={12} aria-hidden="true" />}
-                  {mode === "single" ? "Single" : mode === "split" ? "Split" : "Tile"}
-                </button>
-              ))}
-            </div>
-
-            {modelOptions.length >= 2 && (
-              <button
-                type="button"
-                className="btn btn--sm btn--ghost"
-                onClick={() => void handleCompareModels()}
-                title="Compare 2 models side-by-side with Broadcast"
-              >
-                <GitCompareArrows size={12} aria-hidden="true" />
-                Compare
-              </button>
-            )}
-
-            {chatLayout !== "single" && (
-              <button
-                type="button"
-                className={`btn btn--sm ${broadcastMode ? "btn--accent" : "btn--ghost"}`}
-                onClick={() => setBroadcastMode((v) => !v)}
-                aria-pressed={broadcastMode}
-                title="Broadcast prompt to all open chat panes simultaneously"
-              >
-                <Radio size={12} aria-hidden="true" />
-                Broadcast
-              </button>
-            )}
-
-            {swarmRuns.length > 0 && (
-              <button
-                type="button"
-                className="btn btn--sm btn--ghost"
-                onClick={() => {
-                  const lastRun = swarmRuns[swarmRuns.length - 1];
-                  const firstAgent = lastRun?.agents[0];
-                  if (lastRun) {
-                    handleInspectSwarmAgent(lastRun.id, firstAgent?.id ?? "");
-                  }
-                }}
-                title="Open Swarm Inspector"
-                aria-label="Open Swarm Inspector"
-              >
-                <Network size={13} aria-hidden="true" />
-              </button>
-            )}
-
-            {latestSwarmRun && (
-              <div className="swarm-layout-group" role="group" aria-label="Swarm layout">
-                {(["single", "split", "tile"] as const).map((mode) => (
-                  <button
-                    key={mode}
-                    type="button"
-                    className={`btn btn--sm ${swarmLayout === mode ? "btn--accent" : "btn--ghost"}`}
-                    onClick={() => setSwarmLayout(mode)}
-                    aria-pressed={swarmLayout === mode}
-                    title={
-                      mode === "single"
-                        ? "Coordinator thread only"
-                        : mode === "split"
-                          ? "Side-by-side Coordinator + Swarm workers"
-                          : "Full-width Swarm Tile Grid"
-                    }
-                  >
-                    {mode === "tile" && <LayoutGrid size={12} aria-hidden="true" />}
-                    {mode === "single" ? "Single" : mode === "split" ? "Split" : "Tile"}
-                  </button>
-                ))}
-              </div>
-            )}
-
-            {convArtifacts.length > 0 && (
-              <button
-                type="button"
-                className={`btn btn--sm ${artifactPaneOpen ? "btn--accent" : "btn--ghost"}`}
-                onClick={() => setArtifactPaneOpen((v) => !v)}
-                title="Toggle Persistent Artifacts Pane"
-                aria-label="Toggle Artifacts Pane"
-                aria-pressed={artifactPaneOpen}
-              >
-                <FileText size={13} aria-hidden="true" /> Artifacts ({convArtifacts.length})
-              </button>
-            )}
-
-            {!inspectedArtifact && lastArtifact && (
-              <button
-                type="button"
-                className="btn btn--sm btn--ghost"
-                onClick={() => openArtifactInPane(lastArtifact)}
-                title={`Open ${lastArtifact.label} in split pane`}
-                aria-label="Open artifact split pane"
-              >
-                <PanelRightOpen size={14} aria-hidden="true" />
-              </button>
-            )}
-
-            <RulesGuardPopover audit={rulesAudit} onRefresh={() => void fetchRulesAudit()} />
-
-            <div className="chat-toolbar__controls-anchor">
-              <button
-                type="button"
-                className={`btn btn--sm ${toolbarMenuOpen ? "btn--accent" : "btn--ghost"}`}
-                aria-expanded={toolbarMenuOpen}
-                aria-label="Chat controls"
-                title="Tools, Swarm, Auto-Approve & Export"
-                onClick={() => setToolbarMenuOpen((v) => !v)}
-              >
-                <SlidersHorizontal size={13} aria-hidden="true" />
-                <span>Controls</span>
-              </button>
-
-              {toolbarMenuOpen && (
-                <div className="chat-toolbar__popover" role="menu" aria-label="Chat controls menu">
-                  <label className="toolbar-switch">
-                    <span>Tools</span>
-                    <input
-                      type="checkbox"
-                      {...({ switch: "" } as Record<string, string>)}
-                      checked={effectiveConfig.tools_enabled}
-                      disabled={streaming}
-                      onChange={(e) => updateConfig({ tools_enabled: e.target.checked })}
-                    />
-                  </label>
-
-                  <label
-                    className="toolbar-switch"
-                    title="Enable multi-agent swarm delegation across cluster nodes"
-                  >
-                    <span>Swarm</span>
-                    <input
-                      type="checkbox"
-                      {...({ switch: "" } as Record<string, string>)}
-                      checked={effectiveConfig.swarm_enabled}
-                      disabled={streaming}
-                      onChange={(e) => updateConfig({ swarm_enabled: e.target.checked })}
-                    />
-                  </label>
-
-                  <label
-                    className="toolbar-switch"
-                    title="Skip approval prompts for write_file & run_command"
-                  >
-                    <span>Auto-Approve</span>
-                    <input
-                      type="checkbox"
-                      {...({ switch: "" } as Record<string, string>)}
-                      checked={effectiveConfig.auto_approve}
-                      disabled={streaming}
-                      onChange={(e) => updateConfig({ auto_approve: e.target.checked })}
-                    />
-                  </label>
-
-                  {activeConv && messages.length > 0 && (
-                    <button
-                      type="button"
-                      className="btn btn--sm btn--ghost"
-                      style={{ justifyContent: "flex-start" }}
-                      onClick={() => {
-                        exportMarkdown();
-                        setToolbarMenuOpen(false);
-                      }}
-                    >
-                      <Download size={13} aria-hidden="true" />
-                      Export Markdown
-                    </button>
-                  )}
-                </div>
-              )}
-            </div>
-          </div>
-        </header>
+        <ChatToolbar
+          sidebarCollapsed={sidebarCollapsed}
+          onToggleSidebar={() => setSidebarCollapsed((v) => !v)}
+          modelSelectId={modelSelectId}
+          execNodeId={execNodeId}
+          effectiveConfig={effectiveConfig}
+          streaming={streaming}
+          modelOptions={modelOptions}
+          snapshot={snapshot}
+          updateConfig={updateConfig}
+          openWorkspaceBrowser={openWorkspaceBrowser}
+          chatLayout={chatLayout}
+          onSetChatLayoutMode={(mode) => void setChatLayoutMode(mode)}
+          onCompareModels={() => void handleCompareModels()}
+          broadcastMode={broadcastMode}
+          onToggleBroadcastMode={() => setBroadcastMode((v) => !v)}
+          swarmRuns={swarmRuns}
+          latestSwarmRun={latestSwarmRun}
+          swarmLayout={swarmLayout}
+          onSetSwarmLayout={setSwarmLayout}
+          onInspectSwarmAgent={handleInspectSwarmAgent}
+          convArtifacts={convArtifacts}
+          artifactPaneOpen={artifactPaneOpen}
+          onToggleArtifactPane={() => setArtifactPaneOpen((v) => !v)}
+          inspectedArtifact={inspectedArtifact}
+          lastArtifact={lastArtifact}
+          onOpenArtifactInPane={openArtifactInPane}
+          rulesAudit={rulesAudit}
+          onRefreshRulesAudit={() => void fetchRulesAudit()}
+          toolbarMenuOpen={toolbarMenuOpen}
+          onToggleToolbarMenu={() => setToolbarMenuOpen((v) => !v)}
+          onCloseToolbarMenu={() => setToolbarMenuOpen(false)}
+          activeConv={activeConv}
+          hasMessages={messages.length > 0}
+          onExportMarkdown={exportMarkdown}
+        />
 
         {swarmLayout === "tile" && latestSwarmRun ? (
           <SwarmTileGrid
