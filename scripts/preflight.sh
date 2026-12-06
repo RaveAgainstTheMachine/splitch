@@ -294,8 +294,8 @@ if [ "$QUICK" = "0" ]; then
     grep -rnE "999px|9999px|rounded-full" dashboard/src/ >&2
     exit 1
   fi
-  (cd dashboard && npm run build >/dev/null)
-  echo "  ✓ dashboard build passed (0 pill shapes)"
+  (cd dashboard && npm test >/dev/null && npm run build >/dev/null)
+  echo "  ✓ dashboard tests & build passed (0 pill shapes)"
 
   echo "[preflight 6/6] Running full pytest suite..."
   uv run --no-sync pytest -q

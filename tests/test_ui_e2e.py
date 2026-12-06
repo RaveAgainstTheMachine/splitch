@@ -8,6 +8,7 @@ import os
 import shutil
 import socket
 import time
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import httpx
@@ -274,11 +275,8 @@ def _build_test_spa_app(tmp_path: Path) -> tuple[FastAPI, dict]:
     return app, media_state
 
 
-@pytest.mark.skipif(
-    not CHROMIUM_BIN or not (DIST_DIR / "index.html").exists(),
-    reason="Headless Chromium or built dashboard/dist not present",
-)
-async def test_ui_confirm_delete_trash_bulk_and_pin_e2e(tmp_path: Path) -> None:
+@asynccontextmanager
+async def _chromium_session(tmp_path: Path):
     port = _free_port()
     cdp_port = _free_port()
     app, media_state = _build_test_spa_app(tmp_path)
@@ -295,7 +293,6 @@ async def test_ui_confirm_delete_trash_bulk_and_pin_e2e(tmp_path: Path) -> None:
             except httpx.HTTPError:
                 await asyncio.sleep(0.1)
 
-        # Seed 3 conversations via real REST API
         for title in ("Alpha Chat", "Beta Chat", "Gamma Chat"):
             res = await client.post(
                 f"http://127.0.0.1:{port}/api/chat/conversations",
@@ -346,7 +343,6 @@ async def test_ui_confirm_delete_trash_bulk_and_pin_e2e(tmp_path: Path) -> None:
                         if page and page.get("webSocketDebuggerUrl"):
                             ws_url = str(page["webSocketDebuggerUrl"])
                             break
-                        # If CDP is up but no page tab exists yet, try opening about:blank
                         r_new = await client.put(f"http://127.0.0.1:{cdp_port}/json/new?about:blank")
                         if r_new.status_code == 200:
                             created = r_new.json()
@@ -396,6 +392,27 @@ async def test_ui_confirm_delete_trash_bulk_and_pin_e2e(tmp_path: Path) -> None:
                 await cdp("Page.enable")
                 await cdp("Page.navigate", {"url": f"http://127.0.0.1:{port}/"})
                 await wait_until("document.querySelectorAll('.chat-conv-item').length === 3")
+                yield port, client, cdp, eval_js, wait_until, app, media_state
+        finally:
+            chrome.terminate()
+            try:
+                await asyncio.wait_for(chrome.wait(), timeout=3.0)
+            except TimeoutError:
+                chrome.kill()
+            chrome_log_fh.close()
+            server.should_exit = True
+            await asyncio.gather(srv_task, return_exceptions=True)
+            await app.state.cluster._proxy_client.aclose()
+
+
+@pytest.mark.skipif(
+    not CHROMIUM_BIN or not (DIST_DIR / "index.html").exists(),
+    reason="Headless Chromium or built dashboard/dist not present",
+)
+async def test_ui_confirm_delete_trash_bulk_and_pin_e2e(tmp_path: Path) -> None:
+    async with _chromium_session(tmp_path) as (_port, _client, cdp, eval_js, wait_until, _app, _media_state):
+        if True:
+            if True:
 
                 # 0. Clicking Cancel in ConfirmDialog must NOT delete
                 await eval_js(
@@ -629,6 +646,14 @@ async def test_ui_confirm_delete_trash_bulk_and_pin_e2e(tmp_path: Path) -> None:
                 )
 
                 # 6. Overview tab -> verify Multi-GPU subgrid renders both NVIDIA + AMD devices
+@pytest.mark.skipif(
+    not CHROMIUM_BIN or not (DIST_DIR / "index.html").exists(),
+    reason="Headless Chromium or built dashboard/dist not present",
+)
+async def test_ui_overview_settings_media_models_memory_e2e(tmp_path: Path) -> None:
+    async with _chromium_session(tmp_path) as (port, client, _cdp, eval_js, wait_until, app, media_state):
+        if True:
+            if True:
                 await eval_js(
                     "Array.from(document.querySelectorAll('[role=\"tab\"]'))"
                     ".find(t => t.textContent.includes('Overview')).click()"
@@ -941,8 +966,14 @@ async def test_ui_confirm_delete_trash_bulk_and_pin_e2e(tmp_path: Path) -> None:
                 assert persisted_settings["memory_auto_extract"] is False
 
                 # Close Settings dialog and verify SwarmTileGrid + Shared Board + WS Live
-                await eval_js("document.querySelector('dialog.settings-dialog[open]')?.close()")
-                await wait_until("!document.querySelector('dialog[open]')")
+@pytest.mark.skipif(
+    not CHROMIUM_BIN or not (DIST_DIR / "index.html").exists(),
+    reason="Headless Chromium or built dashboard/dist not present",
+)
+async def test_ui_swarm_artifacts_composer_and_rules_e2e(tmp_path: Path) -> None:
+    async with _chromium_session(tmp_path) as (port, client, cdp, eval_js, wait_until, app, _media_state):
+        if True:
+            if True:
 
                 chat_store = app.state.chat_store
                 convs = (await client.get(f"http://127.0.0.1:{port}/api/chat/conversations")).json()
@@ -1210,13 +1241,3 @@ async def test_ui_confirm_delete_trash_bulk_and_pin_e2e(tmp_path: Path) -> None:
                     "(document.querySelector('.rules-guard-popover')?.textContent || '').includes('Workspace Sandbox') && "
                     "(document.querySelector('.rules-guard-popover')?.textContent || '').includes('HITL Approvals')"
                 )
-        finally:
-            chrome.terminate()
-            try:
-                await asyncio.wait_for(chrome.wait(), timeout=3.0)
-            except TimeoutError:
-                chrome.kill()
-            chrome_log_fh.close()
-            server.should_exit = True
-            await asyncio.gather(srv_task, return_exceptions=True)
-            await app.state.cluster._proxy_client.aclose()

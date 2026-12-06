@@ -36,10 +36,11 @@ jobs:
           cache: "npm"
           cache-dependency-path: dashboard/package-lock.json
 
-      - name: Install & build dashboard UI
+      - name: Install, test & build dashboard UI
         working-directory: dashboard
         run: |
           npm ci --no-audit --no-fund
+          npm test
           npm run build
 
       - name: Validate SemVer & POSIX shell scripts
