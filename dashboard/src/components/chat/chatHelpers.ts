@@ -7,6 +7,7 @@ export interface DraftChatConfig {
   swarm_enabled: boolean;
   auto_approve: boolean;
   auto_compact: boolean;
+  agent_mode?: "plan" | "build";
   enabled_skills: string[];
   enabled_mcps: string[];
   system_prompt: string;
@@ -26,6 +27,7 @@ export const DEFAULT_DRAFT: DraftChatConfig = {
   swarm_enabled: false,
   auto_approve: false,
   auto_compact: true,
+  agent_mode: "build",
   enabled_skills: [],
   enabled_mcps: [],
   system_prompt: ""

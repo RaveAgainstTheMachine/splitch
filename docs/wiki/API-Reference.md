@@ -91,6 +91,8 @@ curl -X POST http://localhost:8080/api/nodes \
 | `GET` | `/api/chat/conversations/{conv_id}/artifacts/{art_id}/versions` | List version history (`v1`, `v2`, …) for a conversation artifact. |
 | `PATCH` / `DELETE` | `/api/chat/conversations/{conv_id}/artifacts/{art_id}` | Inline edit (creating a new version) or delete a conversation artifact. |
 | `GET` | `/api/chat/conversations/{conv_id}/artifacts/{art_id}/export` | Export an artifact as YAML-frontmatter `.md` (or `.html`). |
+| `POST` | `/api/chat/conversations/{conv_id}/artifacts/{art_id}/approve` | Approve an `awaiting_approval` plan artifact and flip conversation `agent_mode` to `"build"`. |
+| `POST` | `/api/chat/conversations/{conv_id}/artifacts/{art_id}/comment` | Submit inline revision feedback on an artifact while remaining in Plan Mode. |
 | `POST` | `/api/chat/conversations/{conv_id}/send` | Send user message (`content`, optional `images[]`, `temperature`) and stream SSE events. |
 | `POST` | `/api/chat/approvals/{approval_id}` | Resolve a pending HITL tool approval (`{"approved": true | false}`). |
 | `POST` | `/api/chat/swarms/agents/{agent_id}/cancel` | Cancel an active Swarm worker agent. |

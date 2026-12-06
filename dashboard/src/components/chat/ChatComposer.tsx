@@ -240,6 +240,38 @@ export function ChatComposer({
               Web Search
             </button>
 
+            <div
+              className="composer-mode-group"
+              role="group"
+              aria-label="Agent Mode"
+              style={{ display: "inline-flex", gap: "0.2rem" }}
+            >
+              <button
+                type="button"
+                className={`btn btn--sm composer-chip ${
+                  effectiveConfig.agent_mode === "plan" ? "composer-chip--active" : ""
+                }`}
+                disabled={streaming}
+                aria-pressed={effectiveConfig.agent_mode === "plan"}
+                onClick={() => updateConfig({ agent_mode: "plan" })}
+                title="Plan Mode (read-only exploration + write_artifact)"
+              >
+                Plan
+              </button>
+              <button
+                type="button"
+                className={`btn btn--sm composer-chip ${
+                  effectiveConfig.agent_mode !== "plan" ? "composer-chip--active" : ""
+                }`}
+                disabled={streaming}
+                aria-pressed={effectiveConfig.agent_mode !== "plan"}
+                onClick={() => updateConfig({ agent_mode: "build" })}
+                title="Build Mode (full workspace editing & shell)"
+              >
+                Build
+              </button>
+            </div>
+
             <button
               type="button"
               className="btn btn--sm composer-chip"

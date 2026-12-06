@@ -1355,6 +1355,17 @@ export function ChatTab({
     if (!trimmed && promptImages.length === 0) return;
     if (streaming) return;
 
+    if (trimmed === "/plan" || trimmed.startsWith("/plan ")) {
+      updateConfig({ agent_mode: "plan" });
+      const rest = trimmed.slice(5).trim();
+      if (!rest && promptImages.length === 0) {
+        setCompactNotice("Switched to Plan Mode (read-only)");
+        window.setTimeout(() => setCompactNotice(null), 3000);
+        return;
+      }
+      promptText = rest;
+    }
+
     let targetId = convOverride ?? activeId;
     if (!targetId) {
       const created = await createConversation();
@@ -2409,6 +2420,49 @@ export function ChatTab({
                 if (res.ok) {
                   setConvArtifacts((prev) => prev.filter((a) => a.id !== artId));
                   if (selectedArtifactId === artId) setSelectedArtifactId(null);
+                }
+              }}
+              onApproveAndExecute={async (artId) => {
+                const res = await fetch(
+                  `/api/chat/conversations/${encodeURIComponent(activeId)}/artifacts/${encodeURIComponent(artId)}/approve`,
+                  {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ execute: true })
+                  }
+                );
+                if (res.ok) {
+                  const data = (await res.json()) as {
+                    artifact?: ArtifactRecord;
+                    conversation?: ConversationSummary | null;
+                  };
+                  if (data.artifact) {
+                    setConvArtifacts((prev) =>
+                      prev.map((a) => (a.id === data.artifact!.id ? data.artifact! : a))
+                    );
+                  }
+                  if (data.conversation) {
+                    setConversations((prev) =>
+                      prev.map((c) => (c.id === data.conversation!.id ? data.conversation! : c))
+                    );
+                  }
+                  void sendPrompt("Plan approved. Proceed with implementation.", []);
+                }
+              }}
+              onRequestChanges={async (artId, comment) => {
+                const res = await fetch(
+                  `/api/chat/conversations/${encodeURIComponent(activeId)}/artifacts/${encodeURIComponent(artId)}/comment`,
+                  {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ comment })
+                  }
+                );
+                if (res.ok) {
+                  const data = (await res.json()) as { prompt?: string };
+                  if (data.prompt) {
+                    void sendPrompt(data.prompt, []);
+                  }
                 }
               }}
               onClose={() => setArtifactPaneOpen(false)}

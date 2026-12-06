@@ -3,6 +3,18 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.35.0] - 2026-12-06
+
+### Features (Plans, Artifacts & Step Checklist Phase 2)
+- **Read-Only Plan Mode Enforcement (`backend/router/chat_context.py`, `backend/router/chat_api.py`):**
+  - When `agent_mode == "plan"`, `prepare_chat_turn()` strips mutating tools (`write_file`, `edit_file`, `run_command`) and injects a read-only planning instruction; `send_chat()` also rejects forced mutating tool calls server-side before HITL approval.
+- **Approval & Inline Revision Gate (`backend/router/chat_api.py`, `backend/router/chat_store.py`, `docs/wiki/API-Reference.md`):**
+  - Added `POST /api/chat/conversations/{conv_id}/artifacts/{art_id}/approve` (marks artifact `approved`, flips `agent_mode` to `"build"`, publishes approved plan to `swarm_posts` when `swarm_enabled=True`).
+  - Added `POST /api/chat/conversations/{conv_id}/artifacts/{art_id}/comment` (formats inline revision feedback while staying in `plan` mode).
+- **Plan / Build Toggle & Artifact Approval UI (`dashboard/src/components/chat/ChatComposer.tsx`, `ArtifactPane.tsx`, `ChatTab.tsx`):**
+  - Added **Plan | Build** segmented mode switcher in `ChatComposer` + `/plan` slash command shortcut.
+  - Added sticky **Awaiting Approval** footer in `ArtifactPane` with **Approve & Execute** and **Request Changes** input.
+
 ## [0.34.0] - 2026-12-06
 
 ### Features (Plans, Artifacts & Step Checklist Phase 1)

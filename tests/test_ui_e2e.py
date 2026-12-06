@@ -1021,6 +1021,33 @@ async def test_ui_confirm_delete_trash_bulk_and_pin_e2e(tmp_path: Path) -> None:
                     "(document.querySelector('.artifact-pane pre')?.textContent || '').includes('+ - Step 2')"
                 )
                 assert art_v1.id
+
+                # Test Plan/Build segmented toggle + Approve & Execute gate
+                await eval_js(
+                    "Array.from(document.querySelectorAll('.composer-mode-group button'))"
+                    ".find(b => (b.textContent || '').trim() === 'Plan').click()"
+                )
+                await wait_until(
+                    "Array.from(document.querySelectorAll('.composer-mode-group button'))"
+                    ".find(b => (b.textContent || '').trim() === 'Plan')?.getAttribute('aria-pressed') === 'true'"
+                )
+                chat_store.set_artifact_status(active_id, art_v1.id, "awaiting_approval")
+                await cdp("Page.reload")
+                await wait_until("Boolean(document.querySelector('button[aria-label=\"Toggle Artifacts Pane\"]'))")
+                await eval_js("document.querySelector('button[aria-label=\"Toggle Artifacts Pane\"]').click()")
+                await wait_until(
+                    "(document.querySelector('.artifact-approval-bar')?.textContent || '').includes('Approve & Execute')"
+                )
+                await eval_js(
+                    "Array.from(document.querySelectorAll('.artifact-approval-bar button'))"
+                    ".find(b => (b.textContent || '').includes('Approve & Execute')).click()"
+                )
+                await wait_until(
+                    "Array.from(document.querySelectorAll('.composer-mode-group button'))"
+                    ".find(b => (b.textContent || '').trim() === 'Build')?.getAttribute('aria-pressed') === 'true'"
+                )
+                updated_art = chat_store.get_artifact(active_id, art_v1.id)
+                assert updated_art is not None and updated_art.status == "approved"
         finally:
             chrome.terminate()
             try:

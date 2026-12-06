@@ -757,7 +757,19 @@ async def prepare_chat_turn(
     active_mcp_lines: list[str] = []
     exec_node = resolve_exec_node(cluster, active_conv.exec_node)
     if active_conv.tools_enabled:
-        tools_payload.extend(WORKSPACE_TOOLS_SCHEMA)
+        if active_conv.agent_mode == "plan":
+            for schema in WORKSPACE_TOOLS_SCHEMA:
+                fn_name = schema.get("function", {}).get("name", "")
+                if fn_name in APPROVAL_REQUIRED_TOOLS:
+                    continue
+                tools_payload.append(schema)
+            sys_parts.append(
+                "PLAN MODE (READ-ONLY): Research the codebase read-only, then call "
+                "`write_artifact(slug='implementation_plan.md', kind='plan', request_approval=True)` "
+                "before making any edits. Mutating tools (`write_file`, `edit_file`, `run_command`) are disabled."
+            )
+        else:
+            tools_payload.extend(WORKSPACE_TOOLS_SCHEMA)
         tools_payload.extend(MCP_DISCOVERY_TOOLS_SCHEMA)
         tools_payload.extend(SKILL_DISCOVERY_TOOLS_SCHEMA)
         if exec_node is not None and exec_node.telemetry is not None:

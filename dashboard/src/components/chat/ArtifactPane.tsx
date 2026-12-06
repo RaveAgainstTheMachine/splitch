@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { Check, Copy, Download, Edit3, FileText, GitCompare, Save, Trash2, X } from "lucide-react";
+import { Check, Copy, Download, Edit3, FileText, GitCompare, Play, Save, Send, Trash2, X } from "lucide-react";
 import type { ArtifactRecord, ArtifactVersionRecord } from "../../types";
 
 export interface ArtifactPaneProps {
@@ -12,6 +12,8 @@ export interface ArtifactPaneProps {
   onSelectId: (id: string) => void;
   onUpdateArtifact: (artId: string, content: string) => Promise<void>;
   onDeleteArtifact: (artId: string) => Promise<void>;
+  onApproveAndExecute?: (artId: string) => Promise<void>;
+  onRequestChanges?: (artId: string, comment: string) => Promise<void>;
   onClose: () => void;
 }
 
@@ -41,6 +43,8 @@ export function ArtifactPane({
   onSelectId,
   onUpdateArtifact,
   onDeleteArtifact,
+  onApproveAndExecute,
+  onRequestChanges,
   onClose
 }: ArtifactPaneProps) {
   const [kindFilter, setKindFilter] = useState<"all" | "plan" | "report" | "diagram" | "html" | "code">("all");
@@ -51,6 +55,8 @@ export function ArtifactPane({
   const [editBody, setEditBody] = useState("");
   const [saving, setSaving] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [feedbackInput, setFeedbackInput] = useState("");
+  const [gateBusy, setGateBusy] = useState(false);
 
   const filtered = useMemo(
     () =>
@@ -306,6 +312,66 @@ export function ArtifactPane({
           </div>
         )}
       </div>
+
+      {active.status === "awaiting_approval" && (onApproveAndExecute || onRequestChanges) && (
+        <div
+          className="artifact-approval-bar"
+          style={{
+            borderTop: "1px solid var(--border)",
+            paddingTop: "0.5rem",
+            display: "flex",
+            flexDirection: "column",
+            gap: "0.4rem"
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "0.4rem" }}>
+            <span className="pill pill--warn">Awaiting Approval</span>
+            {onApproveAndExecute && (
+              <button
+                type="button"
+                className="btn btn--sm btn--accent"
+                disabled={gateBusy}
+                onClick={() => {
+                  setGateBusy(true);
+                  void onApproveAndExecute(active.id).finally(() => setGateBusy(false));
+                }}
+              >
+                <Play size={12} aria-hidden="true" /> Approve &amp; Execute
+              </button>
+            )}
+          </div>
+          {onRequestChanges && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const msg = feedbackInput.trim();
+                if (!msg || gateBusy) return;
+                setGateBusy(true);
+                void onRequestChanges(active.id, msg)
+                  .then(() => setFeedbackInput(""))
+                  .finally(() => setGateBusy(false));
+              }}
+              style={{ display: "flex", gap: "0.35rem" }}
+            >
+              <input
+                type="text"
+                value={feedbackInput}
+                onChange={(e) => setFeedbackInput(e.target.value)}
+                placeholder="Request changes to this plan…"
+                aria-label="Request changes"
+                style={{ flex: 1 }}
+              />
+              <button
+                type="submit"
+                className="btn btn--sm btn--ghost"
+                disabled={gateBusy || !feedbackInput.trim()}
+              >
+                <Send size={12} aria-hidden="true" /> Request Changes
+              </button>
+            </form>
+          )}
+        </div>
+      )}
     </aside>
   );
 }

@@ -2160,6 +2160,192 @@ def test_write_artifact_versioning_update_steps_and_compaction_survival(tmp_path
         th.join(timeout=2.0)
 
 
+def test_plan_mode_readonly_approval_gate_and_comment(tmp_path: Path) -> None:
+    import functools
+
+    from backend.router.chat_context import prepare_chat_turn
+
+    round_no = 0
+
+    class _PlanHandler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            nonlocal round_no
+            length = int(self.headers.get("Content-Length") or "0")
+            _ = self.rfile.read(length)
+            round_no += 1
+            if round_no == 1:
+                # Model tries to call mutating write_file even though it was stripped
+                delta = {
+                    "tool_calls": [
+                        {
+                            "index": 0,
+                            "id": "call_mut_blocked",
+                            "type": "function",
+                            "function": {
+                                "name": "write_file",
+                                "arguments": json.dumps({"path": "hack.py", "content": "x=1"}),
+                            },
+                        }
+                    ]
+                }
+            else:
+                delta = {
+                    "tool_calls": [
+                        {
+                            "index": 0,
+                            "id": "call_plan_art",
+                            "type": "function",
+                            "function": {
+                                "name": "write_artifact",
+                                "arguments": json.dumps(
+                                    {
+                                        "slug": "implementation_plan.md",
+                                        "title": "Plan Gate",
+                                        "kind": "plan",
+                                        "content": "# Gate Plan\n1. Safe step",
+                                        "request_approval": True,
+                                    }
+                                ),
+                            },
+                        }
+                    ]
+                }
+            sse = f"data: {json.dumps({'choices': [{'delta': delta}]})}\n\ndata: [DONE]\n\n".encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(sse)))
+            self.end_headers()
+            self.wfile.write(sse)
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _PlanHandler)
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    try:
+        url = f"http://{srv.server_address[0]}:{srv.server_address[1]}"
+        cluster = ClusterState(SplitchConfig(), data_dir=tmp_path)
+        cluster.nodes["pc"] = NodeStatus(
+            node_id="pc",
+            display_name="PC",
+            role="gpu",
+            agent_url=url,
+            engine_url=url,
+            online=True,
+            yield_on_gaming=False,
+            telemetry=NodeTelemetry(
+                node_id="pc",
+                role="gpu",
+                platform="linux",
+                timestamp=1.0,
+                online=True,
+                engine="llama-server",
+                engine_healthy=True,
+                context_length=32768,
+                models=[LoadedModel(id="test-model", status="loaded")],
+            ),
+        )
+        cluster.aliases["fast"] = AliasConfig(
+            alias="fast", task_kind="chat", primary_node="pc", primary_model="test-model"
+        )
+
+        @asynccontextmanager
+        async def _lifespan(_app: FastAPI):
+            cluster._proxy_client = httpx.AsyncClient()
+            try:
+                yield
+            finally:
+                await cluster._proxy_client.aclose()
+
+        app = FastAPI(lifespan=_lifespan)
+        app.include_router(build_chat_router(cluster, tmp_path, tmp_path / "skills"))
+
+        with TestClient(app) as tc:
+            conv = tc.post(
+                "/api/chat/conversations",
+                json={
+                    "title": "Plan Mode Test",
+                    "model": "fast",
+                    "tools_enabled": True,
+                    "agent_mode": "plan",
+                },
+            ).json()
+            cid = conv["id"]
+            store = ChatStore(tmp_path / "chats.db")
+            conv_obj = store.get_conversation(cid)
+            assert conv_obj is not None and conv_obj.agent_mode == "plan"
+
+            # Verify prepare_chat_turn strips mutating tools and injects PLAN MODE instruction
+            _, plan_turn = tc.portal.call(
+                functools.partial(
+                    prepare_chat_turn,
+                    conv=conv_obj,
+                    cluster=cluster,
+                    store=store,
+                    data_dir=tmp_path,
+                    skills_dir=tmp_path / "skills",
+                    scopes_file=tmp_path / "scopes.json",
+                    media_service=None,
+                )
+            )
+            tool_names = {t["function"]["name"] for t in plan_turn.tools_payload}
+            assert "read_file" in tool_names
+            assert "write_artifact" in tool_names
+            assert "write_file" not in tool_names
+            assert "edit_file" not in tool_names
+            assert "run_command" not in tool_names
+            assert "PLAN MODE (READ-ONLY)" in plan_turn.openai_msgs[0]["content"]
+
+            # Forced write_file call is rejected server-side; write_artifact(request_approval=True) pauses turn
+            r_send = tc.post(f"/api/chat/conversations/{cid}/send", json={"content": "Plan this"})
+            assert r_send.status_code == 200
+            assert "disabled in Plan Mode" in r_send.text
+            assert '"awaiting_approval": true' in r_send.text
+
+            arts = tc.get(f"/api/chat/conversations/{cid}/artifacts").json()
+            assert len(arts) == 1
+            art_id = arts[0]["id"]
+            assert arts[0]["status"] == "awaiting_approval"
+
+            # Inline comment keeps mode in plan and returns revision prompt
+            r_cmt = tc.post(
+                f"/api/chat/conversations/{cid}/artifacts/{art_id}/comment",
+                json={"comment": "Add rollback step", "line_range": "L2"},
+            )
+            assert r_cmt.status_code == 200
+            assert "Add rollback step" in r_cmt.json()["prompt"]
+            assert store.get_conversation(cid).agent_mode == "plan"  # type: ignore[union-attr]
+
+            # Approve flips agent_mode -> build and restores mutating tools + <active_plan>
+            r_app = tc.post(f"/api/chat/conversations/{cid}/artifacts/{art_id}/approve")
+            assert r_app.status_code == 200
+            assert r_app.json()["artifact"]["status"] == "approved"
+            assert r_app.json()["conversation"]["agent_mode"] == "build"
+
+            build_conv = store.get_conversation(cid)
+            assert build_conv is not None
+            _, build_turn = tc.portal.call(
+                functools.partial(
+                    prepare_chat_turn,
+                    conv=build_conv,
+                    cluster=cluster,
+                    store=store,
+                    data_dir=tmp_path,
+                    skills_dir=tmp_path / "skills",
+                    scopes_file=tmp_path / "scopes.json",
+                    media_service=None,
+                )
+            )
+            build_tools = {t["function"]["name"] for t in build_turn.tools_payload}
+            assert "write_file" in build_tools
+            assert "<active_plan slug=\"implementation_plan.md\"" in build_turn.openai_msgs[0]["content"]
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        th.join(timeout=2.0)
+
+
 
 
 

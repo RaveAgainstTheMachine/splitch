@@ -548,6 +548,15 @@ class ArtifactUpdateRequest(BaseModel):
     change_note: str = "Manual edit"
 
 
+class ArtifactApproveRequest(BaseModel):
+    execute: bool = True
+
+
+class ArtifactCommentRequest(BaseModel):
+    comment: str
+    line_range: str = ""
+
+
 class ConversationSummary(BaseModel):
     id: str
     title: str

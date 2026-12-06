@@ -53,7 +53,7 @@ from backend.router.chat_mcp import (
 from backend.router.chat_mcp import (
     resolve_exec_node,
 )
-from backend.router.chat_store import ChatStore
+from backend.router.chat_store import APPROVAL_REQUIRED_TOOLS, ChatStore
 from backend.router.media_api import MediaService
 from backend.router.memory_distiller import MemoryDistillScheduler
 from backend.router.memory_store import MemoryStore
@@ -64,6 +64,8 @@ from backend.router.web_search import execute_web_fetch, execute_web_search
 from backend.shared.models import (
     AgentStepItem,
     ApprovalDecision,
+    ArtifactApproveRequest,
+    ArtifactCommentRequest,
     ArtifactRecord,
     ArtifactUpdateRequest,
     ArtifactVersionRecord,
@@ -368,6 +370,50 @@ def build_chat_router(
             media_type="text/markdown; charset=utf-8",
             headers={"Content-Disposition": f'attachment; filename="{filename}"'},
         )
+
+    @router.post("/conversations/{conv_id}/artifacts/{art_id}/approve")
+    async def approve_conversation_artifact(
+        conv_id: str, art_id: str, req: ArtifactApproveRequest | None = None
+    ) -> dict:
+        art = await asyncio.to_thread(store.set_artifact_status, conv_id, art_id, "approved")
+        if art is None:
+            raise HTTPException(status_code=404, detail="Artifact not found")
+        updated_conv = await asyncio.to_thread(
+            store.update_conversation, conv_id, ConversationUpdate(agent_mode="build")
+        )
+        if updated_conv and updated_conv.swarm_enabled:
+            runs = await asyncio.to_thread(store.list_swarm_runs, conv_id)
+            if runs:
+                await swarm_mgr.post_to_board(
+                    run_id=runs[-1].id,
+                    author_id="coordinator",
+                    author_role="Coordinator",
+                    kind="artifact",
+                    content=f"Approved plan '{art.slug}' (v{art.current_version}):\n{art.content[:1200]}",
+                )
+        return {
+            "ok": True,
+            "execute": bool(req.execute) if req is not None else True,
+            "artifact": art.model_dump(mode="json"),
+            "conversation": updated_conv.model_dump(mode="json") if updated_conv else None,
+        }
+
+    @router.post("/conversations/{conv_id}/artifacts/{art_id}/comment")
+    async def comment_conversation_artifact(
+        conv_id: str, art_id: str, req: ArtifactCommentRequest
+    ) -> dict:
+        comment = req.comment.strip()
+        if not comment:
+            raise HTTPException(status_code=400, detail="Comment cannot be empty")
+        art = await asyncio.to_thread(store.get_artifact, conv_id, art_id)
+        if art is None:
+            raise HTTPException(status_code=404, detail="Artifact not found")
+        loc = f" ({req.line_range.strip()})" if req.line_range.strip() else ""
+        prompt = (
+            f"Feedback on artifact `{art.slug}` v{art.current_version}{loc}: {comment}\n"
+            f"Please revise `{art.slug}` via `write_artifact(..., request_approval=True)`."
+        )
+        return {"ok": True, "artifact": art.model_dump(mode="json"), "prompt": prompt}
 
     @router.post("/conversations/bulk-delete", response_model=ConversationBulkResponse)
     async def bulk_delete_conversations(
@@ -1079,7 +1125,10 @@ def build_chat_router(
                                 is_external_mcp = True
                                 external_mcp_target = _m_srv.egress_target or _m_srv.url or _m_srv.id
 
-                        needs_approval = _requires_tool_approval(
+                        needs_approval = not (
+                            active_conv.agent_mode == "plan"
+                            and t_name in APPROVAL_REQUIRED_TOOLS
+                        ) and _requires_tool_approval(
                             t_name,
                             parsed_args,
                             is_external_mcp=is_external_mcp,
@@ -1142,6 +1191,15 @@ def build_chat_router(
                         if not approved:
                             tool_output = "Tool execution denied by user."
                             tool_ok = False
+                        elif (
+                            active_conv.agent_mode == "plan"
+                            and t_name in APPROVAL_REQUIRED_TOOLS
+                        ):
+                            tool_ok = False
+                            tool_output = (
+                                f"Tool '{t_name}' is disabled in Plan Mode (read-only). "
+                                "Switch to Build Mode or call write_artifact(kind='plan', request_approval=True)."
+                            )
                         elif t_name == "web_search":
                             tool_ok, tool_output = await execute_web_search(
                                 str(parsed_args.get("query", "")),

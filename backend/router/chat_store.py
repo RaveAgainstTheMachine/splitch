@@ -1377,6 +1377,21 @@ class ChatStore:
             )
             return cur.rowcount > 0
 
+    def set_artifact_status(
+        self, conv_id: str, art_id: str, status: ArtifactStatus
+    ) -> ArtifactRecord | None:
+        now = time.time()
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE artifacts SET status = ?, updated_at = ? WHERE id = ? AND conversation_id = ?",
+                (status, now, art_id, conv_id),
+            )
+            row = conn.execute(
+                "SELECT * FROM artifacts WHERE id = ? AND conversation_id = ?",
+                (art_id, conv_id),
+            ).fetchone()
+            return self._row_to_artifact(row) if row else None
+
     def update_conversation_steps(
         self, conv_id: str, steps: list[AgentStepItem]
     ) -> list[AgentStepItem]:
