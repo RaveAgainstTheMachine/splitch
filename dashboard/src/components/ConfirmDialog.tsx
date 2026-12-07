@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef } from "react";
 import { AlertTriangle } from "lucide-react";
-import { useDialogLightDismiss } from "./ModelsTab";
+import { useDialogLightDismiss } from "../utils/dialog";
 
 export interface ConfirmState {
   title: string;

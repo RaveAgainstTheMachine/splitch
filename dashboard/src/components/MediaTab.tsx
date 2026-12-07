@@ -23,7 +23,7 @@ import {
   X
 } from "lucide-react";
 import type { ConfirmState } from "./ConfirmDialog";
-import { useDialogLightDismiss } from "./ModelsTab";
+import { useDialogLightDismiss } from "../utils/dialog";
 import type {
   JeverationTask,
   MediaBackendNode,

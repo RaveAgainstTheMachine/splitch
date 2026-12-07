@@ -16,7 +16,7 @@ import type {
   SyncResult
 } from "../types";
 import type { ConfirmState } from "./ConfirmDialog";
-import { useDialogLightDismiss } from "./ModelsTab";
+import { useDialogLightDismiss } from "../utils/dialog";
 
 const SKILL_TEMPLATE = `---
 name: my-skill

@@ -1,0 +1,277 @@
+"""Telemetry probing helpers for storage, LLM engines, Strata, and media sidecars."""
+
+from __future__ import annotations
+
+import contextlib
+import logging
+import os
+import shutil
+import sys
+from pathlib import Path
+
+import httpx
+
+from backend.shared.models import EngineKind, LoadedModel, MediaEngineKind
+
+logger = logging.getLogger("splitch.agent")
+
+
+def _collect_storage(path_str: str) -> tuple[bool, float, float]:
+    p = Path(path_str)
+    if sys.platform == "darwin" and path_str.startswith("/Volumes/"):
+        parts = p.parts
+        if len(parts) >= 3:
+            vol_root = Path(parts[0]) / parts[1] / parts[2]
+            if not vol_root.exists() or not os.path.ismount(vol_root):
+                return False, 0.0, 0.0
+    check_path = p if p.exists() else p.parent
+    while not check_path.exists() and check_path != check_path.parent:
+        check_path = check_path.parent
+    try:
+        usage = shutil.disk_usage(check_path)
+        return (
+            True,
+            round(usage.total / (1024**3), 1),
+            round(usage.free / (1024**3), 1),
+        )
+    except OSError:
+        return False, 0.0, 0.0
+
+
+def _normalize_models(payload: dict) -> list[LoadedModel]:
+    models: list[LoadedModel] = []
+    for item in payload.get("data", []):
+        if not isinstance(item, dict) or not item.get("id"):
+            continue
+        raw_status = item.get("status")
+        status_val = "loaded"
+        if isinstance(raw_status, dict):
+            val = str(raw_status.get("value", "unloaded")).lower()
+            if val in ("loaded", "loading", "unloaded"):
+                status_val = val
+        elif isinstance(raw_status, str):
+            val = raw_status.lower()
+            if val in ("loaded", "loading", "unloaded"):
+                status_val = val
+        models.append(LoadedModel(id=str(item["id"]), status=status_val))  # type: ignore[arg-type]
+    return models
+
+
+def _normalize_ollama_models(tags_payload: dict, ps_payload: dict | None = None) -> list[LoadedModel]:
+    running: set[str] = set()
+    if isinstance(ps_payload, dict):
+        for item in ps_payload.get("models") or []:
+            if isinstance(item, dict) and item.get("name"):
+                running.add(str(item["name"]))
+    models: list[LoadedModel] = []
+    for item in tags_payload.get("models") or []:
+        if not isinstance(item, dict) or not item.get("name"):
+            continue
+        mid = str(item["name"])
+        models.append(LoadedModel(id=mid, status="loaded" if mid in running else "unloaded"))
+    return models
+
+
+async def _collect_engine_models(
+    client: httpx.AsyncClient,
+    *,
+    engine_url: str,
+) -> tuple[bool, EngineKind, list[LoadedModel], int | None]:
+    # 0. Splitch managed MLX-LM or Strata server (/health engine/server tag + /v1/models)
+    try:
+        h_resp = await client.get(f"{engine_url}/health")
+        if h_resp.status_code == 200:
+            h_body = h_resp.json()
+            if isinstance(h_body, dict):
+                h_eng = str(h_body.get("engine") or "").lower()
+                h_srv = str(h_body.get("server") or h_body.get("name") or "").lower()
+                detected_kind: EngineKind | None = (
+                    "mlx-lm"
+                    if h_eng == "mlx-lm"
+                    else ("strata" if (h_eng == "strata" or "strata" in h_srv) else None)
+                )
+                if detected_kind is not None:
+                    m_resp = await client.get(f"{engine_url}/v1/models")
+                    if m_resp.status_code == 200:
+                        m_body = m_resp.json()
+                        if isinstance(m_body, dict) and isinstance(m_body.get("data"), list):
+                            return True, detected_kind, _normalize_models(m_body), None
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.debug("mlx-lm / strata /health probe skipped: %s", exc)
+
+    # 1. llama-server router mode (/models + optional /props for n_ctx)
+    try:
+        resp = await client.get(f"{engine_url}/models")
+        if resp.status_code == 200:
+            body = resp.json()
+            if isinstance(body, dict) and isinstance(body.get("data"), list):
+                ctx_len: int | None = None
+                with contextlib.suppress(httpx.HTTPError, ValueError, TypeError):
+                    pr = await client.get(f"{engine_url}/props")
+                    if pr.status_code == 200:
+                        dgs = pr.json().get("default_generation_settings") or {}
+                        if isinstance(dgs.get("n_ctx"), int) and dgs["n_ctx"] > 0:
+                            ctx_len = dgs["n_ctx"]
+                return True, "llama-server", _normalize_models(body), ctx_len
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.debug("llama-server /models probe skipped: %s", exc)
+
+    # 2. Ollama (/api/tags + /api/ps)
+    try:
+        tags_resp = await client.get(f"{engine_url}/api/tags")
+        if tags_resp.status_code == 200:
+            tags_json = tags_resp.json()
+            if isinstance(tags_json, dict) and isinstance(tags_json.get("models"), list):
+                ps_json = None
+                with contextlib.suppress(httpx.HTTPError, ValueError):
+                    ps_resp = await client.get(f"{engine_url}/api/ps")
+                    if ps_resp.status_code == 200:
+                        ps_json = ps_resp.json()
+                return True, "ollama", _normalize_ollama_models(tags_json, ps_json), None
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.debug("ollama /api/tags probe skipped: %s", exc)
+
+    # 3. Generic OpenAI-compatible server (LM Studio, vLLM, KoboldCpp, SGLang, MLX, Strata, llama-server)
+    try:
+        resp = await client.get(f"{engine_url}/v1/models")
+        if resp.status_code == 200:
+            body = resp.json()
+            if isinstance(body, dict) and isinstance(body.get("data"), list):
+                data_list = body.get("data") or []
+                is_mlx = any(
+                    isinstance(m, dict) and str(m.get("owned_by") or "").lower() == "mlx-lm"
+                    for m in data_list
+                )
+                is_strata = any(
+                    isinstance(m, dict)
+                    and (
+                        str(m.get("owned_by") or "").lower() == "strata"
+                        or str(m.get("id") or "").lower() == "strata"
+                        or str(m.get("id") or "").lower().startswith("strata-")
+                    )
+                    for m in data_list
+                )
+                kind: EngineKind = "mlx-lm" if is_mlx else ("strata" if is_strata else "openai")
+                return True, kind, _normalize_models(body), None
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.debug("openai /v1/models probe skipped: %s", exc)
+
+    return False, "unknown", [], None
+
+
+async def _probe_strata_sidecar(
+    client: httpx.AsyncClient,
+    *,
+    strata_url: str,
+    engine_url: str,
+) -> tuple[bool, str, list[LoadedModel]]:
+    """Probe the managed Strata sidecar (`127.0.0.1:8085`) without blocking hot paths."""
+    if strata_url == engine_url:
+        return False, "", []
+    try:
+        r = await client.get(f"{strata_url}/v1/models", timeout=1.0)
+        if r.status_code == 200:
+            body = r.json()
+            if isinstance(body, dict) and isinstance(body.get("data"), list):
+                models = _normalize_models(body)
+                active = next((m.id for m in models if m.status == "loaded"), models[0].id if models else "")
+                return True, active, models
+    except (httpx.HTTPError, ValueError):
+        pass
+    try:
+        hr = await client.get(f"{strata_url}/health", timeout=0.8)
+        if hr.status_code == 200:
+            hb = hr.json()
+            active = str(hb.get("model") or hb.get("active_model") or "") if isinstance(hb, dict) else ""
+            models = [LoadedModel(id=active, status="loaded")] if active else []
+            return True, active, models
+    except (httpx.HTTPError, ValueError):
+        pass
+    return False, "", []
+
+
+async def _probe_single_media_url(
+    client: httpx.AsyncClient, base: str
+) -> tuple[bool, MediaEngineKind, list[str]]:
+    # 1. ComfyUI (/system_stats + /object_info/CheckpointLoaderSimple)
+    try:
+        r = await client.get(f"{base}/system_stats", timeout=1.2)
+        if r.status_code == 200:
+            body = r.json()
+            if isinstance(body, dict) and ("system" in body or "devices" in body):
+                models: list[str] = []
+                with contextlib.suppress(httpx.HTTPError, ValueError, TypeError):
+                    obj = await client.get(f"{base}/object_info/CheckpointLoaderSimple", timeout=1.5)
+                    if obj.status_code == 200:
+                        req_inputs = (
+                            obj.json()
+                            .get("CheckpointLoaderSimple", {})
+                            .get("input", {})
+                            .get("required", {})
+                        )
+                        ckpts = req_inputs.get("ckpt_name", [[]])[0]
+                        if isinstance(ckpts, list):
+                            models.extend(str(c) for c in ckpts[:60])
+                with contextlib.suppress(httpx.HTTPError, ValueError, TypeError):
+                    uobj = await client.get(f"{base}/object_info/UNETLoader", timeout=1.5)
+                    if uobj.status_code == 200:
+                        req_inputs = (
+                            uobj.json().get("UNETLoader", {}).get("input", {}).get("required", {})
+                        )
+                        unets = req_inputs.get("unet_name", [[]])[0]
+                        if isinstance(unets, list):
+                            for u in unets[:40]:
+                                if str(u) not in models:
+                                    models.append(str(u))
+                return True, "comfyui", models
+    except (httpx.HTTPError, ValueError):
+        pass
+
+    # 2. stable-diffusion.cpp `sd-server` (/sdapi/v1/sd-models or /v1/models or /health)
+    try:
+        r = await client.get(f"{base}/v1/models", timeout=1.2)
+        if r.status_code == 200:
+            body = r.json()
+            if isinstance(body, dict) and isinstance(body.get("data"), list):
+                m_ids = [str(m.get("id")) for m in body["data"] if isinstance(m, dict) and m.get("id")]
+                # Distinguish sd-server vs generic OpenAI images server
+                srv_hdr = (r.headers.get("server") or "").lower()
+                is_sd = "sd" in srv_hdr or "stable-diffusion" in srv_hdr or base.endswith(":8082")
+                return True, ("sd-server" if is_sd else "openai-images"), m_ids
+    except (httpx.HTTPError, ValueError):
+        pass
+
+    try:
+        r = await client.get(f"{base}/sdapi/v1/sd-models", timeout=1.2)
+        if r.status_code == 200 and isinstance(r.json(), list):
+            m_ids = [
+                str(m.get("title") or m.get("model_name"))
+                for m in r.json()
+                if isinstance(m, dict) and (m.get("title") or m.get("model_name"))
+            ]
+            return True, "sd-server", m_ids[:60]
+    except (httpx.HTTPError, ValueError):
+        pass
+
+    return False, "none", []
+
+
+async def _collect_media_engine(
+    client: httpx.AsyncClient,
+    *,
+    media_url: str,
+    engine_url: str,
+) -> tuple[bool, MediaEngineKind, str, list[str]]:
+    candidates: list[str] = []
+    if media_url:
+        candidates.append(media_url)
+    else:
+        for default_url in ("http://127.0.0.1:8082", "http://127.0.0.1:8188"):
+            if default_url != engine_url:
+                candidates.append(default_url)
+
+    for base in candidates:
+        ok, kind, models = await _probe_single_media_url(client, base)
+        if ok:
+            return True, kind, base, models
+    return False, "none", media_url, []

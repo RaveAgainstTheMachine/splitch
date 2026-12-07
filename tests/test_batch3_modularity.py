@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import sqlite3
 from pathlib import Path
@@ -11,6 +12,8 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from backend.agent import main as agent_main
+from backend.agent import telemetry_poller
 from backend.agent.engine_config_routes import build_engine_config_router
 from backend.router.chat_api import build_chat_router
 from backend.router.config import SplitchConfig
@@ -176,3 +179,81 @@ def test_chat_router_remember_streams_sse_and_persists_wal(tmp_path: Path) -> No
     assert len(memories) == 1
     assert memories[0].content == "batch3 works"
     assert memories[0].source_conv_id == conv_id
+
+
+def test_agent_telemetry_poller_extraction_and_reexports(tmp_path: Path) -> None:
+    assert agent_main._normalize_models is telemetry_poller._normalize_models
+    assert agent_main._normalize_ollama_models is telemetry_poller._normalize_ollama_models
+    assert agent_main._collect_storage is telemetry_poller._collect_storage
+
+    models = agent_main._normalize_models(
+        {
+            "data": [
+                {"id": "qwen3-30b", "status": {"value": "loaded"}},
+                {"id": "llama-8b", "status": "loading"},
+                {"id": "idle-model", "status": {"value": "unloaded"}},
+                {"id": ""},
+                "not-a-dict",
+            ]
+        }
+    )
+    assert [(m.id, m.status) for m in models] == [
+        ("qwen3-30b", "loaded"),
+        ("llama-8b", "loading"),
+        ("idle-model", "unloaded"),
+    ]
+
+    ollama_models = agent_main._normalize_ollama_models(
+        {"models": [{"name": "qwen2.5:7b"}, {"name": "nomic-embed-text"}, {}]},
+        {"models": [{"name": "qwen2.5:7b"}]},
+    )
+    assert [(m.id, m.status) for m in ollama_models] == [
+        ("qwen2.5:7b", "loaded"),
+        ("nomic-embed-text", "unloaded"),
+    ]
+
+    mounted, total_gb, free_gb = agent_main._collect_storage(str(tmp_path))
+    assert mounted is True
+    assert total_gb > 0
+    assert free_gb >= 0
+
+    nested_missing = tmp_path / "missing_a" / "missing_b"
+    mounted_nested, total_nested, free_nested = agent_main._collect_storage(str(nested_missing))
+    assert mounted_nested is True
+    assert total_nested > 0
+    assert free_nested >= 0
+
+
+def test_updater_should_build_ui_uses_ignore_scripts() -> None:
+    updater_path = Path(__file__).resolve().parents[1] / "backend" / "shared" / "updater.py"
+    tree = ast.parse(updater_path.read_text(encoding="utf-8"))
+
+    perform_update_fn = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name == "perform_update"
+    )
+    should_build_blocks = [
+        node
+        for node in ast.walk(perform_update_fn)
+        if isinstance(node, ast.If)
+        and isinstance(node.test, ast.Name)
+        and node.test.id == "should_build_ui"
+    ]
+    assert len(should_build_blocks) == 1
+
+    list_literals: list[list[str]] = []
+    for node in ast.walk(should_build_blocks[0]):
+        if isinstance(node, ast.List):
+            strs = [
+                elt.value
+                for elt in node.elts
+                if isinstance(elt, ast.Constant) and isinstance(elt.value, str)
+            ]
+            if strs:
+                list_literals.append(strs)
+
+    ci_cmds = [s for s in list_literals if "ci" in s]
+    install_cmds = [s for s in list_literals if "install" in s]
+    assert ci_cmds and all("--ignore-scripts" in cmd for cmd in ci_cmds)
+    assert install_cmds and all("--ignore-scripts" in cmd for cmd in install_cmds)

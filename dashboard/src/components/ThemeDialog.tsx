@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { Monitor, Moon, Palette, RotateCcw, Sun } from "lucide-react";
-import { useDialogLightDismiss } from "./ModelsTab";
+import { useDialogLightDismiss } from "../utils/dialog";
 import {
   applyThemeToDom,
   isOsLightMode,

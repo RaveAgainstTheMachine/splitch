@@ -13,7 +13,7 @@ import {
   Wrench
 } from "lucide-react";
 import { ContextRing } from "../ContextRing";
-import { classifyClientMcpEgress } from "../McpTab";
+import { classifyClientMcpEgress } from "../../utils/mcp";
 import { MemoryDrawer } from "./MemoryDrawer";
 import type {
   AgentsMdPayload,

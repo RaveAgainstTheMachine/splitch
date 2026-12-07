@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Check, Copy, Play, Save, Send, X } from "lucide-react";
-import { useDialogLightDismiss } from "./ModelsTab";
+import { useDialogLightDismiss } from "../utils/dialog";
 import { AppearancePanel } from "./ThemeDialog";
 import { AgentChatSettingsPane } from "./settings/AgentChatSettingsPane";
 import { BenchmarksPane } from "./settings/BenchmarksPane";

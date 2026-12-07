@@ -3,6 +3,17 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.40.4] - 2026-12-07
+
+### Supply-Chain Hardening, Lazy Chunk Cleanup & Further Decomposition (Batch 4)
+- **Updater Supply-Chain Hardening (`backend/shared/updater.py`):**
+  - Added `--ignore-scripts` to `npm ci` / `npm install` during self-updates so third-party lifecycle scripts never run on cluster nodes.
+- **Clean Lazy Chunks & `ChatTab.tsx` Decomposition (`dashboard/src/utils/`, `dashboard/src/hooks/useSwarmSession.ts`):**
+  - Moved `useDialogLightDismiss` (`utils/dialog.ts`) and `classifyClientMcpEgress` (`utils/mcp.ts`) out of `ModelsTab.tsx` and `McpTab.tsx`, allowing all secondary tabs to split cleanly with zero static+dynamic warnings and reducing entry JS to `~220.8 kB` (`61.3 kB` gzip).
+  - Extracted Swarm WebSocket, worktree, board, and agent handlers into `useSwarmSession` (`ChatTab.tsx` reduced to `2,127` LOC).
+- **Agent Telemetry Poller Extraction (`backend/agent/telemetry_poller.py`):**
+  - Extracted storage, LLM engine, Strata sidecar, and media engine probing helpers from `backend/agent/main.py` into `backend/agent/telemetry_poller.py`.
+
 ## [0.40.3] - 2026-12-07
 
 ### Backend Structural Modularity (Batch 3)

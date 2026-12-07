@@ -7,6 +7,8 @@ import { ChatToolbar, type ChatToolbarProps } from "../ChatToolbar";
 import { RulesGuardPopover } from "../RulesGuardPopover";
 import { DEFAULT_DRAFT, inferRolePresetId, parseSseChunk, ROLE_PRESETS } from "../chatHelpers";
 import { useChatStream } from "../../../hooks/useChatStream";
+import { useSwarmSession } from "../../../hooks/useSwarmSession";
+import { classifyClientMcpEgress } from "../../../utils/mcp";
 import type { ConversationSummary, DashboardSnapshot } from "../../../types";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -390,6 +392,74 @@ describe("useChatStream", () => {
 
     expect(updateConfig).toHaveBeenCalledWith({ agent_mode: "plan" });
     expect(setCompactNotice).toHaveBeenCalledWith("Switched to Plan Mode (read-only)");
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe("classifyClientMcpEgress", () => {
+  it("distinguishes local HTTP/SSE, remote MCP, and external API stdio servers", () => {
+    expect(
+      classifyClientMcpEgress({ transport: "http", url: "http://127.0.0.1:8080/mcp" })
+    ).toEqual({ kind: "local", target: "127.0.0.1" });
+    expect(
+      classifyClientMcpEgress({ transport: "sse", url: "http://localhost:3000/sse" })
+    ).toEqual({ kind: "local", target: "localhost" });
+    expect(
+      classifyClientMcpEgress({ transport: "http", url: "https://mcp.example.com/sse" })
+    ).toEqual({ kind: "remote_mcp", target: "mcp.example.com" });
+    expect(classifyClientMcpEgress({ transport: "sse", url: "" })).toEqual({
+      kind: "remote_mcp",
+      target: "remote HTTP/SSE endpoint"
+    });
+
+    expect(
+      classifyClientMcpEgress({
+        transport: "stdio",
+        command: "uvx",
+        args: ["mcp-server-filesystem", "/tmp"],
+        envKeys: ["WORKSPACE_ROOT"]
+      })
+    ).toEqual({ kind: "local", target: null });
+    expect(
+      classifyClientMcpEgress({
+        transport: "stdio",
+        command: "npx",
+        args: ["-y", "@upstash/context7-mcp"]
+      })
+    ).toEqual({ kind: "external_api", target: "context7" });
+    expect(
+      classifyClientMcpEgress({
+        transport: "stdio",
+        command: "python",
+        args: ["srv.py"],
+        envKeys: ["TAVILY_API_KEY"]
+      })
+    ).toEqual({ kind: "external_api", target: "TAVILY_API_KEY" });
+  });
+});
+
+describe("useSwarmSession", () => {
+  it("exposes expected initial state when activeId is null", () => {
+    const fetchSpy = vi.fn();
+    vi.stubGlobal("fetch", fetchSpy);
+    let latestHook: ReturnType<typeof useSwarmSession> | null = null;
+
+    function Harness() {
+      latestHook = useSwarmSession({
+        activeId: null,
+        onError: vi.fn()
+      });
+      return null;
+    }
+
+    mount(<Harness />);
+    expect(latestHook).not.toBeNull();
+    expect(latestHook!.swarmRuns).toEqual([]);
+    expect(latestHook!.swarmLayout).toBe("single");
+    expect(latestHook!.swarmWsConnected).toBe(false);
+    expect(latestHook!.latestSwarmRun).toBeNull();
+    expect(latestHook!.inspectedSwarm).toBeNull();
+    expect(latestHook!.worktreeItems).toEqual([]);
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 });

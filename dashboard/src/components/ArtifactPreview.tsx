@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { AlertCircle, Check, Code2, Copy, Maximize2, Play, RotateCw, Terminal, X } from "lucide-react";
-import { useDialogLightDismiss } from "./ModelsTab";
+import { useDialogLightDismiss } from "../utils/dialog";
 
 export interface LogEntry {
   level: "log" | "warn" | "error";

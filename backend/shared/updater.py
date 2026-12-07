@@ -971,9 +971,9 @@ def perform_update(
         env["PATH"] = f"{Path(node_bin).parent}{os.pathsep}{env.get('PATH', '')}"
         dash_dir = resolved / "dashboard"
         install_cmd = (
-            [npm_bin, "ci", "--no-audit", "--no-fund"]
+            [npm_bin, "ci", "--ignore-scripts", "--no-audit", "--no-fund"]
             if (dash_dir / "package-lock.json").exists()
-            else [npm_bin, "install", "--no-audit", "--no-fund"]
+            else [npm_bin, "install", "--ignore-scripts", "--no-audit", "--no-fund"]
         )
         with step_ctx("Installing dashboard dependencies"):
             rc_i, _, err_i = _run(install_cmd, cwd=dash_dir, timeout=180.0, env=env)
@@ -1138,9 +1138,9 @@ def perform_rollback(
             env["PATH"] = f"{Path(node_bin).parent}{os.pathsep}{env.get('PATH', '')}"
             dash_dir = resolved / "dashboard"
             install_cmd = (
-                [npm_bin, "ci", "--no-audit", "--no-fund"]
+                [npm_bin, "ci", "--ignore-scripts", "--no-audit", "--no-fund"]
                 if (dash_dir / "package-lock.json").exists()
-                else [npm_bin, "install", "--no-audit", "--no-fund"]
+                else [npm_bin, "install", "--ignore-scripts", "--no-audit", "--no-fund"]
             )
             with step_ctx("Rebuilding dashboard bundle for rolled-back revision"):
                 rc_i, _, err_i = _run(install_cmd, cwd=dash_dir, timeout=180.0, env=env)
@@ -1199,7 +1199,7 @@ def fix_doctor_issues(
             dash_dir = resolved / "dashboard"
             with step_ctx("Installing dashboard dependencies"):
                 rc_i, _, err_i = _run(
-                    [npm_bin, "install", "--no-audit", "--no-fund"],
+                    [npm_bin, "install", "--ignore-scripts", "--no-audit", "--no-fund"],
                     cwd=dash_dir,
                     timeout=180.0,
                     env=env,
