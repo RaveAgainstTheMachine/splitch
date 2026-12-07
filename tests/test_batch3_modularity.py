@@ -18,16 +18,25 @@ from backend.agent import main as agent_main
 from backend.agent import telemetry_poller
 from backend.agent.engine_config_routes import build_engine_config_router
 from backend.router import app as router_app_mod
+from backend.router import chat_builtin_tools, chat_store, chat_stream_runner, chat_tool_schemas
 from backend.router.chat_api import build_chat_router
+from backend.router.chat_context import (
+    adjust_reasoning_effort_on_error,
+    requires_tool_approval,
+)
+from backend.router.chat_mcp import call_mcp_tool
 from backend.router.chat_store import ChatStore
 from backend.router.chat_stream_runner import (
+    ToolExecOutcome,
     _execute_media_tool,
     _execute_workspace_agent_tool,
     _handle_remember_shortcut,
+    execute_chat_tool_call,
 )
 from backend.router.config import RouterSettings, SplitchConfig
 from backend.router.http_utils import extract_agent_error_detail, raise_for_agent_error
 from backend.router.memory_store import MemoryStore
+from backend.router.swarm import SwarmManager
 from backend.router.telemetry import ClusterState
 from backend.shared import models as models_pkg
 from backend.shared.models import chat as chat_models
@@ -484,3 +493,188 @@ def test_cluster_state_agent_http_fallback_and_shared_pool(tmp_path: Path) -> No
         assert shared_ref is not None and shared_ref.is_closed
 
     asyncio.run(_exercise())
+
+
+def test_chat_store_and_stream_runner_phase1_reexports() -> None:
+    for symbol in (
+        "APPROVAL_REQUIRED_TOOLS",
+        "MEDIA_TOOLS_SCHEMA",
+        "WORKSPACE_TOOLS_SCHEMA",
+        "MCP_DISCOVERY_TOOLS_SCHEMA",
+        "SKILL_DISCOVERY_TOOLS_SCHEMA",
+        "SWARM_TOOLS_SCHEMA",
+    ):
+        assert hasattr(chat_store, symbol), f"chat_store missing {symbol}"
+        assert hasattr(chat_tool_schemas, symbol), f"chat_tool_schemas missing {symbol}"
+        assert getattr(chat_store, symbol) is getattr(chat_tool_schemas, symbol)
+
+    for symbol in (
+        "ToolExecOutcome",
+        "execute_chat_tool_call",
+        "_handle_remember_shortcut",
+        "_execute_media_tool",
+        "_execute_workspace_agent_tool",
+    ):
+        assert hasattr(chat_stream_runner, symbol), f"chat_stream_runner missing {symbol}"
+        assert hasattr(chat_builtin_tools, symbol), f"chat_builtin_tools missing {symbol}"
+        assert getattr(chat_stream_runner, symbol) is getattr(chat_builtin_tools, symbol)
+
+
+def test_execute_chat_tool_call_denial_plan_mode_and_write_artifact(tmp_path: Path) -> None:
+    db_path = tmp_path / "chats.db"
+    data_dir = tmp_path / "data"
+    skills_dir = tmp_path / "skills"
+    data_dir.mkdir()
+    skills_dir.mkdir()
+
+    store = ChatStore(db_path)
+    mem_store = MemoryStore(db_path)
+    conv_build = store.create_conversation(
+        ConversationCreate(title="Build Conv", agent_mode="build")
+    )
+    conv_plan = store.create_conversation(
+        ConversationCreate(title="Plan Conv", agent_mode="plan")
+    )
+
+    cfg = SplitchConfig(router=RouterSettings(state_file=str(tmp_path / "state.json")))
+    cluster = ClusterState(cfg, data_dir=tmp_path)
+    pending_approvals: dict[str, asyncio.Future[bool]] = {}
+    swarm_mgr = SwarmManager(
+        cluster,
+        store,
+        pending_approvals,
+        requires_tool_approval,
+        adjust_reasoning_effort_on_error,
+        call_mcp_tool,
+    )
+
+    async def _invoke(
+        *,
+        active_conv: ConversationSummary,
+        t_name: str,
+        parsed_args: dict[str, Any],
+        approved: bool,
+    ) -> tuple[ToolExecOutcome, list[tuple[str, dict[str, Any]]]]:
+        outcome = ToolExecOutcome()
+        chunks: list[bytes] = []
+        async for pkt in execute_chat_tool_call(
+            t_name=t_name,
+            parsed_args=parsed_args,
+            approved=approved,
+            conv_id=active_conv.id,
+            conv=active_conv,
+            active_conv=active_conv,
+            cluster=cluster,
+            store=store,
+            mem_store=mem_store,
+            swarm_mgr=swarm_mgr,
+            media_service=None,
+            data_dir=data_dir,
+            skills_dir=skills_dir,
+            eff_skills=[],
+            mcp_map={},
+            mcp_tools_only=[],
+            exec_node=None,
+            drain_swarm=lambda _rid: [],
+            outcome=outcome,
+        ):
+            chunks.append(pkt)
+        events = _parse_sse(b"".join(chunks).decode("utf-8")) if chunks else []
+        return outcome, events
+
+    # (a) approved=False returns outcome.ok is False and "denied by user"
+    denied_outcome, denied_events = asyncio.run(
+        _invoke(
+            active_conv=conv_build,
+            t_name="read_file",
+            parsed_args={"path": "README.md"},
+            approved=False,
+        )
+    )
+    assert denied_outcome.ok is False
+    assert "denied by user" in denied_outcome.output.lower()
+    assert denied_outcome.pause_after_round is False
+    assert denied_events == []
+
+    # (b) agent_mode="plan" + "write_file" returns outcome.ok is False and "Plan Mode"
+    plan_outcome, plan_events = asyncio.run(
+        _invoke(
+            active_conv=conv_plan,
+            t_name="write_file",
+            parsed_args={"path": "foo.txt", "content": "bar"},
+            approved=True,
+        )
+    )
+    assert plan_outcome.ok is False
+    assert "Plan Mode" in plan_outcome.output
+    assert plan_outcome.pause_after_round is False
+    assert plan_events == []
+
+    # (c1) write_artifact without approval keeps draft status and pause_after_round=False
+    draft_outcome, draft_events = asyncio.run(
+        _invoke(
+            active_conv=conv_plan,
+            t_name="write_artifact",
+            parsed_args={
+                "slug": "notes.md",
+                "title": "Design Notes",
+                "kind": "report",
+                "content": "# Design Notes\nInitial draft.",
+                "summary": "Draft summary",
+                "request_approval": False,
+            },
+            approved=True,
+        )
+    )
+    assert draft_outcome.ok is True
+    assert draft_outcome.pause_after_round is False
+    assert [ev for ev, _ in draft_events] == ["artifact_updated"]
+    assert draft_events[0][1]["status"] == "draft"
+
+    # (c2) write_artifact with request_approval=True yields artifact_updated SSE,
+    # persists artifact in ChatStore, sets outcome.ok is True and pause_after_round is True
+    art_outcome, art_events = asyncio.run(
+        _invoke(
+            active_conv=conv_plan,
+            t_name="write_artifact",
+            parsed_args={
+                "slug": "impl-plan.md",
+                "title": "Implementation Plan",
+                "kind": "plan",
+                "content": "## Steps\n1. Verify Phase 1.",
+                "summary": "Phase 1 plan",
+                "request_approval": True,
+            },
+            approved=True,
+        )
+    )
+    assert art_outcome.ok is True
+    assert art_outcome.pause_after_round is True
+    assert [ev for ev, _ in art_events] == ["artifact_updated"]
+    ev_payload = art_events[0][1]
+    assert ev_payload["slug"] == "impl-plan.md"
+    assert ev_payload["title"] == "Implementation Plan"
+    assert ev_payload["kind"] == "plan"
+    assert ev_payload["status"] == "awaiting_approval"
+
+    persisted_list = store.list_artifacts(conv_plan.id)
+    assert any(a.id == ev_payload["id"] for a in persisted_list)
+    persisted = store.get_artifact(conv_plan.id, ev_payload["id"])
+    assert persisted is not None
+    assert persisted.slug == "impl-plan.md"
+    assert persisted.content == "## Steps\n1. Verify Phase 1."
+    assert persisted.status == "awaiting_approval"
+    assert persisted.current_version == 1
+
+    # (c3) Empty write_artifact content is rejected cleanly
+    empty_outcome, empty_events = asyncio.run(
+        _invoke(
+            active_conv=conv_plan,
+            t_name="write_artifact",
+            parsed_args={"slug": "empty.md", "content": "   "},
+            approved=True,
+        )
+    )
+    assert empty_outcome.ok is False
+    assert "empty" in empty_outcome.output.lower()
+    assert empty_events == []

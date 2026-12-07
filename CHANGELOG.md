@@ -3,6 +3,14 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.40.8] - 2026-12-07
+
+### Backend Chat Decomposition (Phase 1)
+- **Chat Tool Schemas Extraction (`backend/router/chat_tool_schemas.py`, `chat_store.py`):**
+  - Extracted native OpenAI tool JSON schemas (`MEDIA_TOOLS_SCHEMA`, `WORKSPACE_TOOLS_SCHEMA`, `MCP_DISCOVERY_TOOLS_SCHEMA`, `SKILL_DISCOVERY_TOOLS_SCHEMA`, `SWARM_TOOLS_SCHEMA`, `APPROVAL_REQUIRED_TOOLS`) into `backend/router/chat_tool_schemas.py`, re-exported on `chat_store.py` with zero import breakage (`chat_store.py` reduced from `1,473` to `1,171` LOC).
+- **Built-In Tool Executor Extraction (`backend/router/chat_builtin_tools.py`, `chat_stream_runner.py`):**
+  - Extracted `_handle_remember_shortcut()`, `_execute_media_tool()`, `_execute_workspace_agent_tool()`, and `execute_chat_tool_call()` (`ToolExecOutcome`) into `backend/router/chat_builtin_tools.py` (`chat_stream_runner.py` reduced from `1,271` to `903` LOC).
+
 ## [0.40.7] - 2026-12-07
 
 ### Performance Optimizations & Code Cleanups

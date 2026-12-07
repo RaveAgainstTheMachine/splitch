@@ -6,7 +6,6 @@ import asyncio
 import contextlib
 import json
 import os
-import secrets
 import time
 import uuid
 from collections.abc import AsyncGenerator
@@ -16,16 +15,20 @@ from typing import Any
 import httpx
 from fastapi import HTTPException
 
-from backend.router.chat_context import (
-    MEMORY_TOOL_NAMES,
-    execute_discovery_tool,
-    execute_memory_tool,
-    norm_ws_key,
-    prepare_chat_turn,
-    run_compaction,
+from backend.router.chat_builtin_tools import (  # noqa: F401
+    ToolExecOutcome,
+    _execute_media_tool,
+    _execute_workspace_agent_tool,
+    _handle_remember_shortcut,
+    execute_chat_tool_call,
 )
 from backend.router.chat_context import (
     adjust_reasoning_effort_on_error as _adjust_reasoning_effort_on_error,
+)
+from backend.router.chat_context import (
+    norm_ws_key,
+    prepare_chat_turn,
+    run_compaction,
 )
 from backend.router.chat_context import (
     requires_tool_approval as _requires_tool_approval,
@@ -33,7 +36,6 @@ from backend.router.chat_context import (
 from backend.router.chat_context import (
     sse_event as _sse,
 )
-from backend.router.chat_mcp import call_mcp_tool as _call_mcp_tool
 from backend.router.chat_mcp import resolve_exec_node
 from backend.router.chat_store import APPROVAL_REQUIRED_TOOLS, ChatStore
 from backend.router.media_api import MediaService
@@ -42,173 +44,14 @@ from backend.router.memory_store import MemoryStore
 from backend.router.policy import estimate_node_model_vram_mb, resolve_route
 from backend.router.swarm import SwarmManager
 from backend.router.telemetry import ClusterState
-from backend.router.web_search import execute_web_fetch, execute_web_search
 from backend.shared.models import (
-    AgentStepItem,
     ChatMessageRecord,
     ChatSendRequest,
     ConversationSummary,
-    MediaGenerateRequest,
-    MemoryCreateRequest,
     SwarmRunRecord,
     TraceEntry,
 )
-from backend.shared.secrets import sign_tool_approval_ed25519
-from backend.shared.security import sign_tool_approval
 from backend.shared.tasks import spawn_bg
-
-
-async def _handle_remember_shortcut(
-    *,
-    conv_id: str,
-    conv: ConversationSummary,
-    stripped_req: str,
-    store: ChatStore,
-    mem_store: MemoryStore,
-) -> list[bytes]:
-    """Handle `/remember <fact>` (or `/remember global <fact>`) without hitting an LLM."""
-    fact_raw = stripped_req[len("/remember") :].strip()
-    scope = f"project:{norm_ws_key(conv.workspace_subpath)}"
-    if fact_raw.lower().startswith("global "):
-        scope = "global"
-        fact_raw = fact_raw[7:].strip()
-    if conv.memory_mode != "read_write":
-        reply_txt = f"Memory is currently `{conv.memory_mode}` for this conversation."
-    elif not fact_raw:
-        reply_txt = "Usage: `/remember <fact>` (or `/remember global <fact>`)."
-    else:
-        try:
-            rec = await asyncio.to_thread(
-                mem_store.add_memory,
-                MemoryCreateRequest(scope=scope, kind="core", content=fact_raw, importance=0.85),
-                source_conv_id=conv_id,
-            )
-            reply_txt = f"Remembered in `{rec.scope}` (`core`, id `{rec.id}`): {rec.content}"
-        except ValueError as exc:
-            reply_txt = f"Could not save memory: {exc}"
-    asst_msg = ChatMessageRecord(
-        id=uuid.uuid4().hex[:12],
-        conversation_id=conv_id,
-        role="assistant",
-        content=reply_txt,
-        meta={"memory_shortcut": True},
-        created_at=time.time(),
-    )
-    await asyncio.to_thread(store.add_message, asst_msg)
-    return [_sse("token", {"text": reply_txt}), _sse("done", {"message": asst_msg.model_dump()})]
-
-
-async def _execute_media_tool(
-    *,
-    t_name: str,
-    parsed_args: dict[str, Any],
-    media_service: MediaService | None,
-) -> tuple[bool, str, str | None, str | None]:
-    """Execute `generate_image` or `generate_video` via MediaService."""
-    if media_service is None:
-        return False, "Media generation service is not configured.", None, None
-    is_vid = t_name == "generate_video"
-    try:
-        eng_arg = parsed_args.get("engine")
-        jev_task_arg = parsed_args.get("jeveration_task")
-        m_job = await media_service.generate_sync(
-            MediaGenerateRequest(
-                kind="video" if is_vid else "image",
-                prompt=str(parsed_args.get("prompt", "")),
-                negative_prompt=str(parsed_args.get("negative_prompt", "")),
-                model=str(parsed_args.get("model", "")),
-                engine=str(eng_arg) if eng_arg else None,  # type: ignore[arg-type]
-                jeveration_task=str(jev_task_arg) if jev_task_arg else None,  # type: ignore[arg-type]
-                width=int(parsed_args.get("width") or (768 if is_vid else 1024)),
-                height=int(parsed_args.get("height") or (512 if is_vid else 1024)),
-                steps=int(parsed_args.get("steps") or 20),
-                frames=int(parsed_args.get("frames") or 16),
-                fps=int(parsed_args.get("fps") or 8),
-            )
-        )
-        if m_job.status == "completed" and m_job.file_url:
-            out = json.dumps(
-                {
-                    "ok": True,
-                    "kind": m_job.kind,
-                    "url": m_job.file_url,
-                    "node": m_job.node_id,
-                    "engine": m_job.media_engine,
-                    "model": m_job.model,
-                    "seed": m_job.seed,
-                    "size": f"{m_job.width}x{m_job.height}",
-                    "duration_ms": m_job.duration_ms,
-                }
-            )
-            return True, out, m_job.file_url, m_job.kind
-        return False, f"Media generation failed: {m_job.error or 'unknown error'}", None, None
-    except HTTPException as exc:
-        return False, f"Media generation unavailable: {exc.detail}", None, None
-    except (httpx.HTTPError, OSError, RuntimeError, ValueError, TypeError) as exc:
-        return False, f"Media generation error: {exc}", None, None
-
-
-async def _execute_workspace_agent_tool(
-    *,
-    cluster: ClusterState,
-    active_conv: ConversationSummary,
-    conv: ConversationSummary,
-    t_name: str,
-    parsed_args: dict[str, Any],
-) -> tuple[bool, str, str | None, dict[str, Any] | None, str | None]:
-    """Sign and dispatch a workspace tool call to the target splitch-agent node."""
-    exec_node = resolve_exec_node(cluster, active_conv.exec_node)
-    if not exec_node or not exec_node.online:
-        return False, f"Execution node '{conv.exec_node or 'auto'}' is offline.", None, None, None
-    try:
-        approval_nonce = secrets.token_hex(8)
-        tool_headers: dict[str, str] = {
-            "X-Splitch-Router-Approved": "1",
-            "X-Splitch-Approval-Nonce": approval_nonce,
-        }
-        if cluster.router_private_key is not None:
-            ts_hdr, sig_hdr = sign_tool_approval_ed25519(
-                cluster.router_private_key,
-                t_name,
-                parsed_args,
-                conv.workspace_subpath,
-                nonce=approval_nonce,
-            )
-            tool_headers["X-Splitch-Approval-Ts"] = ts_hdr
-            tool_headers["X-Splitch-Approval-Sig"] = sig_hdr
-        elif cluster.agent_token:
-            ts_hdr, sig_hdr = sign_tool_approval(
-                cluster.agent_token,
-                t_name,
-                parsed_args,
-                conv.workspace_subpath,
-                nonce=approval_nonce,
-            )
-            tool_headers["X-Splitch-Approval-Ts"] = ts_hdr
-            tool_headers["X-Splitch-Approval-Sig"] = sig_hdr
-        async with cluster.agent_http(timeout=25.0) as http:
-            r = await http.post(
-                f"{exec_node.agent_url}/tools/execute",
-                headers=tool_headers,
-                timeout=25.0,
-                json={
-                    "tool": t_name,
-                    "arguments": parsed_args,
-                    "workspace_subpath": conv.workspace_subpath,
-                },
-            )
-            if r.status_code == 200:
-                body = r.json()
-                return (
-                    bool(body.get("ok", False)),
-                    str(body.get("output", "")),
-                    body.get("diff"),
-                    body.get("verification"),
-                    body.get("sandbox"),
-                )
-            return False, f"HTTP {r.status_code}: {r.text[:300]}", None, None, None
-    except httpx.HTTPError as exc:
-        return False, f"Agent tool call failed: {exc}", None, None, None
 
 
 async def stream_chat_events(
@@ -886,250 +729,39 @@ async def stream_chat_events(
                         pending_approvals.pop(approval_id, None)
 
                 tool_diff: str | None = None
-                tool_verification: dict | None = None
-                tool_sandbox: str | None = None
-                tool_media_url: str | None = None
-                tool_media_kind: str | None = None
-                if not approved:
-                    tool_output = "Tool execution denied by user."
-                    tool_ok = False
-                elif (
-                    active_conv.agent_mode == "plan"
-                    and t_name in APPROVAL_REQUIRED_TOOLS
+                outcome = ToolExecOutcome(active_swarm_run=active_swarm_run)
+                async for pkt in execute_chat_tool_call(
+                    t_name=t_name,
+                    parsed_args=parsed_args,
+                    approved=approved,
+                    conv_id=conv_id,
+                    conv=conv,
+                    active_conv=active_conv,
+                    cluster=cluster,
+                    store=store,
+                    mem_store=mem_store,
+                    swarm_mgr=swarm_mgr,
+                    media_service=media_service,
+                    data_dir=data_dir,
+                    skills_dir=skills_dir,
+                    eff_skills=eff_skills,
+                    mcp_map=mcp_map,
+                    mcp_tools_only=mcp_tools_only,
+                    exec_node=exec_node,
+                    drain_swarm=_drain_swarm,
+                    outcome=outcome,
                 ):
-                    tool_ok = False
-                    tool_output = (
-                        f"Tool '{t_name}' is disabled in Plan Mode (read-only). "
-                        "Switch to Build Mode or call write_artifact(kind='plan', request_approval=True)."
-                    )
-                elif t_name == "web_search":
-                    tool_ok, tool_output = await execute_web_search(
-                        str(parsed_args.get("query", "")),
-                        int(parsed_args.get("max_results") or 6),
-                    )
-                elif t_name == "web_fetch":
-                    tool_ok, tool_output = await execute_web_fetch(
-                        str(parsed_args.get("url", ""))
-                    )
-                elif t_name in MEMORY_TOOL_NAMES:
-                    tool_ok, tool_output = await execute_memory_tool(
-                        t_name,
-                        parsed_args,
-                        memory_store=mem_store,
-                        conv=active_conv,
-                        ws_key=norm_ws_key(active_conv.workspace_subpath),
-                        cluster=cluster,
-                    )
-                elif t_name in ("suggest_mcp", "suggest_skill"):
-                    try:
-                        tool_ok, tool_output = await execute_discovery_tool(
-                            t_name,
-                            parsed_args,
-                            data_dir=data_dir,
-                            skills_dir=skills_dir,
-                            mcp_map=mcp_map,
-                            eff_skills=eff_skills,
-                        )
-                    except Exception as exc:  # noqa: BLE001
-                        tool_ok = False
-                        tool_output = f"Discovery tool error ({t_name}): {exc}"
-                elif t_name == "write_artifact":
-                    raw_content = str(parsed_args.get("content") or "")
-                    if not raw_content.strip():
-                        tool_ok = False
-                        tool_output = "Artifact content cannot be empty."
-                    else:
-                        req_approval = bool(parsed_args.get("request_approval", False))
-                        art = await asyncio.to_thread(
-                            store.upsert_artifact,
-                            conversation_id=conv_id,
-                            slug=str(parsed_args.get("slug") or "artifact.md"),
-                            title=str(parsed_args.get("title") or "Artifact"),
-                            kind=str(parsed_args.get("kind") or "report"),
-                            content=raw_content,
-                            summary=str(parsed_args.get("summary") or ""),
-                            status=("awaiting_approval" if req_approval else "draft"),
-                        )
-                        yield _sse("artifact_updated", art.model_dump(mode="json"))
-                        tool_ok = True
-                        tool_output = json.dumps(
-                            {
-                                "ok": True,
-                                "id": art.id,
-                                "slug": art.slug,
-                                "version": art.current_version,
-                                "status": art.status,
-                            }
-                        )
-                        if req_approval:
-                            pause_after_round = True
-                elif t_name == "update_steps":
-                    raw_steps = parsed_args.get("steps")
-                    if not isinstance(raw_steps, list):
-                        tool_ok = False
-                        tool_output = "Missing 'steps' list for update_steps."
-                    else:
-                        step_items = [
-                            AgentStepItem.model_validate(s)
-                            for s in raw_steps
-                            if isinstance(s, dict) and str(s.get("title") or "").strip()
-                        ][:12]
-                        await asyncio.to_thread(
-                            store.update_conversation_steps, conv_id, step_items
-                        )
-                        yield _sse(
-                            "steps_updated",
-                            {
-                                "conversation_id": conv_id,
-                                "steps": [s.model_dump() for s in step_items],
-                            },
-                        )
-                        tool_ok = True
-                        tool_output = json.dumps({"ok": True, "count": len(step_items)})
-                elif t_name == "spawn_agent":
-                    if not active_conv.swarm_enabled:
-                        tool_ok = False
-                        tool_output = "Swarm orchestration is disabled for this conversation."
-                    else:
-                        if active_swarm_run is None:
-                            active_swarm_run = await swarm_mgr.start_run(active_conv)
-                            for pkt in _drain_swarm(active_swarm_run.id):
-                                yield pkt
-                        w_agent = await swarm_mgr.spawn_worker(
-                            run_id=active_swarm_run.id,
-                            conv=active_conv,
-                            role=str(parsed_args.get("role") or "Worker"),
-                            task=str(parsed_args.get("task") or ""),
-                            model=str(parsed_args.get("model") or "auto"),
-                            node_id=str(parsed_args.get("node_id") or ""),
-                            readonly=bool(parsed_args.get("readonly", True)),
-                            workspace_mode=(
-                                "worktree"
-                                if parsed_args.get("workspace_mode") == "worktree"
-                                else "shared"
-                            ),
-                            depends_on=[
-                                str(d)
-                                for d in (parsed_args.get("depends_on") or [])
-                                if str(d).strip()
-                            ],
-                            keep_alive=bool(parsed_args.get("keep_alive", False)),
-                            mcp_map=mcp_map,
-                            mcp_tools=mcp_tools_only,
-                        )
-                        for pkt in _drain_swarm(active_swarm_run.id):
-                            yield pkt
-                        tool_ok = True
-                        tool_output = json.dumps(
-                            {
-                                "ok": True,
-                                "run_id": active_swarm_run.id,
-                                "agent_id": w_agent.id,
-                                "role": w_agent.role,
-                                "status": w_agent.status,
-                            }
-                        )
-                elif t_name == "wait_agents":
-                    if active_swarm_run is None:
-                        tool_ok = False
-                        tool_output = "No active swarm run in this turn."
-                    else:
-                        raw_ids = parsed_args.get("agent_ids")
-                        id_list = [str(x) for x in raw_ids] if isinstance(raw_ids, list) else None
-                        timeout_s = float(parsed_args.get("timeout_s") or 180.0)
-                        wait_task = asyncio.create_task(
-                            swarm_mgr.wait_agents(
-                                active_swarm_run.id, agent_ids=id_list, timeout_s=timeout_s
-                            )
-                        )
-                        q_swarm = swarm_mgr.get_queue(active_swarm_run.id)
-                        while not wait_task.done():
-                            try:
-                                ev, pl = await asyncio.wait_for(q_swarm.get(), timeout=0.15)
-                                yield _sse(ev, pl)
-                            except TimeoutError:
-                                continue
-                        for pkt in _drain_swarm(active_swarm_run.id):
-                            yield pkt
-                        finished_agents = await wait_task
-                        tool_ok = True
-                        tool_output = json.dumps(
-                            [
-                                {
-                                    "agent_id": a.id,
-                                    "role": a.role,
-                                    "status": a.status,
-                                    "node_id": a.node_id,
-                                    "model": a.model,
-                                    "result": a.result,
-                                    "error": a.error,
-                                }
-                                for a in finished_agents
-                            ]
-                        )
-                elif t_name == "list_agents":
-                    if active_swarm_run is None:
-                        tool_ok = True
-                        tool_output = "[]"
-                    else:
-                        cur_agents = await asyncio.to_thread(
-                            store.list_swarm_agents, active_swarm_run.id
-                        )
-                        tool_ok = True
-                        tool_output = json.dumps([a.model_dump() for a in cur_agents])
-                elif t_name == "cancel_agent":
-                    aid = str(parsed_args.get("agent_id") or "")
-                    c_agent = await swarm_mgr.cancel_agent(aid)
-                    if active_swarm_run is not None:
-                        for pkt in _drain_swarm(active_swarm_run.id):
-                            yield pkt
-                    tool_ok = c_agent is not None
-                    tool_output = (
-                        json.dumps({"ok": True, "agent_id": aid, "status": c_agent.status})
-                        if c_agent
-                        else f"Swarm agent '{aid}' not found."
-                    )
-                elif t_name in ("generate_image", "generate_video"):
-                    tool_ok, tool_output, tool_media_url, tool_media_kind = (
-                        await _execute_media_tool(
-                            t_name=t_name,
-                            parsed_args=parsed_args,
-                            media_service=media_service,
-                        )
-                    )
-                elif t_name.startswith("mcp__"):
-                    parts = t_name.split("__", 2)
-                    srv_id = parts[1] if len(parts) == 3 else ""
-                    real_tool = parts[2] if len(parts) == 3 else t_name
-                    srv_cfg = mcp_map.get(srv_id)
-                    if not srv_cfg:
-                        tool_output = f"MCP server '{srv_id}' not enabled for this chat."
-                        tool_ok = False
-                    else:
-                        tool_output = await _call_mcp_tool(
-                            srv_cfg,
-                            real_tool,
-                            parsed_args,
-                            active_conv.workspace_subpath,
-                            vault=cluster.vault,
-                            exec_node=exec_node,
-                            cluster=cluster,
-                        )
-                        tool_ok = not tool_output.startswith("MCP error:")
-                else:
-                    (
-                        tool_ok,
-                        tool_output,
-                        tool_diff,
-                        tool_verification,
-                        tool_sandbox,
-                    ) = await _execute_workspace_agent_tool(
-                        cluster=cluster,
-                        active_conv=active_conv,
-                        conv=conv,
-                        t_name=t_name,
-                        parsed_args=parsed_args,
-                    )
+                    yield pkt
+                active_swarm_run = outcome.active_swarm_run
+                if outcome.pause_after_round:
+                    pause_after_round = True
+                tool_ok = outcome.ok
+                tool_output = outcome.output
+                tool_diff = outcome.diff
+                tool_verification = outcome.verification
+                tool_sandbox = outcome.sandbox
+                tool_media_url = outcome.media_url
+                tool_media_kind = outcome.media_kind
 
                 if not tool_ok and any(
                     kw in tool_output.lower()
