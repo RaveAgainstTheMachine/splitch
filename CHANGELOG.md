@@ -3,6 +3,16 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.40.10] - 2026-12-07
+
+### Frontend Tab Component Decomposition (Phase 3)
+- **`ModelsTab.tsx` Decomposition (`dashboard/src/components/models/`):**
+  - Extracted pure formatters (`modelFormatters.ts`, `117` LOC), Hugging Face catalog & repository inspector (`HfCatalogPane.tsx`, `791` LOC), active downloads dock (`DownloadsDock.tsx`, `192` LOC), and alias dialogs (`AliasDialogs.tsx`, `218` LOC), reducing `ModelsTab.tsx` from `1,942` to `936` LOC.
+- **`MediaTab.tsx` Decomposition (`dashboard/src/components/media/`):**
+  - Extracted presets/constants (`mediaConstants.ts`, `106` LOC), engine & model manager drawer (`MediaEngineDrawer.tsx`, `622` LOC), and gallery/lightbox viewer (`MediaGalleryPane.tsx`, `256` LOC), reducing `MediaTab.tsx` from `1,847` to `1,021` LOC.
+- **`McpTab.tsx` Decomposition (`dashboard/src/components/mcp/`):**
+  - Extracted built-in presets (`mcpPresets.ts`, `172` LOC), MCP catalog/registry search pane (`McpRegistryPane.tsx`, `217` LOC), and multi-mode config dialog (`McpConfigDialog.tsx`, `505` LOC), reducing `McpTab.tsx` from `1,489` to `730` LOC.
+
 ## [0.40.9] - 2026-12-07
 
 ### Frontend `ChatTab.tsx` & `chat.css` Decomposition (Phase 2)
