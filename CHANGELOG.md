@@ -3,6 +3,15 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.40.3] - 2026-12-07
+
+### Backend Structural Modularity (Batch 3)
+- **Modular Schemas Package (`backend/shared/models/`):**
+  - Split monolithic `backend/shared/models.py` (`1,663` LOC) into domain sub-modules (`telemetry.py`, `chat.py`, `media.py`, `strata.py`, `platform.py`) re-exported in `__init__.py` with zero import breakage.
+- **Agent & Chat Router Decomposition (`backend/agent/engine_config_routes.py`, `backend/router/chat_stream_runner.py`):**
+  - Extracted engine runtime config & storage routes (`GET/POST /engine/runtime-config`, `GET /files/storage/usage`, `POST /files/storage/clean-cache`) into `backend/agent/engine_config_routes.py`.
+  - Extracted SSE chat streaming, tool-round orchestration, and HITL approval runner into `backend/router/chat_stream_runner.py` (`chat_api.py` reduced from `1,738` to `602` LOC).
+
 ## [0.40.2] - 2026-12-06
 
 ### Frontend Bundle Code-Splitting & ChatTab Decomposition (Batch 2)

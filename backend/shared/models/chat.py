@@ -1,0 +1,417 @@
+"""Chat, artifacts, memory, swarm, and rules audit schemas."""
+
+from __future__ import annotations
+
+import time
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+
+class AgentStepItem(BaseModel):
+    title: str
+    status: Literal["pending", "in_progress", "done", "skipped", "failed"] = "pending"
+
+
+ArtifactKind = Literal["plan", "report", "diagram", "html", "code"]
+ArtifactStatus = Literal["draft", "awaiting_approval", "approved", "superseded"]
+AgentMode = Literal["plan", "build"]
+
+
+class ArtifactRecord(BaseModel):
+    id: str
+    conversation_id: str
+    slug: str
+    title: str
+    kind: ArtifactKind = "report"
+    status: ArtifactStatus = "draft"
+    current_version: int = 1
+    content: str
+    summary: str = ""
+    created_at: float
+    updated_at: float
+
+
+class ArtifactVersionRecord(BaseModel):
+    id: str
+    artifact_id: str
+    version: int
+    content: str
+    change_note: str = ""
+    created_at: float
+
+
+class ArtifactUpdateRequest(BaseModel):
+    title: str | None = None
+    content: str | None = None
+    summary: str | None = None
+    change_note: str = "Manual edit"
+
+
+class ArtifactApproveRequest(BaseModel):
+    execute: bool = True
+
+
+class ArtifactCommentRequest(BaseModel):
+    comment: str
+    line_range: str = ""
+
+
+class ConversationSummary(BaseModel):
+    id: str
+    title: str
+    model: str = "auto"
+    exec_node: str = ""
+    workspace_subpath: str = ""
+    tools_enabled: bool = True
+    web_search_enabled: bool = False
+    swarm_enabled: bool = False
+    auto_approve: bool = False
+    auto_compact: bool = True
+    memory_mode: Literal["off", "read_only", "read_write"] = "read_write"
+    agent_mode: AgentMode = "build"
+    steps: list[AgentStepItem] = Field(default_factory=list)
+    pinned: bool = False
+    compacted_summary: str = ""
+    compacted_through_ts: float = 0.0
+    enabled_skills: list[str] = Field(default_factory=list)
+    enabled_mcps: list[str] = Field(default_factory=list)
+    system_prompt: str = ""
+    deleted_at: float | None = None
+    created_at: float
+    updated_at: float
+
+
+class ConversationCreate(BaseModel):
+    title: str = "New Chat"
+    model: str = "auto"
+    exec_node: str = ""
+    workspace_subpath: str = ""
+    tools_enabled: bool = True
+    web_search_enabled: bool = False
+    swarm_enabled: bool | None = None
+    auto_approve: bool = False
+    auto_compact: bool = True
+    memory_mode: Literal["off", "read_only", "read_write"] = "read_write"
+    agent_mode: AgentMode = "build"
+    pinned: bool = False
+    enabled_skills: list[str] = Field(default_factory=list)
+    enabled_mcps: list[str] = Field(default_factory=list)
+    system_prompt: str = ""
+
+
+class WorkspaceDirListing(BaseModel):
+    root: str
+    subpath: str
+    parent: str | None = None
+    dirs: list[str] = Field(default_factory=list)
+
+
+class ConversationUpdate(BaseModel):
+    title: str | None = None
+    model: str | None = None
+    exec_node: str | None = None
+    workspace_subpath: str | None = None
+    tools_enabled: bool | None = None
+    web_search_enabled: bool | None = None
+    swarm_enabled: bool | None = None
+    auto_approve: bool | None = None
+    auto_compact: bool | None = None
+    memory_mode: Literal["off", "read_only", "read_write"] | None = None
+    agent_mode: AgentMode | None = None
+    steps: list[AgentStepItem] | None = None
+    pinned: bool | None = None
+    enabled_skills: list[str] | None = None
+    enabled_mcps: list[str] | None = None
+    system_prompt: str | None = None
+
+
+class CompactResponse(BaseModel):
+    ok: bool = True
+    compacted: bool = False
+    compacted_messages: int = 0
+    kept_messages: int = 0
+    summary: str = ""
+    compacted_through_ts: float = 0.0
+    estimated_tokens_before: int = 0
+    estimated_tokens_after: int = 0
+    detail: str | None = None
+
+
+MemoryKind = Literal["core", "fact", "decision", "gotcha", "preference"]
+MemoryMode = Literal["off", "read_only", "read_write"]
+MemorySource = Literal["user", "agent", "auto_distill"]
+
+
+class MemoryRecord(BaseModel):
+    id: str
+    scope: str = "global"
+    kind: MemoryKind = "fact"
+    source: MemorySource = "user"
+    content: str
+    tags: list[str] = Field(default_factory=list)
+    file_refs: list[str] = Field(default_factory=list)
+    source_conv_id: str = ""
+    importance: float = 0.5
+    confidence: float = 1.0
+    hit_count: int = 0
+    created_at: float
+    updated_at: float
+    last_accessed_at: float
+
+
+class MemoryCreateRequest(BaseModel):
+    scope: str = "global"
+    kind: MemoryKind = "fact"
+    source: MemorySource = "user"
+    content: str
+    tags: list[str] = Field(default_factory=list)
+    file_refs: list[str] = Field(default_factory=list)
+    importance: float = 0.5
+    confidence: float = 1.0
+
+
+class MemoryUpdateRequest(BaseModel):
+    scope: str | None = None
+    kind: MemoryKind | None = None
+    content: str | None = None
+    tags: list[str] | None = None
+    file_refs: list[str] | None = None
+    importance: float | None = None
+
+
+class MemorySearchResponse(BaseModel):
+    query: str = ""
+    items: list[MemoryRecord] = Field(default_factory=list)
+
+
+class ConversationBulkRequest(BaseModel):
+    ids: list[str] = Field(default_factory=list, min_length=1, max_length=500)
+
+
+class ConversationBulkResponse(BaseModel):
+    ok: bool = True
+    affected_count: int = 0
+    ids: list[str] = Field(default_factory=list)
+
+
+class ChatMessageRecord(BaseModel):
+    id: str
+    conversation_id: str
+    role: Literal["user", "assistant", "tool"]
+    content: str = ""
+    reasoning: str = ""
+    images: list[str] = Field(default_factory=list)
+    tool_calls: list[dict] = Field(default_factory=list)
+    tool_call_id: str | None = None
+    tool_name: str | None = None
+    meta: dict = Field(default_factory=dict)
+    created_at: float
+
+
+class ChatMentionRef(BaseModel):
+    kind: Literal["file", "artifact", "worker", "git_diff", "git_status"]
+    value: str
+    label: str = ""
+
+
+class ChatSendRequest(BaseModel):
+    content: str
+    images: list[str] = Field(default_factory=list)
+    mentions: list[ChatMentionRef] = Field(default_factory=list)
+    invoke_skills: list[str] = Field(default_factory=list)
+    temperature: float | None = Field(default=None, ge=0.0, le=2.0)
+    top_p: float | None = Field(default=None, ge=0.0, le=1.0)
+    top_k: int | None = Field(default=None, ge=0, le=500)
+    min_p: float | None = Field(default=None, ge=0.0, le=1.0)
+    repeat_penalty: float | None = Field(default=None, ge=0.5, le=2.5)
+    max_tokens: int | None = Field(default=None, ge=1, le=262144)
+    seed: int | None = None
+    stop: list[str] | None = None
+    reasoning_effort: Literal["off", "low", "medium", "high", "xhigh"] | None = None
+    enable_thinking: bool | None = None
+
+
+class ApprovalDecision(BaseModel):
+    approved: bool
+
+
+SwarmAgentStatus = Literal[
+    "queued", "running", "waiting", "blocked", "waiting_approval", "done", "error", "cancelled"
+]
+SwarmBoardPostKind = Literal["update", "artifact", "decision", "blocker", "handoff"]
+WorkspaceMode = Literal["shared", "worktree"]
+
+
+class SwarmAgentRecord(BaseModel):
+    id: str
+    run_id: str
+    conversation_id: str
+    role: str
+    task: str
+    model: str = "auto"
+    node_id: str = ""
+    readonly: bool = True
+    workspace_mode: WorkspaceMode = "shared"
+    worktree_subpath: str = ""
+    depends_on: list[str] = Field(default_factory=list)
+    held_locks: list[str] = Field(default_factory=list)
+    status: SwarmAgentStatus = "queued"
+    round: int = 0
+    max_rounds: int = 8
+    phase: str = "queued"
+    active_tool: str | None = None
+    result: str = ""
+    error: str | None = None
+    tokens_per_sec: float | None = None
+    created_at: float
+    updated_at: float
+
+
+class WorktreeCreateRequest(BaseModel):
+    subpath: str = ""
+    agent_id: str
+    run_id: str = ""
+
+
+class WorktreeMergeRequest(BaseModel):
+    subpath: str = ""
+    agent_id: str
+    strategy: Literal["ff", "squash"] = "squash"
+
+
+class WorktreeFileDelta(BaseModel):
+    path: str
+    status: str = "M"
+    additions: int = 0
+    deletions: int = 0
+
+
+class WorktreeDiffResponse(BaseModel):
+    ok: bool = True
+    agent_id: str = ""
+    worktree_subpath: str = ""
+    branch: str = ""
+    files: list[WorktreeFileDelta] = Field(default_factory=list)
+    diff: str = ""
+    detail: str = ""
+
+
+class WorktreeActionResponse(BaseModel):
+    ok: bool = True
+    agent_id: str = ""
+    worktree_subpath: str = ""
+    branch: str = ""
+    conflicts: list[str] = Field(default_factory=list)
+    detail: str = ""
+
+
+class SwarmWorktreeSummaryItem(BaseModel):
+    agent_id: str
+    role: str
+    node_id: str = ""
+    worktree_subpath: str = ""
+    branch: str = ""
+    files: list[WorktreeFileDelta] = Field(default_factory=list)
+    diff: str = ""
+    overlaps: list[str] = Field(default_factory=list)
+
+
+class SwarmWorktreeSummaryResponse(BaseModel):
+    run_id: str
+    items: list[SwarmWorktreeSummaryItem] = Field(default_factory=list)
+
+
+class SwarmBoardPost(BaseModel):
+    id: str
+    run_id: str
+    author_id: str
+    author_role: str
+    kind: SwarmBoardPostKind = "update"
+    mentions: list[str] = Field(default_factory=list)
+    content: str
+    created_at: float
+
+
+class SwarmBoardPostCreate(BaseModel):
+    content: str
+    kind: SwarmBoardPostKind = "update"
+    mentions: list[str] = Field(default_factory=list)
+
+
+class SwarmAgentSteerRequest(BaseModel):
+    content: str
+
+
+class SwarmRunRecord(BaseModel):
+    id: str
+    conversation_id: str
+    status: Literal["running", "done", "error", "cancelled"] = "running"
+    agents: list[SwarmAgentRecord] = Field(default_factory=list)
+    created_at: float
+    updated_at: float
+
+
+class SwarmWorkerMessage(BaseModel):
+    id: str
+    agent_id: str
+    role: Literal["user", "assistant", "tool"]
+    content: str = ""
+    reasoning: str = ""
+    tool_calls: list[dict] = Field(default_factory=list)
+    tool_call_id: str | None = None
+    tool_name: str | None = None
+    meta: dict = Field(default_factory=dict)
+    created_at: float
+
+
+# ── Image & Video Generation (Unified Media Plane) ───────────────────────────
+
+
+
+class PromptPersona(BaseModel):
+    id: str = Field(..., min_length=1, max_length=64)
+    name: str = Field(..., min_length=1, max_length=80)
+    prompt: str = Field(default="", max_length=16000)
+
+
+class ChatRulesConfig(BaseModel):
+    global_rules: str = Field(default="", max_length=16000)
+    personas: list[PromptPersona] = Field(default_factory=list)
+
+
+class RuleSourceInfo(BaseModel):
+    id: str
+    label: str
+    scope: Literal["global", "workspace", "session"]
+    tokens: int = 0
+    sha256_short: str = ""
+    preview: str = ""
+
+
+class GuardrailCheckInfo(BaseModel):
+    id: str
+    label: str
+    enforced: bool
+    detail: str = ""
+
+
+class RulesAuditSnapshot(BaseModel):
+    sources: list[RuleSourceInfo] = Field(default_factory=list)
+    guardrails: list[GuardrailCheckInfo] = Field(default_factory=list)
+    total_rule_tokens: int = 0
+    blocked_count: int = 0
+    verified_edits: int = 0
+    checked_at: float = Field(default_factory=time.time)
+
+
+class AgentsMdPayload(BaseModel):
+    content: str = ""
+    exists: bool = True
+    path: str = "AGENTS.md"
+
+
+class AgentsMdWriteRequest(BaseModel):
+    subpath: str = ""
+    content: str = Field(default="", max_length=256000)
+
