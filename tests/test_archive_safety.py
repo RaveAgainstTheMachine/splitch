@@ -257,3 +257,129 @@ def test_strata_manager_zip_traversal_rejected(tmp_path: Path, monkeypatch: pyte
     assert res.ok is False
     assert "Unsafe archive member path" in (res.error or "")
     assert not list((tmp_path / "data").rglob("escape.txt"))
+
+
+def test_max_members_enforced(tmp_path: Path) -> None:
+    tar_arc = _tar(
+        tmp_path / "many.tar.gz",
+        [_file("a", b"1"), _file("b", b"2"), _file("c", b"3")],
+    )
+    out = tmp_path / "out"
+    out.mkdir()
+    with pytest.raises(ValueError, match="maximum member count"):
+        safe_extract_archive(tar_arc, out, max_members=2)
+
+    zip_arc = tmp_path / "many.zip"
+    with zipfile.ZipFile(zip_arc, "w") as zf:
+        zf.writestr("a", b"1")
+        zf.writestr("b", b"2")
+        zf.writestr("c", b"3")
+    with pytest.raises(ValueError, match="maximum member count"):
+        safe_extract_archive(zip_arc, out, max_members=2)
+
+
+def test_max_file_bytes_enforced(tmp_path: Path) -> None:
+    tar_arc = _tar(tmp_path / "big_file.tar.gz", [_file("huge.bin", b"a" * 64)])
+    out = tmp_path / "out"
+    out.mkdir()
+    with pytest.raises(ValueError, match="maximum file size"):
+        safe_extract_archive(tar_arc, out, max_file_bytes=50)
+
+    zip_arc = tmp_path / "big_file.zip"
+    with zipfile.ZipFile(zip_arc, "w") as zf:
+        zf.writestr("huge.bin", b"a" * 64)
+    with pytest.raises(ValueError, match="maximum file size"):
+        safe_extract_archive(zip_arc, out, max_file_bytes=50)
+
+
+def test_max_archive_bytes_enforced(tmp_path: Path) -> None:
+    zip_arc = tmp_path / "oversize_archive.zip"
+    with zipfile.ZipFile(zip_arc, "w") as zf:
+        zf.writestr("small.txt", b"hello world")
+    assert zip_arc.stat().st_size > 10
+    out = tmp_path / "out"
+    out.mkdir()
+    with pytest.raises(ValueError, match="maximum compressed size"):
+        safe_extract_archive(zip_arc, out, max_archive_bytes=10)
+
+
+def test_case_insensitive_collision_rejected(tmp_path: Path) -> None:
+    tar_arc = _tar(
+        tmp_path / "collide.tar.gz",
+        [_file("Bin/Tool", b"one"), _file("bin/tool", b"two")],
+    )
+    out = tmp_path / "out"
+    out.mkdir()
+    with pytest.raises(ValueError, match="case-colliding"):
+        safe_extract_archive(tar_arc, out)
+
+    zip_arc = tmp_path / "collide.zip"
+    with zipfile.ZipFile(zip_arc, "w") as zf:
+        zf.writestr("Bin/Tool", b"one")
+        zf.writestr("bin/tool", b"two")
+    with pytest.raises(ValueError, match="case-colliding"):
+        safe_extract_archive(zip_arc, out)
+
+
+def test_strata_manager_preserves_existing_install_on_invalid_archive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data_root = tmp_path / "data"
+    monkeypatch.setenv("SPLITCH_DATA_ROOT", str(data_root))
+
+    plat = strata_platform_key() or "linux-x86_64"
+    dest_ver_dir = data_root / "engines" / "strata" / "terminal" / "0.1.99"
+    dest_ver_dir.mkdir(parents=True, exist_ok=True)
+    existing_control = dest_ver_dir / "strata-control"
+    existing_control.write_bytes(b"existing-strata-control-v0.1.99")
+    existing_entry = dest_ver_dir / "strata"
+    existing_entry.write_bytes(b"existing-strata-v0.1.99")
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("README.txt", b"missing entry binary")
+    zip_bytes = buf.getvalue()
+    zip_sha = hashlib.sha256(zip_bytes).hexdigest()
+    manifest_txt = f"{plat} 0.1.99 strata-control-0.1.99-{plat}.zip {zip_sha} {len(zip_bytes)}\n"
+
+    class _FakeResp:
+        def __init__(self, *, text: str = "", data: bytes = b"") -> None:
+            self.text = text
+            self._data = data
+            self.headers = {"content-length": str(len(data))}
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def iter_bytes(self, chunk_size: int = 65536):
+            yield self._data
+
+        def __enter__(self) -> Self:
+            return self
+
+        def __exit__(self, *_args: object) -> bool:
+            return False
+
+    class _FakeClient:
+        def __init__(self, **_kw: object) -> None:
+            pass
+
+        def __enter__(self) -> Self:
+            return self
+
+        def __exit__(self, *_args: object) -> bool:
+            return False
+
+        def get(self, _url: str) -> _FakeResp:
+            return _FakeResp(text=manifest_txt)
+
+        def stream(self, _method: str, _url: str) -> _FakeResp:
+            return _FakeResp(data=zip_bytes)
+
+    monkeypatch.setattr(httpx, "Client", _FakeClient)
+    res = install_or_update_strata(bin_dir=tmp_path / "bin", force=True)
+    assert res.ok is False
+    assert "entry binary not found" in (res.error or "")
+    assert existing_control.read_bytes() == b"existing-strata-control-v0.1.99"
+    assert existing_entry.read_bytes() == b"existing-strata-v0.1.99"
+    assert not [p for p in dest_ver_dir.parent.iterdir() if ".bak-" in p.name]

@@ -9,7 +9,8 @@ import os
 import secrets
 import time
 from collections import deque
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -78,6 +79,21 @@ class AgentEd25519Auth(httpx.Auth):
             for k, v in sig_headers.items():
                 request.headers[k] = v
         yield request
+
+
+@dataclass
+class GpuSlotLease:
+    """Idempotent lease handle for an acquired GPU model slot + VRAM reservation."""
+
+    node: NodeStatus
+    target_model: str
+    cluster: ClusterState
+    released: bool = field(default=False, repr=False)
+
+    def release(self) -> None:
+        if not self.released:
+            self.released = True
+            self.cluster.release_gpu_slot(self.node, self.target_model)
 
 
 class ClusterState:
@@ -161,6 +177,24 @@ class ClusterState:
         else:
             self.active_model_slots[key] = cur - 1
         node.in_flight = max(0, node.in_flight - 1)
+
+    def acquire_gpu_lease(
+        self, node: NodeStatus, target_model: str, est_vram_mb: float = 0.0
+    ) -> GpuSlotLease:
+        """Acquire a GPU slot + VRAM reservation and return an idempotent lease handle."""
+        self.acquire_gpu_slot(node, target_model, est_vram_mb=est_vram_mb)
+        return GpuSlotLease(node=node, target_model=target_model, cluster=self)
+
+    @contextlib.contextmanager
+    def gpu_lease(
+        self, node: NodeStatus, target_model: str, est_vram_mb: float = 0.0
+    ) -> Iterator[GpuSlotLease]:
+        """Context-managed GPU slot lease guaranteeing release on exit."""
+        lease = self.acquire_gpu_lease(node, target_model, est_vram_mb=est_vram_mb)
+        try:
+            yield lease
+        finally:
+            lease.release()
 
     def agent_auth(self) -> httpx.Auth:
         return AgentEd25519Auth(self)

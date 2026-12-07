@@ -3,6 +3,18 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.40.12] - 2026-12-07
+
+### Unified GPU Slot Lease, Archive Resource Limits & Python CI Matrix
+- **Unified GPU Admission & Lease (`backend/router/telemetry.py`, `backend/router/proxy.py`, `backend/router/anthropic_api.py`):**
+  - Added idempotent `GpuSlotLease`, `ClusterState.acquire_gpu_lease()`, and `ClusterState.gpu_lease()` context manager.
+  - Wired OpenAI (`/v1/*`, `/infill`) and Anthropic (`/v1/messages`) gateways to pass `reserved_vram_mb` and `active_model_slots` into `resolve_route()`, preventing concurrent unloaded-model oversubscription and ensuring clean slot/VRAM release across retries, errors, and streams.
+- **Archive Resource Ceilings & Strata Atomic Promotion (`backend/shared/archive.py`, `backend/shared/strata_manager.py`):**
+  - Added `max_members` (`10,000`), `max_file_bytes` (`16 GiB`), `max_archive_bytes` (`16 GiB`), and normalized case-insensitive path collision rejection (`_track_unique_file`) to `safe_extract_archive()`.
+  - Updated `install_or_update_strata()` to validate `_find_extracted_entry(stage_dir)` before modifying the existing version directory and promote via backup-swap rollback.
+- **Failover Documentation & Python Matrix (`.github/workflows/ci.yml`, `README.md`):**
+  - Added `verify-python-matrix` (`3.11`, `3.13`) to GitHub Actions CI and clarified pre-first-chunk failover vs mid-stream termination semantics in `README.md`.
+
 ## [0.40.11] - 2026-12-07
 
 ### Archive Extraction Hardening

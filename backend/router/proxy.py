@@ -13,8 +13,8 @@ import httpx
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
-from backend.router.policy import RouteDecision, resolve_route
-from backend.router.telemetry import ClusterState
+from backend.router.policy import RouteDecision, estimate_node_model_vram_mb, resolve_route
+from backend.router.telemetry import ClusterState, GpuSlotLease
 from backend.shared.models import TraceEntry
 from backend.shared.tasks import spawn_bg
 
@@ -109,6 +109,8 @@ async def forward_inference(
         control=state.control,
         guards=state.config.guards,
         heavy_char_threshold=state.config.router.auto_heavy_char_threshold,
+        reserved_vram_mb=state.reserved_vram_mb,
+        active_model_slots=state.active_model_slots,
     )
     if decision is None:
         raise HTTPException(
@@ -136,6 +138,8 @@ async def forward_inference(
             guards=state.config.guards,
             heavy_char_threshold=state.config.router.auto_heavy_char_threshold,
             exclude_nodes=attempted,
+            reserved_vram_mb=state.reserved_vram_mb,
+            active_model_slots=state.active_model_slots,
         )
         return fb_dec
 
@@ -143,6 +147,7 @@ async def forward_inference(
         client = state.proxy_client
         attempted_nodes: set[str] = set()
         active_decision: RouteDecision = decision
+        active_lease: GpuSlotLease | None = None
         upstream: httpx.Response | None = None
         upstream_iter: AsyncIterator[bytes] | None = None
         first_chunk: bytes | None = None
@@ -157,7 +162,12 @@ async def forward_inference(
                 active_decision = fb_decision
 
             attempted_nodes.add(active_decision.node.node_id)
-            active_decision.node.in_flight += 1
+            est_mb = estimate_node_model_vram_mb(
+                active_decision.node, active_decision.target_model
+            )
+            active_lease = state.acquire_gpu_lease(
+                active_decision.node, active_decision.target_model, est_vram_mb=est_mb
+            )
             outbound_body = {**body, "model": active_decision.target_model}
             target_url, upstream_auth = state.resolve_upstream_target(
                 active_decision, endpoint
@@ -171,9 +181,7 @@ async def forward_inference(
                 if cand_upstream.status_code in (502, 503, 504):
                     if attempt + 1 < max_attempts and _next_decision(attempted_nodes) is not None:
                         await cand_upstream.aclose()
-                        active_decision.node.in_flight = max(
-                            0, active_decision.node.in_flight - 1
-                        )
+                        active_lease.release()
                         continue
                     upstream = cand_upstream
                     upstream_iter = cand_upstream.aiter_bytes()
@@ -193,9 +201,7 @@ async def forward_inference(
                         and _next_decision(attempted_nodes) is not None
                     ):
                         await cand_upstream.aclose()
-                        active_decision.node.in_flight = max(
-                            0, active_decision.node.in_flight - 1
-                        )
+                        active_lease.release()
                         last_exc = httpx.RemoteProtocolError(
                             "Upstream stream closed before first chunk"
                         )
@@ -214,10 +220,12 @@ async def forward_inference(
                 if cand_upstream is not None:
                     with contextlib.suppress(Exception):
                         await cand_upstream.aclose()
-                active_decision.node.in_flight = max(0, active_decision.node.in_flight - 1)
+                active_lease.release()
                 continue
 
         if upstream is None or upstream_iter is None:
+            if active_lease is not None:
+                active_lease.release()
             elapsed_ms = round((time.perf_counter() - started) * 1000.0, 1)
             spawn_bg(
                 state.record_trace(
@@ -244,6 +252,7 @@ async def forward_inference(
         final_upstream = upstream
         final_iter = upstream_iter
         final_decision = active_decision
+        final_lease = active_lease
 
         async def _stream_body() -> AsyncGenerator[bytes, None]:
             ttft_ms: float | None = first_ttft_ms
@@ -265,7 +274,8 @@ async def forward_inference(
             finally:
                 await final_upstream.aclose()
                 final_decision.node.last_splitch_work_ts = time.time()
-                final_decision.node.in_flight = max(0, final_decision.node.in_flight - 1)
+                if final_lease is not None:
+                    final_lease.release()
                 elapsed_ms = round((time.perf_counter() - started) * 1000.0, 1)
                 gen_s = max(0.001, (elapsed_ms - (ttft_ms or 0.0)) / 1000.0)
                 tps = round(approx_tokens / gen_s, 1) if approx_tokens > 0 else None
@@ -317,32 +327,36 @@ async def forward_inference(
             active_decision = fb_decision
 
         attempted_nodes_ns.add(active_decision.node.node_id)
-        active_decision.node.in_flight += 1
-        try:
-            outbound_body = {**body, "model": active_decision.target_model}
-            target_url, upstream_auth = state.resolve_upstream_target(
-                active_decision, endpoint
-            )
-            resp_cand = await state.proxy_client.post(
-                target_url,
-                json=outbound_body,
-                headers=upstream_headers or None,
-                auth=upstream_auth,
-            )
-            if (
-                resp_cand.status_code in (502, 503, 504)
-                and attempt + 1 < max_attempts
-                and _next_decision(attempted_nodes_ns) is not None
-            ):
+        est_mb = estimate_node_model_vram_mb(
+            active_decision.node, active_decision.target_model
+        )
+        with state.gpu_lease(
+            active_decision.node, active_decision.target_model, est_vram_mb=est_mb
+        ):
+            try:
+                outbound_body = {**body, "model": active_decision.target_model}
+                target_url, upstream_auth = state.resolve_upstream_target(
+                    active_decision, endpoint
+                )
+                resp_cand = await state.proxy_client.post(
+                    target_url,
+                    json=outbound_body,
+                    headers=upstream_headers or None,
+                    auth=upstream_auth,
+                )
+                if (
+                    resp_cand.status_code in (502, 503, 504)
+                    and attempt + 1 < max_attempts
+                    and _next_decision(attempted_nodes_ns) is not None
+                ):
+                    continue
+                upstream_ns = resp_cand
+                break
+            except httpx.HTTPError as exc:
+                last_ns_exc = exc
                 continue
-            upstream_ns = resp_cand
-            break
-        except httpx.HTTPError as exc:
-            last_ns_exc = exc
-            continue
-        finally:
-            active_decision.node.last_splitch_work_ts = time.time()
-            active_decision.node.in_flight = max(0, active_decision.node.in_flight - 1)
+            finally:
+                active_decision.node.last_splitch_work_ts = time.time()
 
     if upstream_ns is None:
         elapsed_ms = round((time.perf_counter() - started) * 1000.0, 1)

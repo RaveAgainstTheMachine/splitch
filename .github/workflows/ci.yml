@@ -154,3 +154,29 @@ jobs:
 
       - name: Run cross-platform pytest suite
         run: uv run --no-sync pytest --ignore=tests/test_ui_e2e.py --ignore=tests/test_installer.py -v -o faulthandler_timeout=45 -o faulthandler_exit_on_timeout=true --durations=10
+
+  verify-python-matrix:
+    name: Python ${{ matrix.python-version }} Matrix (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.13"]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up Astral uv
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python ${{ matrix.python-version }}
+        run: uv python install ${{ matrix.python-version }}
+
+      - name: Sync Python dependencies
+        run: uv sync --python ${{ matrix.python-version }}
+
+      - name: Run pytest suite
+        run: uv run --no-sync pytest -q --ignore=tests/test_ui_e2e.py

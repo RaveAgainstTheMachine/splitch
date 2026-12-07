@@ -25,7 +25,12 @@ import httpx
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
-from backend.router.policy import RouteDecision, estimate_prompt_chars, resolve_route
+from backend.router.policy import (
+    RouteDecision,
+    estimate_node_model_vram_mb,
+    estimate_prompt_chars,
+    resolve_route,
+)
 from backend.router.telemetry import ClusterState
 from backend.shared.models import AliasConfig, NodeStatus, TraceEntry
 from backend.shared.tasks import spawn_bg
@@ -349,6 +354,8 @@ async def handle_anthropic_messages(request: Request, state: ClusterState) -> Re
         control=state.control,
         guards=state.config.guards,
         heavy_char_threshold=state.config.router.auto_heavy_char_threshold,
+        reserved_vram_mb=state.reserved_vram_mb,
+        active_model_slots=state.active_model_slots,
     )
     if decision is None:
         raise HTTPException(
@@ -375,15 +382,48 @@ async def handle_anthropic_messages(request: Request, state: ClusterState) -> Re
 
     trace_id = uuid.uuid4().hex[:10]
     started = time.perf_counter()
+    est_mb = estimate_node_model_vram_mb(decision.node, decision.target_model)
 
     if not is_stream:
-        decision.node.in_flight += 1
-        try:
-            upstream = await state.proxy_client.post(
-                target_url, json=oai_payload, auth=upstream_auth
-            )
-            elapsed_ms = round((time.perf_counter() - started) * 1000.0, 1)
-            if upstream.status_code >= 400:
+        with state.gpu_lease(decision.node, decision.target_model, est_vram_mb=est_mb):
+            try:
+                upstream = await state.proxy_client.post(
+                    target_url, json=oai_payload, auth=upstream_auth
+                )
+                elapsed_ms = round((time.perf_counter() - started) * 1000.0, 1)
+                if upstream.status_code >= 400:
+                    spawn_bg(
+                        state.record_trace(
+                            TraceEntry(
+                                id=trace_id,
+                                timestamp=time.time(),
+                                endpoint="/v1/messages",
+                                requested_model=raw_requested_model,
+                                resolved_node=decision.node.node_id,
+                                resolved_model=decision.target_model,
+                                fallback_reason=decision.fallback_reason,
+                                status_code=upstream.status_code,
+                                stream=False,
+                                duration_ms=elapsed_ms,
+                                error=upstream.text[:300],
+                            )
+                        )
+                    )
+                    return JSONResponse(
+                        status_code=upstream.status_code,
+                        content={
+                            "type": "error",
+                            "error": {"type": "api_error", "message": upstream.text[:500]},
+                        },
+                        headers=extra_headers,
+                    )
+
+                oai_data = upstream.json()
+                anth_resp = openai_to_anthropic_response(
+                    oai_data, requested_model=raw_requested_model
+                )
+                out_toks = int((anth_resp.get("usage") or {}).get("output_tokens") or 0)
+                tps = round(out_toks / max(0.001, elapsed_ms / 1000.0), 1) if out_toks > 0 else None
                 spawn_bg(
                     state.record_trace(
                         TraceEntry(
@@ -394,80 +434,47 @@ async def handle_anthropic_messages(request: Request, state: ClusterState) -> Re
                             resolved_node=decision.node.node_id,
                             resolved_model=decision.target_model,
                             fallback_reason=decision.fallback_reason,
-                            status_code=upstream.status_code,
+                            status_code=200,
                             stream=False,
+                            ttft_ms=elapsed_ms,
                             duration_ms=elapsed_ms,
-                            error=upstream.text[:300],
+                            completion_tokens=out_toks,
+                            tokens_per_sec=tps,
                         )
                     )
                 )
-                return JSONResponse(
-                    status_code=upstream.status_code,
-                    content={
-                        "type": "error",
-                        "error": {"type": "api_error", "message": upstream.text[:500]},
-                    },
-                    headers=extra_headers,
-                )
-
-            oai_data = upstream.json()
-            anth_resp = openai_to_anthropic_response(
-                oai_data, requested_model=raw_requested_model
-            )
-            out_toks = int((anth_resp.get("usage") or {}).get("output_tokens") or 0)
-            tps = round(out_toks / max(0.001, elapsed_ms / 1000.0), 1) if out_toks > 0 else None
-            spawn_bg(
-                state.record_trace(
-                    TraceEntry(
-                        id=trace_id,
-                        timestamp=time.time(),
-                        endpoint="/v1/messages",
-                        requested_model=raw_requested_model,
-                        resolved_node=decision.node.node_id,
-                        resolved_model=decision.target_model,
-                        fallback_reason=decision.fallback_reason,
-                        status_code=200,
-                        stream=False,
-                        ttft_ms=elapsed_ms,
-                        duration_ms=elapsed_ms,
-                        completion_tokens=out_toks,
-                        tokens_per_sec=tps,
+                return JSONResponse(content=anth_resp, status_code=200, headers=extra_headers)
+            except httpx.HTTPError as exc:
+                elapsed_ms = round((time.perf_counter() - started) * 1000.0, 1)
+                spawn_bg(
+                    state.record_trace(
+                        TraceEntry(
+                            id=trace_id,
+                            timestamp=time.time(),
+                            endpoint="/v1/messages",
+                            requested_model=raw_requested_model,
+                            resolved_node=decision.node.node_id,
+                            resolved_model=decision.target_model,
+                            fallback_reason=decision.fallback_reason,
+                            status_code=502,
+                            stream=False,
+                            duration_ms=elapsed_ms,
+                            error=str(exc),
+                        )
                     )
                 )
-            )
-            return JSONResponse(content=anth_resp, status_code=200, headers=extra_headers)
-        except httpx.HTTPError as exc:
-            elapsed_ms = round((time.perf_counter() - started) * 1000.0, 1)
-            spawn_bg(
-                state.record_trace(
-                    TraceEntry(
-                        id=trace_id,
-                        timestamp=time.time(),
-                        endpoint="/v1/messages",
-                        requested_model=raw_requested_model,
-                        resolved_node=decision.node.node_id,
-                        resolved_model=decision.target_model,
-                        fallback_reason=decision.fallback_reason,
-                        status_code=502,
-                        stream=False,
-                        duration_ms=elapsed_ms,
-                        error=str(exc),
-                    )
-                )
-            )
-            raise HTTPException(status_code=502, detail=f"Upstream node error: {exc}") from exc
-        finally:
-            decision.node.last_splitch_work_ts = time.time()
-            decision.node.in_flight = max(0, decision.node.in_flight - 1)
+                raise HTTPException(status_code=502, detail=f"Upstream node error: {exc}") from exc
+            finally:
+                decision.node.last_splitch_work_ts = time.time()
 
     # Streaming: translate OpenAI SSE chunks into Anthropic Messages SSE protocol
-    decision.node.in_flight += 1
+    lease = state.acquire_gpu_lease(decision.node, decision.target_model, est_vram_mb=est_mb)
     req_obj = state.proxy_client.build_request("POST", target_url, json=oai_payload)
     try:
         upstream = await state.proxy_client.send(req_obj, stream=True, auth=upstream_auth)
     except httpx.HTTPError as exc:
         decision.node.last_splitch_work_ts = time.time()
-        decision.node.in_flight = max(0, decision.node.in_flight - 1)
+        lease.release()
         raise HTTPException(status_code=502, detail=f"Upstream node error: {exc}") from exc
 
     async def _stream_anthropic() -> AsyncGenerator[bytes, None]:
@@ -669,7 +676,7 @@ async def handle_anthropic_messages(request: Request, state: ClusterState) -> Re
         finally:
             await upstream.aclose()
             decision.node.last_splitch_work_ts = time.time()
-            decision.node.in_flight = max(0, decision.node.in_flight - 1)
+            lease.release()
             elapsed_ms = round((time.perf_counter() - started) * 1000.0, 1)
             gen_s = max(0.001, (elapsed_ms - (ttft_ms or 0.0)) / 1000.0)
             tps = round(out_tokens / gen_s, 1) if out_tokens > 0 else None

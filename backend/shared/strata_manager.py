@@ -11,6 +11,7 @@ Supports:
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -598,9 +599,34 @@ def install_or_update_strata(
                 error=f"Failed to extract {archive_name}: {exc}",
             )
 
+        if _find_extracted_entry(stage_dir) is None:
+            return EngineActionResult(
+                ok=False,
+                engine="strata",
+                previous_tag=prev_ver,
+                error=f"Strata entry binary not found inside {archive_name}",
+            )
+
+        backup_dir: Path | None = None
         if dest_ver_dir.exists():
-            shutil.rmtree(dest_ver_dir, ignore_errors=True)
-        shutil.move(str(stage_dir), str(dest_ver_dir))
+            backup_dir = dest_ver_dir.with_name(f".{dest_ver_dir.name}.bak-{tmp_dir.name}")
+            if backup_dir.exists():
+                shutil.rmtree(backup_dir, ignore_errors=True)
+            shutil.move(str(dest_ver_dir), str(backup_dir))
+        try:
+            shutil.move(str(stage_dir), str(dest_ver_dir))
+        except OSError as exc:
+            if backup_dir is not None and backup_dir.exists() and not dest_ver_dir.exists():
+                with contextlib.suppress(OSError):
+                    shutil.move(str(backup_dir), str(dest_ver_dir))
+            return EngineActionResult(
+                ok=False,
+                engine="strata",
+                previous_tag=prev_ver,
+                error=f"Failed to promote {dest_ver_dir}: {exc}",
+            )
+        if backup_dir is not None and backup_dir.exists():
+            shutil.rmtree(backup_dir, ignore_errors=True)
 
     entry_bin = _find_extracted_entry(dest_ver_dir)
     if entry_bin is None:
