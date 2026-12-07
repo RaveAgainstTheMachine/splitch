@@ -3,6 +3,14 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.40.9] - 2026-12-07
+
+### Frontend `ChatTab.tsx` & `chat.css` Decomposition (Phase 2)
+- **`ChatTab.tsx` Custom Hooks (`dashboard/src/hooks/useConversations.ts`, `dashboard/src/hooks/useWorkspaceDrawer.ts`):**
+  - Extracted conversation list/trash CRUD, bulk multi-select, and compaction handlers into `useConversations` (`466` LOC), and workspace git status/diff/file viewer state into `useWorkspaceDrawer` (`119` LOC), reducing `ChatTab.tsx` from `2,127` to `1,711` LOC.
+- **Modular Chat Stylesheets (`dashboard/src/styles/chat-swarm.css`, `dashboard/src/styles/chat-workspace.css`, `dashboard/src/index.css`):**
+  - Split `chat.css` (`2,839` → `1,641` LOC) by extracting `chat-swarm.css` (`569` LOC) and `chat-workspace.css` (`634` LOC) in exact cascade order.
+
 ## [0.40.8] - 2026-12-07
 
 ### Backend Chat Decomposition (Phase 1)

@@ -13,11 +13,13 @@ import { ChatMessageList } from "./chat/ChatMessageList";
 import { ChatSidebar, type SidebarMode } from "./chat/ChatSidebar";
 import { ChatToolbar } from "./chat/ChatToolbar";
 import { useChatStream } from "../hooks/useChatStream";
+import { useConversations } from "../hooks/useConversations";
 import { useSwarmSession } from "../hooks/useSwarmSession";
+import { useWorkspaceDrawer } from "../hooks/useWorkspaceDrawer";
 import { SecondaryChatPane } from "./chat/SecondaryChatPane";
 import { SwarmInspectorPane } from "./chat/SwarmInspectorPane";
 import { SwarmTileGrid } from "./chat/SwarmTileGrid";
-import { WorkspaceViewerPane, type WorkspaceInspectTarget } from "./chat/WorkspaceViewerPane";
+import { WorkspaceViewerPane } from "./chat/WorkspaceViewerPane";
 import {
   DEFAULT_DRAFT,
   ROLE_PRESETS,
@@ -31,14 +33,11 @@ import type {
   ChatMessageRecord,
   ConversationSummary,
   DashboardSnapshot,
-  GitDiffResponse,
-  GitStatusResponse,
   McpServerConfig,
   RulesAuditSnapshot,
   ScopedExtensionsConfig,
   SkillItem,
-  WorkspaceDirListing,
-  WorkspaceFileContent
+  WorkspaceDirListing
 } from "../types";
 
 interface Props {
@@ -56,15 +55,57 @@ export function ChatTab({
   onOpenMcpTab,
   onOpenSkillsTab
 }: Props) {
-  const [conversations, setConversations] = useState<ConversationSummary[]>([]);
-  const [trash, setTrash] = useState<ConversationSummary[]>([]);
-  const [sidebarView, setSidebarView] = useState<"chats" | "trash">("chats");
-  const [selectMode, setSelectMode] = useState(false);
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
-  const [activeId, setActiveId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessageRecord[]>([]);
-  const [sidebarQuery, setSidebarQuery] = useState("");
   const [draftConfig, setDraftConfig] = useState<DraftChatConfig>(DEFAULT_DRAFT);
+  const streamingRef = useRef(false);
+  const clearStreamingRef = useRef<() => void>(() => {});
+  const {
+    conversations,
+    setConversations,
+    trash,
+    sidebarView,
+    selectMode,
+    setSelectMode,
+    selectedIds,
+    activeId,
+    setActiveId,
+    sidebarQuery,
+    setSidebarQuery,
+    compacting,
+    setCompacting,
+    compactNotice,
+    setCompactNotice,
+    selectAllRef,
+    shiftHeldRef,
+    activeConv,
+    filteredConversations,
+    visibleSelectedCount,
+    allVisibleSelected,
+    loadConversations,
+    createConversation,
+    patchConversation,
+    requestTrashConversation,
+    restoreConversation,
+    requestPermanentDelete,
+    requestEmptyTrash,
+    exitSelectMode,
+    switchSidebarView,
+    handleSelectChange,
+    toggleSelectAllVisible,
+    requestBulkTrash,
+    bulkRestoreSelected,
+    requestBulkPermanentDelete,
+    compactNow,
+    clearCompaction
+  } = useConversations({
+    draftConfig,
+    streamingRef,
+    onError,
+    onConfirm,
+    setMessages,
+    clearStreamingRef
+  });
+  const effectiveConfig: DraftChatConfig = activeConv ?? draftConfig;
 
   const [skills, setSkills] = useState<SkillItem[]>([]);
   const [mcps, setMcps] = useState<McpServerConfig[]>([]);
@@ -83,8 +124,6 @@ export function ChatTab({
   const [dragActive, setDragActive] = useState(false);
 
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
-  const [compacting, setCompacting] = useState(false);
-  const [compactNotice, setCompactNotice] = useState<string | null>(null);
   const [savedMemoryMsgIds, setSavedMemoryMsgIds] = useState<Record<string, boolean>>({});
   const [thinkingDisplay, setThinkingDisplay] = useState<"collapsed" | "expanded" | "hidden">(
     "collapsed"
@@ -208,9 +247,6 @@ export function ChatTab({
   const [searchOpen, setSearchOpen] = useState(false);
   const [inspectedArtifact, setInspectedArtifact] = useState<InspectedArtifact | null>(null);
   const [lastArtifact, setLastArtifact] = useState<InspectedArtifact | null>(null);
-  const [workspaceInspect, setWorkspaceInspect] = useState<WorkspaceInspectTarget | null>(null);
-  const [gitStatus, setGitStatus] = useState<GitStatusResponse | null>(null);
-  const [gitLoading, setGitLoading] = useState(false);
   const [paneWidth, setPaneWidth] = useState<number>(400);
   const [isResizingPane, setIsResizingPane] = useState(false);
   const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
@@ -380,9 +416,6 @@ export function ChatTab({
   const userScrolledUpRef = useRef(false);
   const settingsDialogRef = useRef<HTMLDialogElement | null>(null);
   const wsDialogRef = useRef<HTMLDialogElement | null>(null);
-  const selectAllRef = useRef<HTMLInputElement | null>(null);
-  const lastClickedIdxRef = useRef<number | null>(null);
-  const shiftHeldRef = useRef(false);
   useDialogLightDismiss(settingsDialogRef);
   useDialogLightDismiss(wsDialogRef);
 
@@ -397,14 +430,6 @@ export function ChatTab({
     () => typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("selector(:has(*))"),
     []
   );
-
-  const activeConv = useMemo(
-    () => conversations.find((c) => c.id === activeId) ?? null,
-    [conversations, activeId]
-  );
-
-  // Always-interactive effective settings (backed by active conversation OR pre-prompt draft)
-  const effectiveConfig: DraftChatConfig = activeConv ?? draftConfig;
 
   const fetchRulesAudit = async () => {
     try {
@@ -501,64 +526,6 @@ export function ChatTab({
     return opts;
   }, [snapshot]);
 
-  const filteredConversations = useMemo(() => {
-    const src = sidebarView === "chats" ? conversations : trash;
-    const q = sidebarQuery.trim().toLowerCase();
-    if (!q) return src;
-    return src.filter(
-      (c) => c.title.toLowerCase().includes(q) || c.model.toLowerCase().includes(q)
-    );
-  }, [conversations, trash, sidebarView, sidebarQuery]);
-
-  const visibleSelectedCount = useMemo(
-    () => filteredConversations.reduce((acc, c) => acc + (selectedIds.has(c.id) ? 1 : 0), 0),
-    [filteredConversations, selectedIds]
-  );
-  const allVisibleSelected =
-    filteredConversations.length > 0 && visibleSelectedCount === filteredConversations.length;
-  const someVisibleSelected = visibleSelectedCount > 0 && !allVisibleSelected;
-
-  useEffect(() => {
-    if (selectAllRef.current) {
-      selectAllRef.current.indeterminate = someVisibleSelected;
-    }
-  }, [someVisibleSelected, selectMode]);
-
-  useEffect(() => {
-    if (!selectMode) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !document.querySelector("dialog[open]")) {
-        setSelectMode(false);
-        setSelectedIds(new Set());
-        lastClickedIdxRef.current = null;
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [selectMode]);
-
-  const loadConversations = async (selectFirst = false) => {
-    try {
-      const [cRes, tRes] = await Promise.all([
-        fetch("/api/chat/conversations"),
-        fetch("/api/chat/trash")
-      ]);
-      if (!cRes.ok) throw new Error(`HTTP ${cRes.status}`);
-      const list = (await cRes.json()) as ConversationSummary[];
-      setConversations(list);
-      if (tRes.ok) {
-        setTrash((await tRes.json()) as ConversationSummary[]);
-      }
-      if (selectFirst && list.length > 0) {
-        setActiveId((prev) => prev ?? list[0].id);
-      }
-      return list;
-    } catch (err) {
-      onError(err instanceof Error ? err.message : "Failed to load conversations");
-      return [];
-    }
-  };
-
   const loadMessages = async (convId: string) => {
     try {
       const res = await fetch(`/api/chat/conversations/${encodeURIComponent(convId)}/messages`);
@@ -640,331 +607,11 @@ export function ChatTab({
     el.scrollTo({ top: el.scrollHeight, behavior: reduced ? "instant" : "smooth" });
   };
 
-  const createConversation = async (): Promise<ConversationSummary | null> => {
-    try {
-      const res = await fetch("/api/chat/conversations", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          title: "New Chat",
-          model: effectiveConfig.model,
-          exec_node: effectiveConfig.exec_node,
-          workspace_subpath: effectiveConfig.workspace_subpath,
-          tools_enabled: effectiveConfig.tools_enabled,
-          web_search_enabled: effectiveConfig.web_search_enabled,
-          auto_approve: effectiveConfig.auto_approve,
-          auto_compact: effectiveConfig.auto_compact,
-          enabled_skills: effectiveConfig.enabled_skills,
-          enabled_mcps: effectiveConfig.enabled_mcps,
-          system_prompt: effectiveConfig.system_prompt
-        })
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const created = (await res.json()) as ConversationSummary;
-      setConversations((prev) =>
-        [created, ...prev].sort(
-          (a, b) => Number(b.pinned) - Number(a.pinned) || b.updated_at - a.updated_at
-        )
-      );
-      setSidebarView("chats");
-      setActiveId(created.id);
-      setMessages([]);
-      clearStreamingState();
-      return created;
-    } catch (err) {
-      onError(err instanceof Error ? err.message : "Failed to create conversation");
-      return null;
-    }
-  };
-
-  const patchConversation = async (
-    convId: string,
-    patch: Partial<
-      Pick<
-        ConversationSummary,
-        | "title"
-        | "model"
-        | "exec_node"
-        | "workspace_subpath"
-        | "tools_enabled"
-        | "web_search_enabled"
-        | "auto_approve"
-        | "auto_compact"
-        | "pinned"
-        | "enabled_skills"
-        | "enabled_mcps"
-        | "system_prompt"
-      >
-    >
-  ) => {
-    try {
-      const res = await fetch(`/api/chat/conversations/${encodeURIComponent(convId)}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(patch)
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const updated = (await res.json()) as ConversationSummary;
-      setConversations((prev) =>
-        prev
-          .map((c) => (c.id === updated.id ? updated : c))
-          .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updated_at - a.updated_at)
-      );
-    } catch (err) {
-      onError(err instanceof Error ? err.message : "Failed to update conversation");
-    }
-  };
-
   const updateConfig = (patch: Partial<DraftChatConfig>) => {
     if (activeConv) {
       void patchConversation(activeConv.id, patch);
     } else {
       setDraftConfig((prev) => ({ ...prev, ...patch }));
-    }
-  };
-
-  const requestTrashConversation = (conv: ConversationSummary) => {
-    onConfirm({
-      title: `Move "${conv.title}" to Trash?`,
-      message: "You can recover this chat anytime from the Trash bin, or delete it permanently there.",
-      confirmLabel: "Move to Trash",
-      danger: true,
-      onConfirm: async () => {
-        try {
-          const res = await fetch(`/api/chat/conversations/${encodeURIComponent(conv.id)}`, {
-            method: "DELETE"
-          });
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          if (activeId === conv.id) {
-            setActiveId(null);
-            setMessages([]);
-          }
-          await loadConversations(true);
-        } catch (err) {
-          onError(err instanceof Error ? err.message : "Failed to move conversation to trash");
-        }
-      }
-    });
-  };
-
-  const restoreConversation = async (conv: ConversationSummary) => {
-    try {
-      const res = await fetch(`/api/chat/conversations/${encodeURIComponent(conv.id)}/restore`, {
-        method: "POST"
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      await loadConversations(false);
-      setSidebarView("chats");
-      setActiveId(conv.id);
-    } catch (err) {
-      onError(err instanceof Error ? err.message : "Failed to restore conversation");
-    }
-  };
-
-  const requestPermanentDelete = (conv: ConversationSummary) => {
-    onConfirm({
-      title: `Permanently delete "${conv.title}"?`,
-      message: "This chat and all its messages will be erased permanently and cannot be recovered.",
-      confirmLabel: "Delete Forever",
-      danger: true,
-      onConfirm: async () => {
-        try {
-          const res = await fetch(
-            `/api/chat/conversations/${encodeURIComponent(conv.id)}/permanent`,
-            { method: "DELETE" }
-          );
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          await loadConversations(false);
-        } catch (err) {
-          onError(err instanceof Error ? err.message : "Permanent delete failed");
-        }
-      }
-    });
-  };
-
-  const requestEmptyTrash = () => {
-    if (trash.length === 0) return;
-    onConfirm({
-      title: `Empty Trash (${trash.length} ${trash.length === 1 ? "chat" : "chats"})?`,
-      message: "All conversations in Trash will be permanently erased and cannot be recovered.",
-      confirmLabel: "Empty Trash",
-      danger: true,
-      onConfirm: async () => {
-        try {
-          const res = await fetch("/api/chat/trash", { method: "DELETE" });
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          setSelectedIds(new Set());
-          setSelectMode(false);
-          await loadConversations(false);
-        } catch (err) {
-          onError(err instanceof Error ? err.message : "Empty trash failed");
-        }
-      }
-    });
-  };
-
-  const exitSelectMode = () => {
-    setSelectMode(false);
-    setSelectedIds(new Set());
-    lastClickedIdxRef.current = null;
-  };
-
-  const switchSidebarView = (view: "chats" | "trash") => {
-    if (view !== sidebarView) {
-      exitSelectMode();
-      setSidebarView(view);
-    }
-  };
-
-  const handleSelectChange = (idx: number, convId: string, checked: boolean) => {
-    const useRange = shiftHeldRef.current && lastClickedIdxRef.current !== null;
-    shiftHeldRef.current = false;
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      if (useRange && lastClickedIdxRef.current !== null) {
-        const start = Math.min(lastClickedIdxRef.current, idx);
-        const end = Math.max(lastClickedIdxRef.current, idx);
-        for (let i = start; i <= end; i += 1) {
-          const item = filteredConversations[i];
-          if (!item) continue;
-          if (checked) next.add(item.id);
-          else next.delete(item.id);
-        }
-      } else if (checked) {
-        next.add(convId);
-      } else {
-        next.delete(convId);
-      }
-      return next;
-    });
-    lastClickedIdxRef.current = idx;
-  };
-
-  const toggleSelectAllVisible = () => {
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      if (allVisibleSelected) {
-        for (const c of filteredConversations) next.delete(c.id);
-      } else {
-        for (const c of filteredConversations) next.add(c.id);
-      }
-      return next;
-    });
-  };
-
-  const requestBulkTrash = () => {
-    const ids = Array.from(selectedIds);
-    if (ids.length === 0) return;
-    const noun = ids.length === 1 ? "chat" : "chats";
-    onConfirm({
-      title: `Move ${ids.length} ${noun} to Trash?`,
-      message: "You can recover them anytime from the Trash bin, or delete them permanently there.",
-      confirmLabel: `Move ${ids.length} to Trash`,
-      danger: true,
-      onConfirm: async () => {
-        try {
-          const res = await fetch("/api/chat/conversations/bulk-delete", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ ids })
-          });
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          if (activeId && selectedIds.has(activeId)) {
-            setActiveId(null);
-            setMessages([]);
-          }
-          exitSelectMode();
-          await loadConversations(true);
-        } catch (err) {
-          onError(err instanceof Error ? err.message : "Bulk delete failed");
-        }
-      }
-    });
-  };
-
-  const bulkRestoreSelected = async () => {
-    const ids = Array.from(selectedIds);
-    if (ids.length === 0) return;
-    try {
-      const res = await fetch("/api/chat/conversations/bulk-restore", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ids })
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      exitSelectMode();
-      await loadConversations(false);
-      setSidebarView("chats");
-    } catch (err) {
-      onError(err instanceof Error ? err.message : "Bulk restore failed");
-    }
-  };
-
-  const requestBulkPermanentDelete = () => {
-    const ids = Array.from(selectedIds);
-    if (ids.length === 0) return;
-    const noun = ids.length === 1 ? "chat" : "chats";
-    onConfirm({
-      title: `Permanently delete ${ids.length} ${noun}?`,
-      message: "These chats and all their messages will be erased permanently and cannot be recovered.",
-      confirmLabel: `Delete ${ids.length} Forever`,
-      danger: true,
-      onConfirm: async () => {
-        try {
-          const res = await fetch("/api/chat/conversations/bulk-permanent-delete", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ ids })
-          });
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          exitSelectMode();
-          await loadConversations(false);
-        } catch (err) {
-          onError(err instanceof Error ? err.message : "Bulk permanent delete failed");
-        }
-      }
-    });
-  };
-
-  const compactNow = async () => {
-    if (!activeConv || streaming || compacting) return;
-    setCompacting(true);
-    setCompactNotice(null);
-    onError(null);
-    try {
-      const res = await fetch(
-        `/api/chat/conversations/${encodeURIComponent(activeConv.id)}/compact`,
-        { method: "POST" }
-      );
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
-      if (data.compacted) {
-        setCompactNotice(
-          `Compacted ${data.compacted_messages} messages (~${data.estimated_tokens_before} → ~${data.estimated_tokens_after} tok)`
-        );
-        await loadConversations(false);
-      } else {
-        setCompactNotice(data.detail || "Nothing older to compact yet.");
-      }
-      window.setTimeout(() => setCompactNotice(null), 5000);
-    } catch (err) {
-      onError(err instanceof Error ? err.message : "Compaction failed");
-    } finally {
-      setCompacting(false);
-    }
-  };
-
-  const clearCompaction = async () => {
-    if (!activeConv || streaming) return;
-    try {
-      const res = await fetch(
-        `/api/chat/conversations/${encodeURIComponent(activeConv.id)}/compact`,
-        { method: "DELETE" }
-      );
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      await loadConversations(false);
-    } catch (err) {
-      onError(err instanceof Error ? err.message : "Failed to clear compaction");
     }
   };
 
@@ -1129,6 +776,8 @@ export function ChatTab({
     setSwarmLiveText,
     setSwarmLiveReasoning
   });
+  streamingRef.current = streaming;
+  clearStreamingRef.current = clearStreamingState;
 
   // Live context window progress metrics (accounts for non-destructive compaction watermark)
   const contextStats = useMemo(() => {
@@ -1426,87 +1075,23 @@ export function ChatTab({
     activeWorkspaceNode?.online && activeWorkspaceNode?.telemetry?.tools_enabled
   );
 
-  const refreshGitStatus = async () => {
-    if (!wsNodeId || !wsToolsEnabled) {
-      setGitStatus(null);
-      return;
-    }
-    setGitLoading(true);
-    try {
-      const res = await fetch(
-        `/api/nodes/${encodeURIComponent(wsNodeId)}/git/status?subpath=${encodeURIComponent(
-          effectiveConfig.workspace_subpath
-        )}`
-      );
-      if (res.ok) {
-        setGitStatus((await res.json()) as GitStatusResponse);
-      }
-    } catch {
-      // ignore transient poll errors
-    } finally {
-      setGitLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    void refreshGitStatus();
-  }, [wsNodeId, wsToolsEnabled, effectiveConfig.workspace_subpath]);
-
-  useEffect(() => {
-    if (!streaming && wsNodeId && wsToolsEnabled) {
-      void refreshGitStatus();
-    }
-  }, [streaming]);
-
-  const openWorkspaceFile = async (relPath: string) => {
-    if (!wsNodeId) return;
-    setInspectedArtifact(null);
-    setWorkspaceInspect({ kind: "file", path: relPath, data: null, loading: true });
-    if (typeof window !== "undefined" && window.innerWidth < 1380) {
-      setSidebarCollapsed(true);
-    }
-    try {
-      const res = await fetch(
-        `/api/nodes/${encodeURIComponent(wsNodeId)}/workspace/file?subpath=${encodeURIComponent(
-          effectiveConfig.workspace_subpath
-        )}&path=${encodeURIComponent(relPath)}`
-      );
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
-        throw new Error(body.detail || `HTTP ${res.status}`);
-      }
-      const data = (await res.json()) as WorkspaceFileContent;
-      setWorkspaceInspect({ kind: "file", path: relPath, data, loading: false });
-    } catch (err) {
-      setWorkspaceInspect({ kind: "file", path: relPath, data: null, loading: false });
-      onError(err instanceof Error ? err.message : "Failed to read workspace file");
-    }
-  };
-
-  const openWorkspaceDiff = async (relPath: string, staged: boolean) => {
-    if (!wsNodeId) return;
-    setInspectedArtifact(null);
-    setWorkspaceInspect({ kind: "diff", path: relPath, staged, data: null, loading: true });
-    if (typeof window !== "undefined" && window.innerWidth < 1380) {
-      setSidebarCollapsed(true);
-    }
-    try {
-      const res = await fetch(
-        `/api/nodes/${encodeURIComponent(wsNodeId)}/git/diff?subpath=${encodeURIComponent(
-          effectiveConfig.workspace_subpath
-        )}&path=${encodeURIComponent(relPath)}&staged=${staged ? "true" : "false"}`
-      );
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
-        throw new Error(body.detail || `HTTP ${res.status}`);
-      }
-      const data = (await res.json()) as GitDiffResponse;
-      setWorkspaceInspect({ kind: "diff", path: relPath, staged, data, loading: false });
-    } catch (err) {
-      setWorkspaceInspect({ kind: "diff", path: relPath, staged, data: null, loading: false });
-      onError(err instanceof Error ? err.message : "Failed to load git diff");
-    }
-  };
+  const {
+    workspaceInspect,
+    setWorkspaceInspect,
+    gitStatus,
+    gitLoading,
+    refreshGitStatus,
+    openWorkspaceFile,
+    openWorkspaceDiff
+  } = useWorkspaceDrawer({
+    wsNodeId,
+    wsToolsEnabled,
+    workspaceSubpath: effectiveConfig.workspace_subpath,
+    streaming,
+    onError,
+    onBeforeOpen: () => setInspectedArtifact(null),
+    onAutoCollapseSidebar: () => setSidebarCollapsed(true)
+  });
 
   const attachWorkspacePath = (relPath: string) => {
     const token = `@${relPath}`;

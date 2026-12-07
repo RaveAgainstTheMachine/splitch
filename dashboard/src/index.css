@@ -2,4 +2,6 @@
 @import "./styles/base.css";
 @import "./styles/panels.css";
 @import "./styles/chat.css";
+@import "./styles/chat-swarm.css";
+@import "./styles/chat-workspace.css";
 @import "./styles/studio-settings.css";
