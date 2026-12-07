@@ -347,15 +347,18 @@ class ChatStore:
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(str(self.db_path), timeout=15.0)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL;")
         conn.execute("PRAGMA foreign_keys=ON;")
+        conn.execute("PRAGMA synchronous=NORMAL;")
+        conn.execute("PRAGMA temp_store=MEMORY;")
+        conn.execute("PRAGMA cache_size=-16000;")
         return conn
 
     def _init_db(self) -> None:
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as conn:
+            conn.execute("PRAGMA journal_mode=WAL;")
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS conversations (
@@ -394,6 +397,8 @@ class ChatStore:
                     FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
                 );
                 CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id, created_at);
+                CREATE INDEX IF NOT EXISTS idx_conversations_list
+                    ON conversations(deleted_at, pinned DESC, updated_at DESC);
                 CREATE TABLE IF NOT EXISTS swarm_runs (
                     id TEXT PRIMARY KEY,
                     conversation_id TEXT NOT NULL,

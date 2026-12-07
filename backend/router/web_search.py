@@ -159,17 +159,15 @@ async def _search_searxng(
         params={"q": query, "format": "json", "language": "en"},
     )
     r.raise_for_status()
-    out: list[dict[str, str]] = []
-    for item in (r.json().get("results") or [])[:limit]:
-        if isinstance(item, dict) and item.get("url"):
-            out.append(
-                {
-                    "title": str(item.get("title") or item["url"]),
-                    "url": str(item["url"]),
-                    "snippet": _clean_snippet(str(item.get("content") or "")),
-                }
-            )
-    return out
+    return [
+        {
+            "title": str(item.get("title") or item["url"]),
+            "url": str(item["url"]),
+            "snippet": _clean_snippet(str(item.get("content") or "")),
+        }
+        for item in (r.json().get("results") or [])[:limit]
+        if isinstance(item, dict) and item.get("url")
+    ]
 
 
 async def _search_brave(

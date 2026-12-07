@@ -3,6 +3,19 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.40.7] - 2026-12-07
+
+### Performance Optimizations & Code Cleanups
+- **Frontend Streaming Render Coalescing (`dashboard/src/hooks/useChatStream.ts`, `dashboard/src/components/chat/ChatMessageList.tsx`):**
+  - Coalesced SSE `token` and `reasoning` draft updates via `requestAnimationFrame` (flushed synchronously on `meta`, `tool_call`, `done`, and unmount), capping UI commits at `<= 60 Hz`.
+  - Wrapped message rows in `ChatMessageRow = memo(...)` with custom prop comparator so historical messages skip re-renders and Markdown AST re-parsing during active streaming.
+- **Router → Agent HTTP Keep-Alive Pooling (`backend/router/telemetry.py`, `workspace_api.py`, `strata_api.py`, `chat_stream_runner.py`, `app.py`):**
+  - Added persistent `ClusterState._agent_client` keep-alive pool (`max_connections=64`, `max_keepalive_connections=16`) initialized in `start()`, closed in `stop()`, and exposed via `ClusterState.agent_http()`.
+- **SQLite `ChatStore` Tuning (`backend/router/chat_store.py`):**
+  - Moved `mkdir` and `PRAGMA journal_mode=WAL` to `_init_db()`, set `synchronous=NORMAL`, `temp_store=MEMORY`, and `cache_size=-16000` in `_connect()`, and added `idx_conversations_list(deleted_at, pinned DESC, updated_at DESC)`.
+- **Ruff `PERF` / `FURB` Cleanups:**
+  - Applied `FURB110`, `FURB171`, and `PERF401` simplifications across `backend/`.
+
 ## [0.40.6] - 2026-12-07
 
 ### Codebase Cleanup, Deduplication & Complexity Refactor

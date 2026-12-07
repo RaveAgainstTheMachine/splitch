@@ -399,7 +399,7 @@ def build_jeveration_agent_router(main_getter: Callable[[], Any]) -> APIRouter:
             resp = await st.client.request(
                 request.method,
                 target,
-                content=body if body else None,
+                content=body or None,
                 headers=req_headers,
                 timeout=httpx.Timeout(120.0, connect=5.0),
             )

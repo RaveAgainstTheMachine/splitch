@@ -501,7 +501,7 @@ def build_media_agent_router(main_getter: Callable[[], Any]) -> APIRouter:
                 resp = await client.request(
                     request.method,
                     target,
-                    content=body if body else None,
+                    content=body or None,
                     headers=fwd_headers,
                 )
         except m.httpx.HTTPError as exc:

@@ -186,14 +186,11 @@ async def _execute_workspace_agent_tool(
             )
             tool_headers["X-Splitch-Approval-Ts"] = ts_hdr
             tool_headers["X-Splitch-Approval-Sig"] = sig_hdr
-        async with httpx.AsyncClient(
-            timeout=25.0,
-            headers=tool_headers,
-            auth=cluster.agent_auth(),
-            verify=cluster.httpx_verify,
-        ) as http:
+        async with cluster.agent_http(timeout=25.0) as http:
             r = await http.post(
                 f"{exec_node.agent_url}/tools/execute",
+                headers=tool_headers,
+                timeout=25.0,
                 json={
                     "tool": t_name,
                     "arguments": parsed_args,

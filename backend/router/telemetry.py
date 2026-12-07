@@ -9,6 +9,7 @@ import os
 import secrets
 import time
 from collections import deque
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
@@ -127,6 +128,7 @@ class ClusterState:
         self._ws_clients: set[WebSocket] = set()
         self._poll_client: httpx.AsyncClient | None = None
         self._proxy_client: httpx.AsyncClient | None = None
+        self._agent_client: httpx.AsyncClient | None = None
         self._poll_task: asyncio.Task | None = None
         self.update_summary: UpdateSummary | None = None
         self._update_check_task: asyncio.Task | None = None
@@ -334,12 +336,31 @@ class ClusterState:
         ca_bundle = (
             os.getenv("SPLITCH_CA_BUNDLE", "").strip() or self.config.tls.ca_bundle.strip()
         )
-        return ca_bundle if ca_bundle else True
+        return ca_bundle or True
 
     @property
     def proxy_client(self) -> httpx.AsyncClient:
         assert self._proxy_client is not None
         return self._proxy_client
+
+    @contextlib.asynccontextmanager
+    async def agent_http(
+        self,
+        *,
+        timeout: float = 15.0,
+        headers: dict[str, str] | None = None,
+    ) -> AsyncIterator[httpx.AsyncClient]:
+        """Yield shared keep-alive agent client when started, else per-call AsyncClient."""
+        if self._agent_client is not None and not self._agent_client.is_closed:
+            yield self._agent_client
+            return
+        async with httpx.AsyncClient(
+            timeout=timeout,
+            auth=self.agent_auth(),
+            verify=self.httpx_verify,
+            headers=headers,
+        ) as client:
+            yield client
 
     async def start(self) -> None:
         verify = self.httpx_verify
@@ -350,6 +371,12 @@ class ClusterState:
         self._proxy_client = httpx.AsyncClient(
             timeout=httpx.Timeout(connect=5.0, read=300.0, write=30.0, pool=10.0),
             limits=httpx.Limits(max_keepalive_connections=16, max_connections=64),
+            verify=verify,
+        )
+        self._agent_client = httpx.AsyncClient(
+            timeout=httpx.Timeout(connect=5.0, read=60.0, write=30.0, pool=10.0),
+            limits=httpx.Limits(max_keepalive_connections=16, max_connections=64),
+            auth=self.agent_auth(),
             verify=verify,
         )
         await self.poll_all_nodes()
@@ -368,8 +395,13 @@ class ClusterState:
                 await self._poll_task
         if self._poll_client:
             await self._poll_client.aclose()
+            self._poll_client = None
         if self._proxy_client:
             await self._proxy_client.aclose()
+            self._proxy_client = None
+        if self._agent_client:
+            await self._agent_client.aclose()
+            self._agent_client = None
 
     @staticmethod
     def _update_check_interval_s() -> float:

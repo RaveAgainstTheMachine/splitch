@@ -63,12 +63,10 @@ def build_strata_router(cluster: ClusterState) -> APIRouter:
         if not node or not node.online:
             raise HTTPException(status_code=503, detail=f"Node '{node_id}' is offline")
         try:
-            async with httpx.AsyncClient(
-                timeout=timeout,
-                auth=cluster.agent_auth(),
-                verify=cluster.httpx_verify,
-            ) as client:
-                r = await client.post(f"{node.agent_url}{agent_path}", json=payload or {})
+            async with cluster.agent_http(timeout=timeout) as client:
+                r = await client.post(
+                    f"{node.agent_url}{agent_path}", json=payload or {}, timeout=timeout
+                )
                 raise_for_agent_error(r, max_len=400)
                 return r.json()
         except HTTPException:

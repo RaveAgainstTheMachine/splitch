@@ -341,7 +341,7 @@ def _cmd_agent(args: argparse.Namespace) -> int:
                 f"{args.join.rstrip('/')}/api/nodes",
                 json=reg_payload,
                 headers=headers,
-                verify=ca_bundle if ca_bundle else True,
+                verify=ca_bundle or True,
                 timeout=8.0,
             )
             r.raise_for_status()

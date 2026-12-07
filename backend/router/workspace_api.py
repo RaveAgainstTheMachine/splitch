@@ -53,16 +53,13 @@ def build_workspace_router(
     ) -> dict[str, Any]:
         agent_url = _require_online_node(node_id)
         try:
-            async with httpx.AsyncClient(
-                timeout=12.0,
-                auth=cluster.agent_auth(),
-                verify=cluster.httpx_verify,
-            ) as client:
+            async with cluster.agent_http(timeout=12.0) as client:
                 r = await client.request(
                     method,
                     f"{agent_url}{agent_path}",
                     params=params,
                     json=json_body,
+                    timeout=12.0,
                 )
                 raise_for_agent_error(r, max_len=300)
                 return r.json()

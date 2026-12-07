@@ -353,7 +353,7 @@ def generate_client_config(
         }
     ]
     for alias in cluster.aliases.values():
-        if alias.task_kind in ("embed",):
+        if alias.task_kind == "embed":
             continue
         primary_node = cluster.nodes.get(alias.primary_node)
         is_gpu = primary_node.role == "gpu" if primary_node else True

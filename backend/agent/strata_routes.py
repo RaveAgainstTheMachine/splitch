@@ -374,7 +374,7 @@ def build_strata_agent_router(main_getter: Callable[[], Any]) -> APIRouter:
             req_obj = client.build_request(
                 request.method,
                 target,
-                content=body if body else None,
+                content=body or None,
                 headers=fwd_headers,
             )
             upstream = await client.send(req_obj, stream=True)

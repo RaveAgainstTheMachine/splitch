@@ -25,7 +25,7 @@ from backend.router.chat_stream_runner import (
     _execute_workspace_agent_tool,
     _handle_remember_shortcut,
 )
-from backend.router.config import SplitchConfig
+from backend.router.config import RouterSettings, SplitchConfig
 from backend.router.http_utils import extract_agent_error_detail, raise_for_agent_error
 from backend.router.memory_store import MemoryStore
 from backend.router.telemetry import ClusterState
@@ -419,3 +419,68 @@ def test_chat_stream_runner_extracted_helpers_edge_cases(tmp_path: Path) -> None
     assert ok_ws is False
     assert "offline" in msg_ws.lower()
     assert (diff_ws, ver_ws, sbx_ws) == (None, None, None)
+
+
+def test_chat_store_wal_pragmas_and_conversations_list_index(tmp_path: Path) -> None:
+    db_path = tmp_path / "chats.db"
+    ChatStore(db_path)
+
+    # Verify a fresh connection via _connect() has expected pragmas and index.
+    store = ChatStore(db_path)
+    conn = store._connect()
+    try:
+        journal_mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
+        synchronous = conn.execute("PRAGMA synchronous").fetchone()[0]
+        temp_store = conn.execute("PRAGMA temp_store").fetchone()[0]
+        cache_size = conn.execute("PRAGMA cache_size").fetchone()[0]
+
+        assert str(journal_mode).lower() == "wal"
+        assert synchronous == 1
+        assert temp_store == 2
+        assert cache_size == -16000
+
+        idx_row = conn.execute(
+            "SELECT name, tbl_name FROM sqlite_master "
+            "WHERE type = 'index' AND name = 'idx_conversations_list'"
+        ).fetchone()
+        assert idx_row is not None
+        assert idx_row["name"] == "idx_conversations_list"
+        assert idx_row["tbl_name"] == "conversations"
+
+        idx_cols = [
+            row["name"]
+            for row in conn.execute("PRAGMA index_info('idx_conversations_list')").fetchall()
+        ]
+        assert idx_cols == ["deleted_at", "pinned", "updated_at"]
+    finally:
+        conn.close()
+
+
+def test_cluster_state_agent_http_fallback_and_shared_pool(tmp_path: Path) -> None:
+    cfg = SplitchConfig(router=RouterSettings(state_file=str(tmp_path / "state.json")))
+    cluster = ClusterState(cfg, data_dir=tmp_path)
+
+    async def _exercise() -> None:
+        assert cluster._agent_client is None
+        async with cluster.agent_http(timeout=5.0, headers={"X-Test": "fallback"}) as fallback:
+            assert isinstance(fallback, httpx.AsyncClient)
+            assert not fallback.is_closed
+            assert fallback.headers.get("x-test") == "fallback"
+        assert fallback.is_closed
+
+        await cluster.start()
+        shared_ref = None
+        try:
+            assert cluster._agent_client is not None
+            async with cluster.agent_http() as shared:
+                shared_ref = shared
+                assert shared is cluster._agent_client
+                assert not shared.is_closed
+            assert not shared.is_closed
+        finally:
+            await cluster.stop()
+
+        assert cluster._agent_client is None
+        assert shared_ref is not None and shared_ref.is_closed
+
+    asyncio.run(_exercise())

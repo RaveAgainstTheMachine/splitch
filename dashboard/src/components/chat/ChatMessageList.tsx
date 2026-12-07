@@ -1,3 +1,4 @@
+import { memo } from "react";
 import type React from "react";
 import type { Components } from "react-markdown";
 import ReactMarkdown from "react-markdown";
@@ -116,118 +117,122 @@ function renderApprovalSandboxBadge(approval: PendingApproval) {
   );
 }
 
-export function ChatMessageList({
-  activeId,
-  activeConv,
-  visibleMessages,
-  messages,
-  nodes,
-  streaming,
-  copiedMsgId,
-  toolResultsByCallId,
-  pendingApprovals,
-  thinkingDisplay = "collapsed",
-  inspectedArtifact,
-  markdownComponents,
-  threadRef,
-  latestMsgRef,
-  bottomSentinelRef,
-  handleThreadScroll,
-  jumpToBottom,
-  openArtifactInPane,
-  resolveApproval,
-  editAndBranch,
-  copyMessage,
-  regenerateFromAssistant,
-  clearCompaction,
-  onContinueTurn,
-  swarmRuns,
-  inspectedSwarmAgentId,
-  onInspectSwarmAgent,
-  onCancelSwarmAgent,
-  enabledMcps,
-  onEnableMcp,
-  onOpenMcpTab,
-  enabledSkills,
-  onEnableSkill,
-  onOpenSkillsTab,
-  onSaveToMemory,
-  savedMemoryMsgIds
-}: ChatMessageListProps) {
-  return (
-    <div
-      key={activeId ?? "empty"}
-      ref={threadRef}
-      tabIndex={-1}
-      className="chat-thread"
-      aria-live="polite"
-      onScroll={handleThreadScroll}
-    >
-      {visibleMessages.length === 0 ? (
-        <div className="chat-empty">
-          <SplitchLogo size={44} />
-        </div>
-      ) : (
-        visibleMessages.map((msg, idx) => {
-          const isLatest = idx === visibleMessages.length - 1;
-          const isAssistant = msg.role === "assistant";
-          const watermark = activeConv?.compacted_through_ts ?? 0;
-          const isCompacted = watermark > 0 && msg.created_at <= watermark;
-          const nextMsg = visibleMessages[idx + 1];
-          const showCompactedDivider =
-            Boolean(activeConv?.compacted_summary) &&
-            isCompacted &&
-            (!nextMsg || nextMsg.created_at > watermark);
+interface ChatMessageRowProps {
+  msg: ChatMessageRecord;
+  isLatest: boolean;
+  isCompacted: boolean;
+  showCompactedDivider: boolean;
+  compactedSummary: string | null | undefined;
+  nodes: NodeStatus[];
+  streaming: boolean;
+  isCopied: boolean;
+  isSavedMemory: boolean;
+  toolResultsByCallId: Record<string, ChatMessageRecord>;
+  pendingApprovals: Record<string, PendingApproval>;
+  thinkingDisplay: ThinkingDisplay;
+  inspectedArtifact: InspectedArtifact | null;
+  markdownComponents: Components;
+  latestMsgRef: React.RefObject<HTMLElement | null>;
+  messages: ChatMessageRecord[];
+  openArtifactInPane: (art: InspectedArtifact) => void;
+  resolveApproval: (approval: PendingApproval, approved: boolean) => Promise<void>;
+  editAndBranch: (msg: ChatMessageRecord) => Promise<void>;
+  copyMessage: (msg: ChatMessageRecord) => Promise<void>;
+  regenerateFromAssistant: (idx: number) => Promise<void>;
+  clearCompaction: () => Promise<void>;
+  onContinueTurn?: () => void;
+  enabledMcps?: string[];
+  onEnableMcp?: (mcpId: string) => void;
+  onOpenMcpTab?: (query?: string) => void;
+  enabledSkills?: string[];
+  onEnableSkill?: (skillId: string) => void;
+  onOpenSkillsTab?: (query?: string) => void;
+  onSaveToMemory?: (msg: ChatMessageRecord) => Promise<void>;
+}
 
-          const metaParts: string[] = [];
-          if (isAssistant) {
-            if (msg.meta.node) {
-              const nObj = nodes.find((n) => n.node_id === msg.meta.node);
-              metaParts.push(nObj?.display_name ?? msg.meta.node);
-            }
-            if (msg.meta.ttft_ms != null) metaParts.push(`${msg.meta.ttft_ms}ms TTFT`);
-            if (msg.meta.tokens_per_sec != null) metaParts.push(`${msg.meta.tokens_per_sec} t/s`);
-            if (msg.meta.model) metaParts.push(msg.meta.model);
-          }
+const ChatMessageRow = memo(
+  function ChatMessageRow({
+    msg,
+    isLatest,
+    isCompacted,
+    showCompactedDivider,
+    compactedSummary,
+    nodes,
+    streaming,
+    isCopied,
+    isSavedMemory,
+    toolResultsByCallId,
+    pendingApprovals,
+    thinkingDisplay,
+    inspectedArtifact,
+    markdownComponents,
+    latestMsgRef,
+    messages,
+    openArtifactInPane,
+    resolveApproval,
+    editAndBranch,
+    copyMessage,
+    regenerateFromAssistant,
+    clearCompaction,
+    onContinueTurn,
+    enabledMcps,
+    onEnableMcp,
+    onOpenMcpTab,
+    enabledSkills,
+    onEnableSkill,
+    onOpenSkillsTab,
+    onSaveToMemory
+  }: ChatMessageRowProps) {
+    const isAssistant = msg.role === "assistant";
+    const metaParts: string[] = [];
+    if (isAssistant) {
+      if (msg.meta.node) {
+        const nObj = nodes.find((n) => n.node_id === msg.meta.node);
+        metaParts.push(nObj?.display_name ?? msg.meta.node);
+      }
+      if (msg.meta.ttft_ms != null) metaParts.push(`${msg.meta.ttft_ms}ms TTFT`);
+      if (msg.meta.tokens_per_sec != null) metaParts.push(`${msg.meta.tokens_per_sec} t/s`);
+      if (msg.meta.model) metaParts.push(msg.meta.model);
+    }
 
-          return (
-            <div key={msg.id} className="chat-msg-slot">
-              <article
-                ref={isLatest ? latestMsgRef : null}
-                className={`chat-msg chat-msg--${msg.role} ${
-                  isLatest ? "chat-msg--latest" : ""
-                } ${isCompacted ? "chat-msg--compacted" : ""}`}
+    return (
+      <div className="chat-msg-slot">
+        <article
+          ref={isLatest ? latestMsgRef : null}
+          className={`chat-msg chat-msg--${msg.role} ${
+            isLatest ? "chat-msg--latest" : ""
+          } ${isCompacted ? "chat-msg--compacted" : ""}`}
+        >
+          <div className="chat-msg__avatar" aria-hidden="true">
+            {isAssistant ? (
+              <SplitchLogo size={22} />
+            ) : (
+              <span className="chat-user-avatar">
+                <User size={13} />
+              </span>
+            )}
+          </div>
+
+          <div className="chat-msg__body">
+            {msg.images && msg.images.length > 0 && (
+              <div className="chat-msg__images">
+                {msg.images.map((src, i) => (
+                  <img key={i} src={src} alt={`Attachment ${i + 1}`} />
+                ))}
+              </div>
+            )}
+
+            {isAssistant && msg.reasoning && thinkingDisplay !== "hidden" && (
+              <details
+                className="chat-disclosure chat-disclosure--pill"
+                open={
+                  thinkingDisplay === "expanded" ||
+                  (streaming && isLatest && !msg.content)
+                }
               >
-                <div className="chat-msg__avatar" aria-hidden="true">
-                  {isAssistant ? (
-                    <SplitchLogo size={22} />
-                  ) : (
-                    <span className="chat-user-avatar">
-                      <User size={13} />
-                    </span>
-                  )}
-                </div>
-
-                <div className="chat-msg__body">
-                  {msg.images && msg.images.length > 0 && (
-                    <div className="chat-msg__images">
-                      {msg.images.map((src, i) => (
-                        <img key={i} src={src} alt={`Attachment ${i + 1}`} />
-                      ))}
-                    </div>
-                  )}
-
-                  {isAssistant && msg.reasoning && thinkingDisplay !== "hidden" && (
-                    <details
-                      className="chat-disclosure chat-disclosure--pill"
-                      open={
-                        thinkingDisplay === "expanded" ||
-                        (streaming && isLatest && !msg.content)
-                      }
-                    >
-                      <summary>
-                        <Brain size={12} aria-hidden="true" />
-                        <span>Thinking ({msg.reasoning.length} chars)</span>
+                <summary>
+                  <Brain size={12} aria-hidden="true" />
+                  <span>Thinking ({msg.reasoning.length} chars)</span>
                       </summary>
                       <div className="chat-disclosure__body">
                         <pre className="chat-reasoning">{msg.reasoning}</pre>
@@ -628,7 +633,7 @@ export function ChatMessageList({
                             onClick={() => void copyMessage(msg)}
                             title="Copy response"
                           >
-                            {copiedMsgId === msg.id ? (
+                            {isCopied ? (
                               <Check size={11} aria-hidden="true" />
                             ) : (
                               <Copy size={11} aria-hidden="true" />
@@ -652,7 +657,7 @@ export function ChatMessageList({
                               onClick={() => void onSaveToMemory(msg)}
                               title="Save response to Long-Term Memory"
                             >
-                              {savedMemoryMsgIds?.[msg.id] ? (
+                              {isSavedMemory ? (
                                 <Check size={11} aria-hidden="true" />
                               ) : (
                                 <BookmarkPlus size={11} aria-hidden="true" />
@@ -665,7 +670,7 @@ export function ChatMessageList({
                   </footer>
                 </div>
               </article>
-              {showCompactedDivider && activeConv?.compacted_summary && (
+              {showCompactedDivider && compactedSummary && (
                 <details className="chat-disclosure chat-compacted-divider">
                   <summary>
                     <Minimize2 size={13} aria-hidden="true" />
@@ -684,12 +689,141 @@ export function ChatMessageList({
                   </summary>
                   <div className="chat-disclosure__body chat-prose">
                     <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
-                      {activeConv.compacted_summary}
+                      {compactedSummary}
                     </ReactMarkdown>
                   </div>
                 </details>
               )}
             </div>
+    );
+  },
+  (prev, next) => {
+    if (
+      prev.msg !== next.msg ||
+      prev.isLatest !== next.isLatest ||
+      prev.isCompacted !== next.isCompacted ||
+      prev.showCompactedDivider !== next.showCompactedDivider ||
+      prev.compactedSummary !== next.compactedSummary ||
+      prev.isCopied !== next.isCopied ||
+      prev.isSavedMemory !== next.isSavedMemory ||
+      prev.thinkingDisplay !== next.thinkingDisplay ||
+      prev.inspectedArtifact !== next.inspectedArtifact
+    ) {
+      return false;
+    }
+    if ((prev.isLatest || next.isLatest) && prev.streaming !== next.streaming) {
+      return false;
+    }
+    if (next.msg.tool_calls && next.msg.tool_calls.length > 0) {
+      if (
+        prev.pendingApprovals !== next.pendingApprovals ||
+        prev.toolResultsByCallId !== next.toolResultsByCallId ||
+        prev.enabledMcps !== next.enabledMcps ||
+        prev.enabledSkills !== next.enabledSkills
+      ) {
+        return false;
+      }
+    }
+    return true;
+  }
+);
+
+export function ChatMessageList({
+  activeId,
+  activeConv,
+  visibleMessages,
+  messages,
+  nodes,
+  streaming,
+  copiedMsgId,
+  toolResultsByCallId,
+  pendingApprovals,
+  thinkingDisplay = "collapsed",
+  inspectedArtifact,
+  markdownComponents,
+  threadRef,
+  latestMsgRef,
+  bottomSentinelRef,
+  handleThreadScroll,
+  jumpToBottom,
+  openArtifactInPane,
+  resolveApproval,
+  editAndBranch,
+  copyMessage,
+  regenerateFromAssistant,
+  clearCompaction,
+  onContinueTurn,
+  swarmRuns,
+  inspectedSwarmAgentId,
+  onInspectSwarmAgent,
+  onCancelSwarmAgent,
+  enabledMcps,
+  onEnableMcp,
+  onOpenMcpTab,
+  enabledSkills,
+  onEnableSkill,
+  onOpenSkillsTab,
+  onSaveToMemory,
+  savedMemoryMsgIds
+}: ChatMessageListProps) {
+  return (
+    <div
+      key={activeId ?? "empty"}
+      ref={threadRef}
+      tabIndex={-1}
+      className="chat-thread"
+      aria-live="polite"
+      onScroll={handleThreadScroll}
+    >
+      {visibleMessages.length === 0 ? (
+        <div className="chat-empty">
+          <SplitchLogo size={44} />
+        </div>
+      ) : (
+        visibleMessages.map((msg, idx) => {
+          const isLatest = idx === visibleMessages.length - 1;
+          const watermark = activeConv?.compacted_through_ts ?? 0;
+          const isCompacted = watermark > 0 && msg.created_at <= watermark;
+          const nextMsg = visibleMessages[idx + 1];
+          const showCompactedDivider =
+            Boolean(activeConv?.compacted_summary) &&
+            isCompacted &&
+            (!nextMsg || nextMsg.created_at > watermark);
+
+          return (
+            <ChatMessageRow
+              key={msg.id}
+              msg={msg}
+              isLatest={isLatest}
+              isCompacted={isCompacted}
+              showCompactedDivider={showCompactedDivider}
+              compactedSummary={activeConv?.compacted_summary}
+              nodes={nodes}
+              streaming={streaming}
+              isCopied={copiedMsgId === msg.id}
+              isSavedMemory={Boolean(savedMemoryMsgIds?.[msg.id])}
+              toolResultsByCallId={toolResultsByCallId}
+              pendingApprovals={pendingApprovals}
+              thinkingDisplay={thinkingDisplay}
+              inspectedArtifact={inspectedArtifact}
+              markdownComponents={markdownComponents}
+              latestMsgRef={latestMsgRef}
+              messages={messages}
+              openArtifactInPane={openArtifactInPane}
+              resolveApproval={resolveApproval}
+              editAndBranch={editAndBranch}
+              copyMessage={copyMessage}
+              regenerateFromAssistant={regenerateFromAssistant}
+              clearCompaction={clearCompaction}
+              onContinueTurn={onContinueTurn}
+              enabledMcps={enabledMcps}
+              onEnableMcp={onEnableMcp}
+              onOpenMcpTab={onOpenMcpTab}
+              enabledSkills={enabledSkills}
+              onEnableSkill={onEnableSkill}
+              onOpenSkillsTab={onOpenSkillsTab}
+              onSaveToMemory={onSaveToMemory}
+            />
           );
         })
       )}

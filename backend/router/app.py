@@ -782,7 +782,7 @@ async def _run_cluster_update_job(job: ClusterUpdateJob, req: ClusterUpdateReque
     job.nodes = [*worker_entries.values(), router_entry]
 
     ca_bundle = os.getenv("SPLITCH_CA_BUNDLE", "").strip() or config.tls.ca_bundle.strip()
-    verify: bool | str = ca_bundle if ca_bundle else True
+    verify: bool | str = ca_bundle or True
 
     async with httpx.AsyncClient(verify=verify) as client:
 
@@ -914,7 +914,7 @@ async def _run_cluster_rollback_job(
     job.nodes = [*worker_entries.values(), router_entry]
 
     ca_bundle = os.getenv("SPLITCH_CA_BUNDLE", "").strip() or config.tls.ca_bundle.strip()
-    verify: bool | str = ca_bundle if ca_bundle else True
+    verify: bool | str = ca_bundle or True
 
     async with httpx.AsyncClient(verify=verify) as client:
 
@@ -1228,12 +1228,12 @@ async def browse_node_workspace(node_id: str, subpath: str = "") -> WorkspaceDir
     if not node or not node.online:
         raise HTTPException(status_code=503, detail=f"Node '{node_id}' is offline")
     try:
-        async with httpx.AsyncClient(
-            timeout=8.0,
-            auth=cluster.agent_auth(),
-            verify=cluster.httpx_verify,
-        ) as client:
-            r = await client.get(f"{node.agent_url}/workspace/dirs", params={"subpath": subpath})
+        async with cluster.agent_http(timeout=8.0) as client:
+            r = await client.get(
+                f"{node.agent_url}/workspace/dirs",
+                params={"subpath": subpath},
+                timeout=8.0,
+            )
             raise_for_agent_error(r, max_len=300)
             return WorkspaceDirListing.model_validate(r.json())
     except HTTPException:

@@ -78,10 +78,38 @@ export function useChatStream({
   const [pendingApprovals, setPendingApprovals] = useState<Record<string, PendingApproval>>({});
   const abortRef = useRef<AbortController | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
+  const rafIdRef = useRef<number | null>(null);
+  const pendingDraftRef = useRef<ChatMessageRecord | null>(null);
+
+  const cancelDraftFlush = () => {
+    if (rafIdRef.current !== null) {
+      window.cancelAnimationFrame(rafIdRef.current);
+      rafIdRef.current = null;
+    }
+    pendingDraftRef.current = null;
+  };
+
+  const scheduleDraftFlush = (draft: ChatMessageRecord) => {
+    pendingDraftRef.current = { ...draft };
+    if (typeof window.requestAnimationFrame !== "function") {
+      setStreamingDraft(pendingDraftRef.current);
+      pendingDraftRef.current = null;
+      return;
+    }
+    if (rafIdRef.current === null) {
+      rafIdRef.current = window.requestAnimationFrame(() => {
+        rafIdRef.current = null;
+        const next = pendingDraftRef.current;
+        pendingDraftRef.current = null;
+        if (next) setStreamingDraft(next);
+      });
+    }
+  };
 
   useEffect(() => {
     return () => {
       abortRef.current?.abort();
+      cancelDraftFlush();
       if (noticeTimerRef.current !== null) {
         window.clearTimeout(noticeTimerRef.current);
       }
@@ -322,6 +350,7 @@ export function useChatStream({
               prev.map((c) => (c.id === targetConvId ? { ...c, steps: nextSteps } : c))
             );
           } else if (event === "meta") {
+            cancelDraftFlush();
             if (activeDraft) {
               const completedDraft = activeDraft;
               const completedTools = activeRoundTools;
@@ -361,13 +390,14 @@ export function useChatStream({
             });
           } else if (event === "reasoning" && activeDraft) {
             activeDraft.reasoning += String(data.text ?? "");
-            setStreamingDraft({ ...activeDraft });
+            scheduleDraftFlush(activeDraft);
             setAgentStatus((prev) => (prev ? { ...prev, phase: "thinking" } : prev));
           } else if (event === "token" && activeDraft) {
             activeDraft.content += String(data.text ?? "");
-            setStreamingDraft({ ...activeDraft });
+            scheduleDraftFlush(activeDraft);
             setAgentStatus((prev) => (prev ? { ...prev, phase: "generating" } : prev));
           } else if (event === "tool_call" && activeDraft) {
+            cancelDraftFlush();
             const tc: ToolCallRecord = {
               id: String(data.id ?? ""),
               type: "function",
@@ -487,6 +517,7 @@ export function useChatStream({
           } else if (event === "error") {
             onError(String(data.message ?? "Chat stream error"));
           } else if (event === "done") {
+            cancelDraftFlush();
             activeDraft = null;
             activeRoundTools = [];
             setStreamingDraft(null);
@@ -520,6 +551,7 @@ export function useChatStream({
         onError(err instanceof Error ? err.message : "Chat request failed");
       }
     } finally {
+      cancelDraftFlush();
       abortRef.current = null;
       setStreaming(false);
       setAgentStatus(null);
@@ -534,6 +566,7 @@ export function useChatStream({
   };
 
   const clearStreamingState = () => {
+    cancelDraftFlush();
     setStreamingDraft(null);
     setStreamingTools([]);
   };

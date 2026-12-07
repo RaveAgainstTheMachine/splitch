@@ -696,7 +696,7 @@ class MediaService:
         async with httpx.AsyncClient(
             timeout=httpx.Timeout(660.0, connect=10.0),
             auth=self.cluster.agent_auth(),
-            verify=ca if ca else True,
+            verify=ca or True,
         ) as client:
             resp = await client.post(f"{node.agent_url}/media/video/generate", json=payload)
             if resp.status_code >= 400:

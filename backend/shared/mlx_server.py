@@ -52,16 +52,15 @@ class MlxModelManager:
 
     def list_models(self) -> list[dict[str, Any]]:
         discovered = discover_mlx_models(self.models_dir)
-        out: list[dict[str, Any]] = []
-        for mid in discovered:
-            out.append(
-                {
-                    "id": mid,
-                    "object": "model",
-                    "owned_by": "mlx-lm",
-                    "status": {"value": "loaded" if mid == self.active_model_id else "unloaded"},
-                }
-            )
+        out: list[dict[str, Any]] = [
+            {
+                "id": mid,
+                "object": "model",
+                "owned_by": "mlx-lm",
+                "status": {"value": "loaded" if mid == self.active_model_id else "unloaded"},
+            }
+            for mid in discovered
+        ]
         if self.active_model_id and self.active_model_id not in discovered:
             out.append(
                 {
