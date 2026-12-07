@@ -331,7 +331,7 @@ async def _chromium_session(tmp_path: Path):
 
         try:
             ws_url = ""
-            cdp_deadline = time.monotonic() + 35.0
+            cdp_deadline = time.monotonic() + 45.0
             while time.monotonic() < cdp_deadline:
                 if chrome.returncode is not None:
                     break

@@ -106,6 +106,8 @@ class NodeStatus(BaseModel):
     in_flight: int = 0
     last_splitch_work_ts: float = Field(default=0.0, exclude=True)
     yield_until_ts: float = 0.0
+    consecutive_failures: int = 0
+    circuit_open_until: float = 0.0
     busy_reason: str | None = None
     telemetry: NodeTelemetry | None = None
 

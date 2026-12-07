@@ -148,8 +148,25 @@ class ClusterState:
         self._poll_task: asyncio.Task | None = None
         self.update_summary: UpdateSummary | None = None
         self._update_check_task: asyncio.Task | None = None
+        self._broadcast_task: asyncio.Task[Any] | None = None
         self.active_model_slots: dict[tuple[str, str], int] = {}
         self.reserved_vram_mb: dict[tuple[str, str], float] = {}
+
+    CIRCUIT_BREAKER_THRESHOLD = 3
+    CIRCUIT_BREAKER_COOLDOWN_S = 15.0
+
+    def record_node_success(self, node: NodeStatus) -> None:
+        node.consecutive_failures = 0
+        node.circuit_open_until = 0.0
+
+    def record_node_failure(self, node: NodeStatus) -> bool:
+        """Record an upstream connect/5xx failure. Returns True if this tripped the circuit."""
+        node.consecutive_failures += 1
+        if node.consecutive_failures >= self.CIRCUIT_BREAKER_THRESHOLD:
+            was_open = node.circuit_open_until > time.time()
+            node.circuit_open_until = time.time() + self.CIRCUIT_BREAKER_COOLDOWN_S
+            return not was_open
+        return False
 
     def acquire_gpu_slot(
         self, node: NodeStatus, target_model: str, est_vram_mb: float = 0.0
@@ -419,6 +436,10 @@ class ClusterState:
             self._update_check_task = asyncio.create_task(self._update_check_loop())
 
     async def stop(self) -> None:
+        if self._broadcast_task:
+            self._broadcast_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._broadcast_task
         if self._update_check_task:
             self._update_check_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
@@ -585,6 +606,8 @@ class ClusterState:
             node.online = True
             node.telemetry = telemetry
             node.latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+            if telemetry.engine_healthy or telemetry.strata_healthy:
+                self.record_node_success(node)
             if (
                 not was_online
                 and self.theme.updated_at > 0
@@ -721,7 +744,20 @@ class ClusterState:
 
     async def record_trace(self, entry: TraceEntry) -> None:
         self.traces.appendleft(entry)
-        await self.broadcast_snapshot()
+        self.schedule_broadcast()
+
+    def schedule_broadcast(self, delay_s: float = 0.1) -> None:
+        """Coalesce rapid trace/status updates into a single WS snapshot broadcast."""
+        if not self._ws_clients:
+            return
+        if self._broadcast_task is not None and not self._broadcast_task.done():
+            return
+
+        async def _debounced() -> None:
+            await asyncio.sleep(delay_s)
+            await self.broadcast_snapshot()
+
+        self._broadcast_task = asyncio.create_task(_debounced())
 
     def register_ws(self, ws: WebSocket) -> None:
         self._ws_clients.add(ws)
@@ -729,18 +765,23 @@ class ClusterState:
     def unregister_ws(self, ws: WebSocket) -> None:
         self._ws_clients.discard(ws)
 
-    async def broadcast_snapshot(self) -> None:
+    async def broadcast_snapshot(self, send_timeout_s: float = 2.0) -> None:
         if not self._ws_clients:
             return
-        payload = self.build_snapshot().model_dump(mode="json")
-        dead: list[WebSocket] = []
-        for ws in list(self._ws_clients):
+        raw_payload = self.build_snapshot().model_dump_json()
+        clients = list(self._ws_clients)
+
+        async def _send_one(ws: WebSocket) -> WebSocket | None:
             try:
-                await ws.send_json(payload)
-            except (WebSocketDisconnect, RuntimeError, OSError):
-                dead.append(ws)
-        for ws in dead:
-            self._ws_clients.discard(ws)
+                await asyncio.wait_for(ws.send_text(raw_payload), timeout=send_timeout_s)
+                return None
+            except (TimeoutError, WebSocketDisconnect, RuntimeError, OSError):
+                return ws
+
+        results = await asyncio.gather(*(_send_one(ws) for ws in clients))
+        for dead_ws in results:
+            if dead_ws is not None:
+                self._ws_clients.discard(dead_ws)
 
     async def proxy_model_action(
         self, node_id: str, action: str, model: str

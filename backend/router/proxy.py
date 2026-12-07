@@ -55,8 +55,10 @@ def _extract_usage_tokens(data: Any) -> int | None:
     return None
 
 
-def _extract_tokens_from_sse(chunk: bytes) -> int:
+def _extract_sse_token_update(chunk: bytes) -> tuple[int, int | None]:
+    """Return `(approx_delta_tokens, exact_usage_completion_tokens)` for an SSE chunk."""
     count = 0
+    exact_usage: int | None = None
     for line in chunk.splitlines():
         if not line.startswith(b"data: "):
             continue
@@ -67,7 +69,8 @@ def _extract_tokens_from_sse(chunk: bytes) -> int:
             parsed = json.loads(payload)
             usage_toks = _extract_usage_tokens(parsed)
             if usage_toks is not None:
-                return usage_toks
+                exact_usage = usage_toks
+                continue
             choices = parsed.get("choices")
             if isinstance(choices, list) and choices:
                 delta = choices[0].get("delta") or {}
@@ -84,7 +87,12 @@ def _extract_tokens_from_sse(chunk: bytes) -> int:
                 count += 1
         except (ValueError, TypeError, AttributeError):
             pass
-    return count
+    return count, exact_usage
+
+
+def _extract_tokens_from_sse(chunk: bytes) -> int:
+    delta, exact = _extract_sse_token_update(chunk)
+    return exact if exact is not None else delta
 
 
 async def forward_inference(
@@ -179,6 +187,7 @@ async def forward_inference(
             try:
                 cand_upstream = await client.send(req_obj, stream=True, auth=upstream_auth)
                 if cand_upstream.status_code in (502, 503, 504):
+                    state.record_node_failure(active_decision.node)
                     if attempt + 1 < max_attempts and _next_decision(attempted_nodes) is not None:
                         await cand_upstream.aclose()
                         active_lease.release()
@@ -200,6 +209,7 @@ async def forward_inference(
                         and attempt + 1 < max_attempts
                         and _next_decision(attempted_nodes) is not None
                     ):
+                        state.record_node_failure(active_decision.node)
                         await cand_upstream.aclose()
                         active_lease.release()
                         last_exc = httpx.RemoteProtocolError(
@@ -210,6 +220,7 @@ async def forward_inference(
                     upstream_iter = cand_iter
                     break
 
+                state.record_node_success(active_decision.node)
                 upstream = cand_upstream
                 upstream_iter = cand_iter
                 first_chunk = peeked
@@ -217,6 +228,7 @@ async def forward_inference(
                 break
             except (httpx.HTTPError, OSError) as exc:
                 last_exc = exc
+                state.record_node_failure(active_decision.node)
                 if cand_upstream is not None:
                     with contextlib.suppress(Exception):
                         await cand_upstream.aclose()
@@ -257,17 +269,26 @@ async def forward_inference(
         async def _stream_body() -> AsyncGenerator[bytes, None]:
             ttft_ms: float | None = first_ttft_ms
             approx_tokens = 0
+            exact_tokens: int | None = None
             err_msg: str | None = None
             try:
                 if first_chunk is not None:
-                    approx_tokens += _extract_tokens_from_sse(first_chunk)
+                    d_toks, u_toks = _extract_sse_token_update(first_chunk)
+                    if u_toks is not None:
+                        exact_tokens = u_toks
+                    else:
+                        approx_tokens += d_toks
                     yield first_chunk
                 async for chunk in final_iter:
                     if not chunk:
                         continue
                     if ttft_ms is None:
                         ttft_ms = round((time.perf_counter() - started) * 1000.0, 1)
-                    approx_tokens += _extract_tokens_from_sse(chunk)
+                    d_toks, u_toks = _extract_sse_token_update(chunk)
+                    if u_toks is not None:
+                        exact_tokens = u_toks
+                    else:
+                        approx_tokens += d_toks
                     yield chunk
             except (httpx.HTTPError, OSError) as exc:
                 err_msg = str(exc)
@@ -277,8 +298,9 @@ async def forward_inference(
                 if final_lease is not None:
                     final_lease.release()
                 elapsed_ms = round((time.perf_counter() - started) * 1000.0, 1)
+                final_tokens = exact_tokens if exact_tokens is not None else approx_tokens
                 gen_s = max(0.001, (elapsed_ms - (ttft_ms or 0.0)) / 1000.0)
-                tps = round(approx_tokens / gen_s, 1) if approx_tokens > 0 else None
+                tps = round(final_tokens / gen_s, 1) if final_tokens > 0 else None
                 spawn_bg(
                     state.record_trace(
                         TraceEntry(
@@ -293,7 +315,7 @@ async def forward_inference(
                             stream=True,
                             ttft_ms=ttft_ms,
                             duration_ms=elapsed_ms,
-                            completion_tokens=approx_tokens,
+                            completion_tokens=final_tokens,
                             tokens_per_sec=tps,
                             error=err_msg,
                         )
@@ -344,16 +366,17 @@ async def forward_inference(
                     headers=upstream_headers or None,
                     auth=upstream_auth,
                 )
-                if (
-                    resp_cand.status_code in (502, 503, 504)
-                    and attempt + 1 < max_attempts
-                    and _next_decision(attempted_nodes_ns) is not None
-                ):
-                    continue
+                if resp_cand.status_code in (502, 503, 504):
+                    state.record_node_failure(active_decision.node)
+                    if attempt + 1 < max_attempts and _next_decision(attempted_nodes_ns) is not None:
+                        continue
+                else:
+                    state.record_node_success(active_decision.node)
                 upstream_ns = resp_cand
                 break
             except httpx.HTTPError as exc:
                 last_ns_exc = exc
+                state.record_node_failure(active_decision.node)
                 continue
             finally:
                 active_decision.node.last_splitch_work_ts = time.time()

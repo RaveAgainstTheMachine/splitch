@@ -3,6 +3,18 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.41.0] - 2026-12-07
+
+### Stability & Hot-Path Performance
+- **Anthropic `/v1/messages` Multi-Node Failover (`backend/router/anthropic_api.py`):**
+  - Added bounded pre-first-chunk multi-node failover across unique nodes for both streaming and non-streaming `/v1/messages` requests (matching `proxy.py`), with atomic `GpuSlotLease` release/re-acquisition per attempt.
+- **Per-Node Failure Circuit Breaker (`backend/router/telemetry.py`, `policy.py`, `proxy.py`, `anthropic_api.py`, `dashboard/src/App.tsx`):**
+  - Added `consecutive_failures` and `circuit_open_until` tracking on `NodeStatus` (3 consecutive upstream 5xx/connect failures quarantine the node for 15s; cleared automatically on healthy poll or successful request) with `CIRCUIT OPEN` pill in Overview.
+- **Non-Blocking Coalesced WebSocket Broadcast (`backend/router/telemetry.py`):**
+  - Switched `broadcast_snapshot()` to single-pass Pydantic `model_dump_json()` + concurrent `asyncio.gather` with 2s per-socket timeout and slow-client eviction, plus 100ms debounce coalescing (`schedule_broadcast()`) on rapid `record_trace()` bursts.
+- **Exact SSE Usage Accounting (`backend/router/proxy.py`):**
+  - Fixed `_extract_sse_token_update()` so exact upstream `usage.completion_tokens` replaces approximated chunk counts instead of double-counting.
+
 ## [0.40.12] - 2026-12-07
 
 ### Unified GPU Slot Lease, Archive Resource Limits & Python CI Matrix

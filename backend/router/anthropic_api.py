@@ -15,10 +15,11 @@ inference backend (`llama-server`, Ollama, LM Studio, vLLM) — supporting:
 
 from __future__ import annotations
 
+import contextlib
 import json
 import time
 import uuid
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, AsyncIterator
 from typing import Any
 
 import httpx
@@ -31,7 +32,7 @@ from backend.router.policy import (
     estimate_prompt_chars,
     resolve_route,
 )
-from backend.router.telemetry import ClusterState
+from backend.router.telemetry import ClusterState, GpuSlotLease
 from backend.shared.models import AliasConfig, NodeStatus, TraceEntry
 from backend.shared.tasks import spawn_bg
 
@@ -369,118 +370,278 @@ async def handle_anthropic_messages(request: Request, state: ClusterState) -> Re
             },
         )
 
-    oai_payload = anthropic_to_openai_request(body, decision.target_model)
-    target_url, upstream_auth = state.resolve_upstream_target(
-        decision, "/v1/chat/completions"
-    )
-    extra_headers = {
-        "X-Splitch-Node": decision.node.node_id,
-        "X-Splitch-Model": decision.target_model,
-    }
-    if decision.fallback_reason:
-        extra_headers["X-Splitch-Fallback"] = decision.fallback_reason
-
     trace_id = uuid.uuid4().hex[:10]
     started = time.perf_counter()
-    est_mb = estimate_node_model_vram_mb(decision.node, decision.target_model)
+    max_attempts = min(4, max(2, len(state.nodes)))
+
+    def _next_decision(attempted: set[str]) -> RouteDecision | None:
+        fb_dec, _ = resolve_route(
+            endpoint="/v1/messages",
+            requested_model=mapped_model,
+            body=body,
+            nodes=state.nodes,
+            aliases=state.aliases,
+            control=state.control,
+            guards=state.config.guards,
+            heavy_char_threshold=state.config.router.auto_heavy_char_threshold,
+            exclude_nodes=attempted,
+            reserved_vram_mb=state.reserved_vram_mb,
+            active_model_slots=state.active_model_slots,
+        )
+        return fb_dec
+
+    def _headers_for(dec: RouteDecision) -> dict[str, str]:
+        hdrs = {
+            "X-Splitch-Node": dec.node.node_id,
+            "X-Splitch-Model": dec.target_model,
+        }
+        if dec.fallback_reason:
+            hdrs["X-Splitch-Fallback"] = dec.fallback_reason
+        return hdrs
 
     if not is_stream:
-        with state.gpu_lease(decision.node, decision.target_model, est_vram_mb=est_mb):
-            try:
-                upstream = await state.proxy_client.post(
-                    target_url, json=oai_payload, auth=upstream_auth
-                )
-                elapsed_ms = round((time.perf_counter() - started) * 1000.0, 1)
-                if upstream.status_code >= 400:
-                    spawn_bg(
-                        state.record_trace(
-                            TraceEntry(
-                                id=trace_id,
-                                timestamp=time.time(),
-                                endpoint="/v1/messages",
-                                requested_model=raw_requested_model,
-                                resolved_node=decision.node.node_id,
-                                resolved_model=decision.target_model,
-                                fallback_reason=decision.fallback_reason,
-                                status_code=upstream.status_code,
-                                stream=False,
-                                duration_ms=elapsed_ms,
-                                error=upstream.text[:300],
-                            )
-                        )
-                    )
-                    return JSONResponse(
-                        status_code=upstream.status_code,
-                        content={
-                            "type": "error",
-                            "error": {"type": "api_error", "message": upstream.text[:500]},
-                        },
-                        headers=extra_headers,
-                    )
+        attempted_nodes_ns: set[str] = set()
+        active_decision = decision
+        upstream_ns: httpx.Response | None = None
+        last_ns_exc: httpx.HTTPError | None = None
 
-                oai_data = upstream.json()
-                anth_resp = openai_to_anthropic_response(
-                    oai_data, requested_model=raw_requested_model
-                )
-                out_toks = int((anth_resp.get("usage") or {}).get("output_tokens") or 0)
-                tps = round(out_toks / max(0.001, elapsed_ms / 1000.0), 1) if out_toks > 0 else None
-                spawn_bg(
-                    state.record_trace(
-                        TraceEntry(
-                            id=trace_id,
-                            timestamp=time.time(),
-                            endpoint="/v1/messages",
-                            requested_model=raw_requested_model,
-                            resolved_node=decision.node.node_id,
-                            resolved_model=decision.target_model,
-                            fallback_reason=decision.fallback_reason,
-                            status_code=200,
-                            stream=False,
-                            ttft_ms=elapsed_ms,
-                            duration_ms=elapsed_ms,
-                            completion_tokens=out_toks,
-                            tokens_per_sec=tps,
-                        )
-                    )
-                )
-                return JSONResponse(content=anth_resp, status_code=200, headers=extra_headers)
-            except httpx.HTTPError as exc:
-                elapsed_ms = round((time.perf_counter() - started) * 1000.0, 1)
-                spawn_bg(
-                    state.record_trace(
-                        TraceEntry(
-                            id=trace_id,
-                            timestamp=time.time(),
-                            endpoint="/v1/messages",
-                            requested_model=raw_requested_model,
-                            resolved_node=decision.node.node_id,
-                            resolved_model=decision.target_model,
-                            fallback_reason=decision.fallback_reason,
-                            status_code=502,
-                            stream=False,
-                            duration_ms=elapsed_ms,
-                            error=str(exc),
-                        )
-                    )
-                )
-                raise HTTPException(status_code=502, detail=f"Upstream node error: {exc}") from exc
-            finally:
-                decision.node.last_splitch_work_ts = time.time()
+        for attempt in range(max_attempts):
+            if attempt > 0:
+                fb_decision = _next_decision(attempted_nodes_ns)
+                if fb_decision is None:
+                    break
+                active_decision = fb_decision
 
-    # Streaming: translate OpenAI SSE chunks into Anthropic Messages SSE protocol
-    lease = state.acquire_gpu_lease(decision.node, decision.target_model, est_vram_mb=est_mb)
-    req_obj = state.proxy_client.build_request("POST", target_url, json=oai_payload)
-    try:
-        upstream = await state.proxy_client.send(req_obj, stream=True, auth=upstream_auth)
-    except httpx.HTTPError as exc:
-        decision.node.last_splitch_work_ts = time.time()
-        lease.release()
-        raise HTTPException(status_code=502, detail=f"Upstream node error: {exc}") from exc
+            attempted_nodes_ns.add(active_decision.node.node_id)
+            est_mb = estimate_node_model_vram_mb(
+                active_decision.node, active_decision.target_model
+            )
+            oai_payload = anthropic_to_openai_request(body, active_decision.target_model)
+            target_url, upstream_auth = state.resolve_upstream_target(
+                active_decision, "/v1/chat/completions"
+            )
+            with state.gpu_lease(
+                active_decision.node, active_decision.target_model, est_vram_mb=est_mb
+            ):
+                try:
+                    resp_cand = await state.proxy_client.post(
+                        target_url, json=oai_payload, auth=upstream_auth
+                    )
+                    if resp_cand.status_code in (502, 503, 504):
+                        state.record_node_failure(active_decision.node)
+                        if (
+                            attempt + 1 < max_attempts
+                            and _next_decision(attempted_nodes_ns) is not None
+                        ):
+                            continue
+                    else:
+                        state.record_node_success(active_decision.node)
+                    upstream_ns = resp_cand
+                    break
+                except httpx.HTTPError as exc:
+                    last_ns_exc = exc
+                    state.record_node_failure(active_decision.node)
+                    continue
+                finally:
+                    active_decision.node.last_splitch_work_ts = time.time()
+
+        elapsed_ms = round((time.perf_counter() - started) * 1000.0, 1)
+        if upstream_ns is None:
+            spawn_bg(
+                state.record_trace(
+                    TraceEntry(
+                        id=trace_id,
+                        timestamp=time.time(),
+                        endpoint="/v1/messages",
+                        requested_model=raw_requested_model,
+                        resolved_node=active_decision.node.node_id,
+                        resolved_model=active_decision.target_model,
+                        fallback_reason=active_decision.fallback_reason,
+                        status_code=502,
+                        stream=False,
+                        duration_ms=elapsed_ms,
+                        error=str(last_ns_exc),
+                    )
+                )
+            )
+            raise HTTPException(
+                status_code=502, detail=f"Upstream node error: {last_ns_exc}"
+            ) from last_ns_exc
+
+        extra_headers = _headers_for(active_decision)
+        if upstream_ns.status_code >= 400:
+            spawn_bg(
+                state.record_trace(
+                    TraceEntry(
+                        id=trace_id,
+                        timestamp=time.time(),
+                        endpoint="/v1/messages",
+                        requested_model=raw_requested_model,
+                        resolved_node=active_decision.node.node_id,
+                        resolved_model=active_decision.target_model,
+                        fallback_reason=active_decision.fallback_reason,
+                        status_code=upstream_ns.status_code,
+                        stream=False,
+                        duration_ms=elapsed_ms,
+                        error=upstream_ns.text[:300],
+                    )
+                )
+            )
+            return JSONResponse(
+                status_code=upstream_ns.status_code,
+                content={
+                    "type": "error",
+                    "error": {"type": "api_error", "message": upstream_ns.text[:500]},
+                },
+                headers=extra_headers,
+            )
+
+        oai_data = upstream_ns.json()
+        anth_resp = openai_to_anthropic_response(
+            oai_data, requested_model=raw_requested_model
+        )
+        out_toks = int((anth_resp.get("usage") or {}).get("output_tokens") or 0)
+        tps = round(out_toks / max(0.001, elapsed_ms / 1000.0), 1) if out_toks > 0 else None
+        spawn_bg(
+            state.record_trace(
+                TraceEntry(
+                    id=trace_id,
+                    timestamp=time.time(),
+                    endpoint="/v1/messages",
+                    requested_model=raw_requested_model,
+                    resolved_node=active_decision.node.node_id,
+                    resolved_model=active_decision.target_model,
+                    fallback_reason=active_decision.fallback_reason,
+                    status_code=200,
+                    stream=False,
+                    ttft_ms=elapsed_ms,
+                    duration_ms=elapsed_ms,
+                    completion_tokens=out_toks,
+                    tokens_per_sec=tps,
+                )
+            )
+        )
+        return JSONResponse(content=anth_resp, status_code=200, headers=extra_headers)
+
+    # Streaming: bounded pre-first-line failover + OpenAI SSE -> Anthropic SSE translation
+    attempted_nodes: set[str] = set()
+    active_decision = decision
+    active_lease: GpuSlotLease | None = None
+    upstream: httpx.Response | None = None
+    upstream_iter: AsyncIterator[str] | None = None
+    first_line: str | None = None
+    first_ttft_ms: float | None = None
+    last_exc: Exception | None = None
+
+    for attempt in range(max_attempts):
+        if attempt > 0:
+            fb_decision = _next_decision(attempted_nodes)
+            if fb_decision is None:
+                break
+            active_decision = fb_decision
+
+        attempted_nodes.add(active_decision.node.node_id)
+        est_mb = estimate_node_model_vram_mb(
+            active_decision.node, active_decision.target_model
+        )
+        active_lease = state.acquire_gpu_lease(
+            active_decision.node, active_decision.target_model, est_vram_mb=est_mb
+        )
+        oai_payload = anthropic_to_openai_request(body, active_decision.target_model)
+        target_url, upstream_auth = state.resolve_upstream_target(
+            active_decision, "/v1/chat/completions"
+        )
+        req_obj = state.proxy_client.build_request("POST", target_url, json=oai_payload)
+        cand_upstream: httpx.Response | None = None
+        try:
+            cand_upstream = await state.proxy_client.send(
+                req_obj, stream=True, auth=upstream_auth
+            )
+            if cand_upstream.status_code in (502, 503, 504):
+                state.record_node_failure(active_decision.node)
+                if attempt + 1 < max_attempts and _next_decision(attempted_nodes) is not None:
+                    await cand_upstream.aclose()
+                    active_lease.release()
+                    continue
+                upstream = cand_upstream
+                upstream_iter = cand_upstream.aiter_lines()
+                break
+
+            cand_iter = cand_upstream.aiter_lines()
+            peeked: str | None = None
+            async for raw_line in cand_iter:
+                if raw_line:
+                    peeked = raw_line
+                    break
+
+            if peeked is None:
+                if (
+                    cand_upstream.status_code < 400
+                    and attempt + 1 < max_attempts
+                    and _next_decision(attempted_nodes) is not None
+                ):
+                    state.record_node_failure(active_decision.node)
+                    await cand_upstream.aclose()
+                    active_lease.release()
+                    last_exc = httpx.RemoteProtocolError(
+                        "Upstream stream closed before first line"
+                    )
+                    continue
+                upstream = cand_upstream
+                upstream_iter = cand_iter
+                break
+
+            state.record_node_success(active_decision.node)
+            upstream = cand_upstream
+            upstream_iter = cand_iter
+            first_line = peeked
+            first_ttft_ms = round((time.perf_counter() - started) * 1000.0, 1)
+            break
+        except (httpx.HTTPError, OSError) as exc:
+            last_exc = exc
+            state.record_node_failure(active_decision.node)
+            if cand_upstream is not None:
+                with contextlib.suppress(Exception):
+                    await cand_upstream.aclose()
+            active_decision.node.last_splitch_work_ts = time.time()
+            active_lease.release()
+            continue
+
+    if upstream is None or upstream_iter is None:
+        if active_lease is not None:
+            active_lease.release()
+        elapsed_ms = round((time.perf_counter() - started) * 1000.0, 1)
+        spawn_bg(
+            state.record_trace(
+                TraceEntry(
+                    id=trace_id,
+                    timestamp=time.time(),
+                    endpoint="/v1/messages",
+                    requested_model=raw_requested_model,
+                    resolved_node=active_decision.node.node_id,
+                    resolved_model=active_decision.target_model,
+                    fallback_reason=active_decision.fallback_reason,
+                    status_code=502,
+                    stream=True,
+                    duration_ms=elapsed_ms,
+                    error=str(last_exc),
+                )
+            )
+        )
+        raise HTTPException(
+            status_code=502, detail=f"Upstream node error: {last_exc}"
+        ) from last_exc
+
+    extra_headers = _headers_for(active_decision)
+    final_upstream = upstream
+    final_iter = upstream_iter
+    final_decision = active_decision
+    final_lease = active_lease
 
     async def _stream_anthropic() -> AsyncGenerator[bytes, None]:
         msg_id = f"msg_{uuid.uuid4().hex[:20]}"
         est_in_tokens = max(1, (estimate_prompt_chars(body) + 3) // 4)
-        ttft_ms: float | None = None
+        ttft_ms: float | None = first_ttft_ms
         out_tokens = 0
         in_tokens = est_in_tokens
         stop_reason = "end_turn"
@@ -523,7 +684,13 @@ async def handle_anthropic_messages(request: Request, state: ClusterState) -> Re
                 },
             )
 
-            async for line in upstream.aiter_lines():
+            async def _all_lines() -> AsyncIterator[str]:
+                if first_line is not None:
+                    yield first_line
+                async for raw_line in final_iter:
+                    yield raw_line
+
+            async for line in _all_lines():
                 if not line.startswith("data: "):
                     continue
                 payload_str = line[6:].strip()
@@ -674,9 +841,10 @@ async def handle_anthropic_messages(request: Request, state: ClusterState) -> Re
         except (httpx.HTTPError, OSError) as exc:
             err_msg = str(exc)
         finally:
-            await upstream.aclose()
-            decision.node.last_splitch_work_ts = time.time()
-            lease.release()
+            await final_upstream.aclose()
+            final_decision.node.last_splitch_work_ts = time.time()
+            if final_lease is not None:
+                final_lease.release()
             elapsed_ms = round((time.perf_counter() - started) * 1000.0, 1)
             gen_s = max(0.001, (elapsed_ms - (ttft_ms or 0.0)) / 1000.0)
             tps = round(out_tokens / gen_s, 1) if out_tokens > 0 else None
@@ -687,10 +855,10 @@ async def handle_anthropic_messages(request: Request, state: ClusterState) -> Re
                         timestamp=time.time(),
                         endpoint="/v1/messages",
                         requested_model=raw_requested_model,
-                        resolved_node=decision.node.node_id,
-                        resolved_model=decision.target_model,
-                        fallback_reason=decision.fallback_reason,
-                        status_code=upstream.status_code,
+                        resolved_node=final_decision.node.node_id,
+                        resolved_model=final_decision.target_model,
+                        fallback_reason=final_decision.fallback_reason,
+                        status_code=final_upstream.status_code,
                         stream=True,
                         ttft_ms=ttft_ms,
                         duration_ms=elapsed_ms,

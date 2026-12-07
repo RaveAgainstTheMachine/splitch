@@ -159,6 +159,8 @@ def check_node_eligibility(
         return f"{node.node_id}_engine_down"
     if control.force_node != "auto" and node.node_id != control.force_node:
         return f"forced_{control.force_node}"
+    if node.circuit_open_until > time.time() and control.force_node != node.node_id:
+        return f"{node.node_id}_circuit_open"
     if control.gaming_mode and node.yield_on_gaming:
         return "gaming_mode"
 

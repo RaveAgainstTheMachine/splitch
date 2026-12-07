@@ -1067,7 +1067,9 @@ function NodeCard({
                       ? "COOLDOWN"
                       : node.busy_reason.endsWith("_vram_low")
                         ? "LOW VRAM"
-                        : node.busy_reason.endsWith("_storage_unmounted")
+                        : node.busy_reason.endsWith("_circuit_open")
+                          ? "CIRCUIT OPEN"
+                          : node.busy_reason.endsWith("_storage_unmounted")
                           ? "UNMOUNTED"
                           : node.busy_reason.startsWith("forced_")
                             ? "STANDBY"

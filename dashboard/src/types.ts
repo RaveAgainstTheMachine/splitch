@@ -104,6 +104,8 @@ export interface NodeStatus {
   latency_ms: number;
   in_flight: number;
   yield_until_ts?: number;
+  consecutive_failures?: number;
+  circuit_open_until?: number;
   busy_reason: string | null;
   telemetry: NodeTelemetry | null;
 }
