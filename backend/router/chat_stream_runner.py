@@ -58,6 +58,162 @@ from backend.shared.security import sign_tool_approval
 from backend.shared.tasks import spawn_bg
 
 
+async def _handle_remember_shortcut(
+    *,
+    conv_id: str,
+    conv: ConversationSummary,
+    stripped_req: str,
+    store: ChatStore,
+    mem_store: MemoryStore,
+) -> list[bytes]:
+    """Handle `/remember <fact>` (or `/remember global <fact>`) without hitting an LLM."""
+    fact_raw = stripped_req[len("/remember") :].strip()
+    scope = f"project:{norm_ws_key(conv.workspace_subpath)}"
+    if fact_raw.lower().startswith("global "):
+        scope = "global"
+        fact_raw = fact_raw[7:].strip()
+    if conv.memory_mode != "read_write":
+        reply_txt = f"Memory is currently `{conv.memory_mode}` for this conversation."
+    elif not fact_raw:
+        reply_txt = "Usage: `/remember <fact>` (or `/remember global <fact>`)."
+    else:
+        try:
+            rec = await asyncio.to_thread(
+                mem_store.add_memory,
+                MemoryCreateRequest(scope=scope, kind="core", content=fact_raw, importance=0.85),
+                source_conv_id=conv_id,
+            )
+            reply_txt = f"Remembered in `{rec.scope}` (`core`, id `{rec.id}`): {rec.content}"
+        except ValueError as exc:
+            reply_txt = f"Could not save memory: {exc}"
+    asst_msg = ChatMessageRecord(
+        id=uuid.uuid4().hex[:12],
+        conversation_id=conv_id,
+        role="assistant",
+        content=reply_txt,
+        meta={"memory_shortcut": True},
+        created_at=time.time(),
+    )
+    await asyncio.to_thread(store.add_message, asst_msg)
+    return [_sse("token", {"text": reply_txt}), _sse("done", {"message": asst_msg.model_dump()})]
+
+
+async def _execute_media_tool(
+    *,
+    t_name: str,
+    parsed_args: dict[str, Any],
+    media_service: MediaService | None,
+) -> tuple[bool, str, str | None, str | None]:
+    """Execute `generate_image` or `generate_video` via MediaService."""
+    if media_service is None:
+        return False, "Media generation service is not configured.", None, None
+    is_vid = t_name == "generate_video"
+    try:
+        eng_arg = parsed_args.get("engine")
+        jev_task_arg = parsed_args.get("jeveration_task")
+        m_job = await media_service.generate_sync(
+            MediaGenerateRequest(
+                kind="video" if is_vid else "image",
+                prompt=str(parsed_args.get("prompt", "")),
+                negative_prompt=str(parsed_args.get("negative_prompt", "")),
+                model=str(parsed_args.get("model", "")),
+                engine=str(eng_arg) if eng_arg else None,  # type: ignore[arg-type]
+                jeveration_task=str(jev_task_arg) if jev_task_arg else None,  # type: ignore[arg-type]
+                width=int(parsed_args.get("width") or (768 if is_vid else 1024)),
+                height=int(parsed_args.get("height") or (512 if is_vid else 1024)),
+                steps=int(parsed_args.get("steps") or 20),
+                frames=int(parsed_args.get("frames") or 16),
+                fps=int(parsed_args.get("fps") or 8),
+            )
+        )
+        if m_job.status == "completed" and m_job.file_url:
+            out = json.dumps(
+                {
+                    "ok": True,
+                    "kind": m_job.kind,
+                    "url": m_job.file_url,
+                    "node": m_job.node_id,
+                    "engine": m_job.media_engine,
+                    "model": m_job.model,
+                    "seed": m_job.seed,
+                    "size": f"{m_job.width}x{m_job.height}",
+                    "duration_ms": m_job.duration_ms,
+                }
+            )
+            return True, out, m_job.file_url, m_job.kind
+        return False, f"Media generation failed: {m_job.error or 'unknown error'}", None, None
+    except HTTPException as exc:
+        return False, f"Media generation unavailable: {exc.detail}", None, None
+    except (httpx.HTTPError, OSError, RuntimeError, ValueError, TypeError) as exc:
+        return False, f"Media generation error: {exc}", None, None
+
+
+async def _execute_workspace_agent_tool(
+    *,
+    cluster: ClusterState,
+    active_conv: ConversationSummary,
+    conv: ConversationSummary,
+    t_name: str,
+    parsed_args: dict[str, Any],
+) -> tuple[bool, str, str | None, dict[str, Any] | None, str | None]:
+    """Sign and dispatch a workspace tool call to the target splitch-agent node."""
+    exec_node = resolve_exec_node(cluster, active_conv.exec_node)
+    if not exec_node or not exec_node.online:
+        return False, f"Execution node '{conv.exec_node or 'auto'}' is offline.", None, None, None
+    try:
+        approval_nonce = secrets.token_hex(8)
+        tool_headers: dict[str, str] = {
+            "X-Splitch-Router-Approved": "1",
+            "X-Splitch-Approval-Nonce": approval_nonce,
+        }
+        if cluster.router_private_key is not None:
+            ts_hdr, sig_hdr = sign_tool_approval_ed25519(
+                cluster.router_private_key,
+                t_name,
+                parsed_args,
+                conv.workspace_subpath,
+                nonce=approval_nonce,
+            )
+            tool_headers["X-Splitch-Approval-Ts"] = ts_hdr
+            tool_headers["X-Splitch-Approval-Sig"] = sig_hdr
+        elif cluster.agent_token:
+            ts_hdr, sig_hdr = sign_tool_approval(
+                cluster.agent_token,
+                t_name,
+                parsed_args,
+                conv.workspace_subpath,
+                nonce=approval_nonce,
+            )
+            tool_headers["X-Splitch-Approval-Ts"] = ts_hdr
+            tool_headers["X-Splitch-Approval-Sig"] = sig_hdr
+        async with httpx.AsyncClient(
+            timeout=25.0,
+            headers=tool_headers,
+            auth=cluster.agent_auth(),
+            verify=cluster.httpx_verify,
+        ) as http:
+            r = await http.post(
+                f"{exec_node.agent_url}/tools/execute",
+                json={
+                    "tool": t_name,
+                    "arguments": parsed_args,
+                    "workspace_subpath": conv.workspace_subpath,
+                },
+            )
+            if r.status_code == 200:
+                body = r.json()
+                return (
+                    bool(body.get("ok", False)),
+                    str(body.get("output", "")),
+                    body.get("diff"),
+                    body.get("verification"),
+                    body.get("sandbox"),
+                )
+            return False, f"HTTP {r.status_code}: {r.text[:300]}", None, None, None
+    except httpx.HTTPError as exc:
+        return False, f"Agent tool call failed: {exc}", None, None, None
+
+
 async def stream_chat_events(
     *,
     conv_id: str,
@@ -79,36 +235,14 @@ async def stream_chat_events(
 
     stripped_req = req.content.strip()
     if stripped_req == "/remember" or stripped_req.startswith("/remember "):
-        fact_raw = stripped_req[len("/remember"):].strip()
-        scope = f"project:{norm_ws_key(conv.workspace_subpath)}"
-        if fact_raw.lower().startswith("global "):
-            scope = "global"
-            fact_raw = fact_raw[7:].strip()
-        if conv.memory_mode != "read_write":
-            reply_txt = f"Memory is currently `{conv.memory_mode}` for this conversation."
-        elif not fact_raw:
-            reply_txt = "Usage: `/remember <fact>` (or `/remember global <fact>`)."
-        else:
-            try:
-                rec = await asyncio.to_thread(
-                    mem_store.add_memory,
-                    MemoryCreateRequest(scope=scope, kind="core", content=fact_raw, importance=0.85),
-                    source_conv_id=conv_id,
-                )
-                reply_txt = f"Remembered in `{rec.scope}` (`core`, id `{rec.id}`): {rec.content}"
-            except ValueError as exc:
-                reply_txt = f"Could not save memory: {exc}"
-        asst_msg = ChatMessageRecord(
-            id=uuid.uuid4().hex[:12],
-            conversation_id=conv_id,
-            role="assistant",
-            content=reply_txt,
-            meta={"memory_shortcut": True},
-            created_at=time.time(),
-        )
-        await asyncio.to_thread(store.add_message, asst_msg)
-        yield _sse("token", {"text": reply_txt})
-        yield _sse("done", {"message": asst_msg.model_dump()})
+        for pkt in await _handle_remember_shortcut(
+            conv_id=conv_id,
+            conv=conv,
+            stripped_req=stripped_req,
+            store=store,
+            mem_store=mem_store,
+        ):
+            yield pkt
         return
 
     prep_events, turn = await prepare_chat_turn(
@@ -959,55 +1093,13 @@ async def stream_chat_events(
                         else f"Swarm agent '{aid}' not found."
                     )
                 elif t_name in ("generate_image", "generate_video"):
-                    if media_service is None:
-                        tool_ok = False
-                        tool_output = "Media generation service is not configured."
-                    else:
-                        is_vid = t_name == "generate_video"
-                        try:
-                            eng_arg = parsed_args.get("engine")
-                            jev_task_arg = parsed_args.get("jeveration_task")
-                            m_job = await media_service.generate_sync(
-                                MediaGenerateRequest(
-                                    kind="video" if is_vid else "image",
-                                    prompt=str(parsed_args.get("prompt", "")),
-                                    negative_prompt=str(parsed_args.get("negative_prompt", "")),
-                                    model=str(parsed_args.get("model", "")),
-                                    engine=str(eng_arg) if eng_arg else None,  # type: ignore[arg-type]
-                                    jeveration_task=str(jev_task_arg) if jev_task_arg else None,  # type: ignore[arg-type]
-                                    width=int(parsed_args.get("width") or (768 if is_vid else 1024)),
-                                    height=int(parsed_args.get("height") or (512 if is_vid else 1024)),
-                                    steps=int(parsed_args.get("steps") or 20),
-                                    frames=int(parsed_args.get("frames") or 16),
-                                    fps=int(parsed_args.get("fps") or 8),
-                                )
-                            )
-                            if m_job.status == "completed" and m_job.file_url:
-                                tool_ok = True
-                                tool_media_url = m_job.file_url
-                                tool_media_kind = m_job.kind
-                                tool_output = json.dumps(
-                                    {
-                                        "ok": True,
-                                        "kind": m_job.kind,
-                                        "url": m_job.file_url,
-                                        "node": m_job.node_id,
-                                        "engine": m_job.media_engine,
-                                        "model": m_job.model,
-                                        "seed": m_job.seed,
-                                        "size": f"{m_job.width}x{m_job.height}",
-                                        "duration_ms": m_job.duration_ms,
-                                    }
-                                )
-                            else:
-                                tool_ok = False
-                                tool_output = f"Media generation failed: {m_job.error or 'unknown error'}"
-                        except HTTPException as exc:
-                            tool_ok = False
-                            tool_output = f"Media generation unavailable: {exc.detail}"
-                        except (httpx.HTTPError, OSError, RuntimeError, ValueError, TypeError) as exc:
-                            tool_ok = False
-                            tool_output = f"Media generation error: {exc}"
+                    tool_ok, tool_output, tool_media_url, tool_media_kind = (
+                        await _execute_media_tool(
+                            t_name=t_name,
+                            parsed_args=parsed_args,
+                            media_service=media_service,
+                        )
+                    )
                 elif t_name.startswith("mcp__"):
                     parts = t_name.split("__", 2)
                     srv_id = parts[1] if len(parts) == 3 else ""
@@ -1028,64 +1120,19 @@ async def stream_chat_events(
                         )
                         tool_ok = not tool_output.startswith("MCP error:")
                 else:
-                    exec_node = resolve_exec_node(cluster, active_conv.exec_node)
-                    if not exec_node or not exec_node.online:
-                        tool_output = f"Execution node '{conv.exec_node or 'auto'}' is offline."
-                        tool_ok = False
-                    else:
-                        try:
-                            approval_nonce = secrets.token_hex(8)
-                            tool_headers: dict[str, str] = {
-                                "X-Splitch-Router-Approved": "1",
-                                "X-Splitch-Approval-Nonce": approval_nonce,
-                            }
-                            if cluster.router_private_key is not None:
-                                ts_hdr, sig_hdr = sign_tool_approval_ed25519(
-                                    cluster.router_private_key,
-                                    t_name,
-                                    parsed_args,
-                                    conv.workspace_subpath,
-                                    nonce=approval_nonce,
-                                )
-                                tool_headers["X-Splitch-Approval-Ts"] = ts_hdr
-                                tool_headers["X-Splitch-Approval-Sig"] = sig_hdr
-                            elif cluster.agent_token:
-                                ts_hdr, sig_hdr = sign_tool_approval(
-                                    cluster.agent_token,
-                                    t_name,
-                                    parsed_args,
-                                    conv.workspace_subpath,
-                                    nonce=approval_nonce,
-                                )
-                                tool_headers["X-Splitch-Approval-Ts"] = ts_hdr
-                                tool_headers["X-Splitch-Approval-Sig"] = sig_hdr
-                            async with httpx.AsyncClient(
-                                timeout=25.0,
-                                headers=tool_headers,
-                                auth=cluster.agent_auth(),
-                                verify=cluster.httpx_verify,
-                            ) as http:
-                                r = await http.post(
-                                    f"{exec_node.agent_url}/tools/execute",
-                                    json={
-                                        "tool": t_name,
-                                        "arguments": parsed_args,
-                                        "workspace_subpath": conv.workspace_subpath,
-                                    },
-                                )
-                                if r.status_code == 200:
-                                    body = r.json()
-                                    tool_ok = bool(body.get("ok", False))
-                                    tool_output = str(body.get("output", ""))
-                                    tool_diff = body.get("diff")
-                                    tool_verification = body.get("verification")
-                                    tool_sandbox = body.get("sandbox")
-                                else:
-                                    tool_ok = False
-                                    tool_output = f"HTTP {r.status_code}: {r.text[:300]}"
-                        except httpx.HTTPError as exc:
-                            tool_ok = False
-                            tool_output = f"Agent tool call failed: {exc}"
+                    (
+                        tool_ok,
+                        tool_output,
+                        tool_diff,
+                        tool_verification,
+                        tool_sandbox,
+                    ) = await _execute_workspace_agent_tool(
+                        cluster=cluster,
+                        active_conv=active_conv,
+                        conv=conv,
+                        t_name=t_name,
+                        parsed_args=parsed_args,
+                    )
 
                 if not tool_ok and any(
                     kw in tool_output.lower()

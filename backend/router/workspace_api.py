@@ -8,6 +8,7 @@ from typing import Any
 import httpx
 from fastapi import APIRouter, FastAPI, HTTPException
 
+from backend.router.http_utils import raise_for_agent_error
 from backend.router.telemetry import ClusterState
 from backend.shared.models import (
     AgentsMdPayload,
@@ -63,13 +64,7 @@ def build_workspace_router(
                     params=params,
                     json=json_body,
                 )
-                if r.status_code >= 400:
-                    detail = r.text[:300]
-                    try:
-                        detail = str(r.json().get("detail", detail))
-                    except ValueError:
-                        pass
-                    raise HTTPException(status_code=r.status_code, detail=detail)
+                raise_for_agent_error(r, max_len=300)
                 return r.json()
         except HTTPException:
             raise

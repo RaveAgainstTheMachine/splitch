@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import platform
@@ -175,9 +176,7 @@ async def save_control_state(state_path: Path, control: ControlState) -> None:
     def _write() -> None:
         state_path.write_text(payload, encoding="utf-8")
         if sys.platform != "win32":
-            try:
+            with contextlib.suppress(OSError):
                 state_path.chmod(0o600)
-            except OSError:
-                pass
 
     await asyncio.to_thread(_write)

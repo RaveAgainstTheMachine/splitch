@@ -58,9 +58,6 @@ from backend.agent.engine_config_routes import (
     build_engine_config_router,
 )
 from backend.agent.engine_config_routes import (
-    clean_storage_cache as _clean_storage_cache_impl,
-)
-from backend.agent.engine_config_routes import (
     read_engine_runtime_config as _read_engine_runtime_config_impl,
 )
 from backend.agent.engine_config_routes import (
@@ -188,7 +185,6 @@ from backend.shared.models import (
     NodeTelemetry,
     PullModelRequest,
     SkillSyncPayload,
-    StorageCleanResponse,
     StorageUsageResponse,
     StrataJobState,
     ToolExecRequest,
@@ -903,10 +899,6 @@ def _apply_engine_runtime_config(cfg: EngineRuntimeConfig) -> EngineRuntimeConfi
 
 def _scan_storage_usage() -> StorageUsageResponse:
     return _scan_storage_usage_impl(STORAGE_PATH)
-
-
-def _clean_storage_cache() -> StorageCleanResponse:
-    return _clean_storage_cache_impl(STORAGE_PATH)
 
 
 # ── Managed Local Media Engine (`sd-server` / ComfyUI) Lifecycle ─────────────

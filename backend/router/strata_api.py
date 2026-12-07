@@ -7,6 +7,7 @@ import asyncio
 import httpx
 from fastapi import APIRouter, HTTPException
 
+from backend.router.http_utils import raise_for_agent_error
 from backend.router.telemetry import ClusterState
 from backend.shared.models import (
     NodeStrataStatus,
@@ -68,13 +69,7 @@ def build_strata_router(cluster: ClusterState) -> APIRouter:
                 verify=cluster.httpx_verify,
             ) as client:
                 r = await client.post(f"{node.agent_url}{agent_path}", json=payload or {})
-                if r.status_code >= 400:
-                    detail = r.text[:400]
-                    try:
-                        detail = str(r.json().get("detail", detail))
-                    except ValueError:
-                        pass
-                    raise HTTPException(status_code=r.status_code, detail=detail)
+                raise_for_agent_error(r, max_len=400)
                 return r.json()
         except HTTPException:
             raise

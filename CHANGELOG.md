@@ -3,6 +3,18 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.40.6] - 2026-12-07
+
+### Codebase Cleanup, Deduplication & Complexity Refactor
+- **Deduplication (`backend/shared/updater.py`, `backend/router/http_utils.py`):**
+  - Consolidated 3 duplicated dashboard `npm ci/install --ignore-scripts` + `npm run build` blocks in `backend/shared/updater.py` into `_rebuild_dashboard_bundle()`.
+  - Consolidated 7 duplicated agent-proxy HTTP error unwrapping blocks across `app.py`, `strata_api.py`, `workspace_api.py`, and `media_api.py` into `raise_for_agent_error()` / `extract_agent_error_detail()` in `backend/router/http_utils.py`.
+- **Dead Code Removal & Mechanical Simplification (`dashboard/src/components/ThemeDialog.tsx`, `backend/agent/main.py`):**
+  - Removed unused `ThemeSettingsButton` component, unused `_clean_storage_cache()` wrapper on `backend/agent/main.py`, and applied 10 Ruff `SIM105`/`SIM108`/`SIM300` cleanups.
+- **Complexity & DI Refactor (`backend/router/chat_stream_runner.py`, `backend/router/app.py`):**
+  - Extracted `_handle_remember_shortcut()`, `_execute_media_tool()`, and `_execute_workspace_agent_tool()` from `stream_chat_events()`.
+  - Added `bind_router_state()` / `create_router_app()` in `backend/router/app.py` binding `config`, `cluster`, `join_tokens`, `session_tokens`, and `login_failures` to `app.state`.
+
 ## [0.40.5] - 2026-12-07
 
 ### Code-Review Hardening & Hook Lifecycle Fixes

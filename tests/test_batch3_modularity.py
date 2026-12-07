@@ -3,20 +3,30 @@
 from __future__ import annotations
 
 import ast
+import asyncio
 import json
 import sqlite3
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from backend.agent import main as agent_main
 from backend.agent import telemetry_poller
 from backend.agent.engine_config_routes import build_engine_config_router
+from backend.router import app as router_app_mod
 from backend.router.chat_api import build_chat_router
+from backend.router.chat_store import ChatStore
+from backend.router.chat_stream_runner import (
+    _execute_media_tool,
+    _execute_workspace_agent_tool,
+    _handle_remember_shortcut,
+)
 from backend.router.config import SplitchConfig
+from backend.router.http_utils import extract_agent_error_detail, raise_for_agent_error
 from backend.router.memory_store import MemoryStore
 from backend.router.telemetry import ClusterState
 from backend.shared import models as models_pkg
@@ -25,6 +35,7 @@ from backend.shared.models import media as media_models
 from backend.shared.models import platform as platform_models
 from backend.shared.models import strata as strata_models
 from backend.shared.models import telemetry as telemetry_models
+from backend.shared.models.chat import ConversationCreate, ConversationSummary
 
 
 def _parse_sse(raw: str) -> list[tuple[str, dict[str, Any]]]:
@@ -224,26 +235,28 @@ def test_agent_telemetry_poller_extraction_and_reexports(tmp_path: Path) -> None
     assert free_nested >= 0
 
 
+def _calls_named(node: ast.AST, fn_name: str) -> list[ast.Call]:
+    return [
+        n
+        for n in ast.walk(node)
+        if isinstance(n, ast.Call)
+        and isinstance(n.func, ast.Name)
+        and n.func.id == fn_name
+    ]
+
+
 def test_updater_should_build_ui_uses_ignore_scripts() -> None:
     updater_path = Path(__file__).resolve().parents[1] / "backend" / "shared" / "updater.py"
     tree = ast.parse(updater_path.read_text(encoding="utf-8"))
-
-    perform_update_fn = next(
-        node
+    funcs = {
+        node.name: node
         for node in tree.body
-        if isinstance(node, ast.FunctionDef) and node.name == "perform_update"
-    )
-    should_build_blocks = [
-        node
-        for node in ast.walk(perform_update_fn)
-        if isinstance(node, ast.If)
-        and isinstance(node.test, ast.Name)
-        and node.test.id == "should_build_ui"
-    ]
-    assert len(should_build_blocks) == 1
+        if isinstance(node, ast.FunctionDef)
+    }
 
+    rebuild_fn = funcs["_rebuild_dashboard_bundle"]
     list_literals: list[list[str]] = []
-    for node in ast.walk(should_build_blocks[0]):
+    for node in ast.walk(rebuild_fn):
         if isinstance(node, ast.List):
             strs = [
                 elt.value
@@ -255,5 +268,154 @@ def test_updater_should_build_ui_uses_ignore_scripts() -> None:
 
     ci_cmds = [s for s in list_literals if "ci" in s]
     install_cmds = [s for s in list_literals if "install" in s]
+    build_cmds = [s for s in list_literals if "run" in s and "build" in s]
     assert ci_cmds and all("--ignore-scripts" in cmd for cmd in ci_cmds)
     assert install_cmds and all("--ignore-scripts" in cmd for cmd in install_cmds)
+    assert build_cmds
+
+    for caller_name in ("perform_update", "perform_rollback", "fix_doctor_issues"):
+        assert _calls_named(funcs[caller_name], "_rebuild_dashboard_bundle"), (
+            f"{caller_name} must call _rebuild_dashboard_bundle"
+        )
+
+    for gated_caller in ("perform_update", "perform_rollback"):
+        should_build_blocks = [
+            node
+            for node in ast.walk(funcs[gated_caller])
+            if isinstance(node, ast.If)
+            and isinstance(node.test, ast.Name)
+            and node.test.id == "should_build_ui"
+        ]
+        assert len(should_build_blocks) == 1
+        assert _calls_named(should_build_blocks[0], "_rebuild_dashboard_bundle")
+
+
+def test_http_utils_extract_and_raise_for_agent_error() -> None:
+    ok_resp = httpx.Response(status_code=200, json={"ok": True})
+    raise_for_agent_error(ok_resp)
+
+    border_ok_resp = httpx.Response(status_code=399, text="redirect-like")
+    raise_for_agent_error(border_ok_resp)
+
+    json_err_resp = httpx.Response(status_code=422, json={"detail": "Unsupported gguf quantization"})
+    assert extract_agent_error_detail(json_err_resp) == "Unsupported gguf quantization"
+    with pytest.raises(HTTPException) as exc_json:
+        raise_for_agent_error(json_err_resp)
+    assert exc_json.value.status_code == 422
+    assert exc_json.value.detail == "Unsupported gguf quantization"
+
+    long_plain = "gateway failure: " + ("x" * 350)
+    plain_resp = httpx.Response(status_code=502, text=long_plain)
+    assert extract_agent_error_detail(plain_resp, max_len=40) == long_plain[:40]
+    with pytest.raises(HTTPException) as exc_plain:
+        raise_for_agent_error(plain_resp, max_len=40)
+    assert exc_plain.value.status_code == 502
+    assert exc_plain.value.detail == long_plain[:40]
+
+    no_detail_json = httpx.Response(status_code=500, json={"error": "boom"})
+    assert extract_agent_error_detail(no_detail_json) == '{"error":"boom"}'
+    with pytest.raises(HTTPException) as exc_no_detail:
+        raise_for_agent_error(no_detail_json)
+    assert exc_no_detail.value.status_code == 500
+    assert exc_no_detail.value.detail == '{"error":"boom"}'
+
+
+def test_create_router_app_binds_expected_app_state() -> None:
+    bound_app = router_app_mod.create_router_app()
+    assert bound_app is router_app_mod.app
+    for attr, expected in (
+        ("config", router_app_mod.config),
+        ("cluster", router_app_mod.cluster),
+        ("join_tokens", router_app_mod.join_tokens),
+        ("session_tokens", router_app_mod._SESSION_TOKENS),
+        ("login_failures", router_app_mod._LOGIN_FAILURES),
+    ):
+        assert hasattr(bound_app.state, attr)
+        assert getattr(bound_app.state, attr) is expected
+
+    fresh_app = FastAPI()
+    returned = router_app_mod.bind_router_state(fresh_app)
+    assert returned is fresh_app
+    assert fresh_app.state.config is router_app_mod.config
+    assert fresh_app.state.cluster is router_app_mod.cluster
+    assert fresh_app.state.join_tokens is router_app_mod.join_tokens
+    assert fresh_app.state.session_tokens is router_app_mod._SESSION_TOKENS
+    assert fresh_app.state.login_failures is router_app_mod._LOGIN_FAILURES
+
+
+def test_execute_media_tool_without_service_returns_not_configured() -> None:
+    for tool_name in ("generate_image", "generate_video"):
+        ok, msg, media_url, media_kind = asyncio.run(
+            _execute_media_tool(
+                t_name=tool_name,
+                parsed_args={"prompt": "a cat"},
+                media_service=None,
+            )
+        )
+        assert ok is False
+        assert "not configured" in msg.lower()
+        assert media_url is None
+        assert media_kind is None
+
+
+def test_chat_stream_runner_extracted_helpers_edge_cases(tmp_path: Path) -> None:
+    db_path = tmp_path / "chats.db"
+    store = ChatStore(db_path)
+    mem_store = MemoryStore(db_path)
+    conv = store.create_conversation(
+        ConversationCreate(title="Helper Test", memory_mode="read_only")
+    )
+
+    packets_ro = asyncio.run(
+        _handle_remember_shortcut(
+            conv_id=conv.id,
+            conv=conv,
+            stripped_req="/remember should not write",
+            store=store,
+            mem_store=mem_store,
+        )
+    )
+    events_ro = _parse_sse(b"".join(packets_ro).decode("utf-8"))
+    assert [ev for ev, _ in events_ro] == ["token", "done"]
+    assert "read_only" in events_ro[0][1]["text"]
+    assert mem_store.list_core_memories(["global"]) == []
+
+    conv_rw = store.create_conversation(
+        ConversationCreate(title="RW Test", memory_mode="read_write")
+    )
+    packets_global = asyncio.run(
+        _handle_remember_shortcut(
+            conv_id=conv_rw.id,
+            conv=conv_rw,
+            stripped_req="/remember global always verify",
+            store=store,
+            mem_store=mem_store,
+        )
+    )
+    events_global = _parse_sse(b"".join(packets_global).decode("utf-8"))
+    assert [ev for ev, _ in events_global] == ["token", "done"]
+    assert "`global`" in events_global[0][1]["text"]
+    global_mems = mem_store.list_core_memories(["global"])
+    assert len(global_mems) == 1
+    assert global_mems[0].content == "always verify"
+
+    cluster = ClusterState(SplitchConfig())
+    offline_conv = ConversationSummary(
+        id="conv_offline",
+        title="Offline",
+        exec_node="nonexistent-node",
+        created_at=1.0,
+        updated_at=1.0,
+    )
+    ok_ws, msg_ws, diff_ws, ver_ws, sbx_ws = asyncio.run(
+        _execute_workspace_agent_tool(
+            cluster=cluster,
+            active_conv=offline_conv,
+            conv=offline_conv,
+            t_name="read_file",
+            parsed_args={"path": "README.md"},
+        )
+    )
+    assert ok_ws is False
+    assert "offline" in msg_ws.lower()
+    assert (diff_ws, ver_ws, sbx_ws) == (None, None, None)

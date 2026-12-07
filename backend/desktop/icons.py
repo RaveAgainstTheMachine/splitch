@@ -309,10 +309,7 @@ def render_rgba_pixels(
             bg_cov = min(bg_cov, 1.0)
 
             alpha_bg = int(bg_cov * 255)
-            if d_corner > 12.2:
-                col = (bd_r, bd_g, bd_b, alpha_bg)
-            else:
-                col = (bg_r, bg_g, bg_b, alpha_bg)
+            col = (bd_r, bd_g, bd_b, alpha_bg) if d_corner > 12.2 else (bg_r, bg_g, bg_b, alpha_bg)
 
             # Sheared upper half vs accent-tinted lower half
             if upper_zone:
@@ -726,7 +723,7 @@ def _render_menu_icon_cached(
                 dx, dy = x - 12.0, y - 12.0
                 ang = math.atan2(dy, dx)
                 ring = abs(math.hypot(dx, dy) - 7.3)
-                gap = (-0.55 < ang < 0.25) or (2.55 < ang or ang < -2.85)
+                gap = (-0.55 < ang < 0.25) or (ang > 2.55 or ang < -2.85)
                 if not gap:
                     _draw_aa_pixel(buf, size, px, py, acc, stroke(ring, 0.95))
                 a1 = min(_dist_seg(x, y, 16.2, 5.2, 19.5, 8.5), _dist_seg(x, y, 19.5, 8.5, 15.2, 9.2))

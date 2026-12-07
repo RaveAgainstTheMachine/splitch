@@ -32,6 +32,7 @@ import httpx
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 
+from backend.router.http_utils import extract_agent_error_detail, raise_for_agent_error
 from backend.router.policy import check_node_eligibility
 from backend.router.telemetry import ClusterState
 from backend.shared.models import (
@@ -699,9 +700,7 @@ class MediaService:
         ) as client:
             resp = await client.post(f"{node.agent_url}/media/video/generate", json=payload)
             if resp.status_code >= 400:
-                detail = resp.text[:400]
-                with contextlib.suppress(ValueError):
-                    detail = str(resp.json().get("detail", detail))
+                detail = extract_agent_error_detail(resp, max_len=400)
                 raise RuntimeError(detail or f"Video generation failed (HTTP {resp.status_code})")
             raw = resp.content
             ext, mime = _guess_ext_and_mime(raw, "video")
@@ -1010,11 +1009,7 @@ def build_media_router(cluster: ClusterState, data_dir: Path) -> tuple[APIRouter
                 r = await client.post(
                     f"{node.agent_url}/media/engine/start", json=req.model_dump()
                 )
-                if r.status_code >= 400:
-                    detail = r.text[:400]
-                    with contextlib.suppress(ValueError):
-                        detail = str(r.json().get("detail", detail))
-                    raise HTTPException(status_code=r.status_code, detail=detail)
+                raise_for_agent_error(r, max_len=400)
                 await cluster.poll_all_nodes()
                 return NodeMediaEngineStatus.model_validate(r.json())
         except HTTPException:
@@ -1053,11 +1048,7 @@ def build_media_router(cluster: ClusterState, data_dir: Path) -> tuple[APIRouter
                 verify=cluster.httpx_verify,
             ) as client:
                 r = await client.post(f"{node.agent_url}/files/models/pull", json=payload)
-                if r.status_code >= 400:
-                    detail = r.text[:400]
-                    with contextlib.suppress(ValueError):
-                        detail = str(r.json().get("detail", detail))
-                    raise HTTPException(status_code=r.status_code, detail=detail)
+                raise_for_agent_error(r, max_len=400)
                 return DownloadJob.model_validate(r.json())
         except HTTPException:
             raise
@@ -1149,11 +1140,7 @@ def build_media_router(cluster: ClusterState, data_dir: Path) -> tuple[APIRouter
                 timeout=60.0, auth=cluster.agent_auth(), verify=cluster.httpx_verify
             ) as client:
                 r = await client.post(f"{node.agent_url}/jeveration/start", json=payload)
-                if r.status_code >= 400:
-                    detail = r.text[:400]
-                    with contextlib.suppress(ValueError):
-                        detail = str(r.json().get("detail", detail))
-                    raise HTTPException(status_code=r.status_code, detail=detail)
+                raise_for_agent_error(r, max_len=400)
                 await cluster.poll_all_nodes()
                 return NodeJeverationStatus.model_validate(r.json())
         except HTTPException:

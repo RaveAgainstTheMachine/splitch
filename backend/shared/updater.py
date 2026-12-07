@@ -20,7 +20,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import httpx
 from pydantic import BaseModel, Field
@@ -773,10 +773,8 @@ def _restart_active_services() -> list[str]:
                     proc.wait(timeout=3.0)
                 except (_psutil.Error, OSError):
                     pass
-                try:
+                with contextlib.suppress(OSError):
                     pid_file.unlink(missing_ok=True)
-                except OSError:
-                    pass
                 if start_tray_detached() is not None:
                     restarted.append("splitch-tray")
         except (ImportError, OSError):
@@ -808,6 +806,39 @@ def _rollback_git(
             if rc_uv == 0:
                 steps.append("Restored Python environment via uv sync")
     return True, steps, None
+
+
+def _rebuild_dashboard_bundle(
+    resolved: Path,
+    *,
+    step_ctx: Any,
+    install_label: str = "Installing dashboard dependencies",
+    build_label: str = "Building dashboard bundle",
+    require_node_error: str | None = None,
+) -> tuple[bool, str | None]:
+    """Install dashboard deps with --ignore-scripts and build the Vite bundle."""
+    node_bin, npm_bin, node_ver = _find_node_bin()
+    if not node_bin or not npm_bin or _parse_major(node_ver) < 20:
+        if require_node_error:
+            return False, require_node_error
+        return False, None
+    env = os.environ.copy()
+    env["PATH"] = f"{Path(node_bin).parent}{os.pathsep}{env.get('PATH', '')}"
+    dash_dir = resolved / "dashboard"
+    install_cmd = (
+        [npm_bin, "ci", "--ignore-scripts", "--no-audit", "--no-fund"]
+        if (dash_dir / "package-lock.json").exists()
+        else [npm_bin, "install", "--ignore-scripts", "--no-audit", "--no-fund"]
+    )
+    with step_ctx(install_label):
+        rc_i, _, err_i = _run(install_cmd, cwd=dash_dir, timeout=180.0, env=env)
+    if rc_i != 0:
+        return False, f"npm install failed: {err_i}"
+    with step_ctx(build_label):
+        rc_b, _, err_b = _run([npm_bin, "run", "build"], cwd=dash_dir, timeout=180.0, env=env)
+    if rc_b != 0:
+        return False, f"Dashboard build failed: {err_b}"
+    return True, None
 
 
 def perform_update(
@@ -962,27 +993,13 @@ def perform_update(
         and (rebuild_ui or dashboard_changed or dist_missing)
     )
     if should_build_ui:
-        node_bin, npm_bin, node_ver = _find_node_bin()
-        if not node_bin or not npm_bin or _parse_major(node_ver) < 20:
-            return _fail_with_rollback(
-                "Node.js 20+ required to rebuild dashboard (or pass --agent-only)"
-            )
-        env = os.environ.copy()
-        env["PATH"] = f"{Path(node_bin).parent}{os.pathsep}{env.get('PATH', '')}"
-        dash_dir = resolved / "dashboard"
-        install_cmd = (
-            [npm_bin, "ci", "--ignore-scripts", "--no-audit", "--no-fund"]
-            if (dash_dir / "package-lock.json").exists()
-            else [npm_bin, "install", "--ignore-scripts", "--no-audit", "--no-fund"]
+        ok_ui, err_ui = _rebuild_dashboard_bundle(
+            resolved,
+            step_ctx=step_ctx,
+            require_node_error="Node.js 20+ required to rebuild dashboard (or pass --agent-only)",
         )
-        with step_ctx("Installing dashboard dependencies"):
-            rc_i, _, err_i = _run(install_cmd, cwd=dash_dir, timeout=180.0, env=env)
-        if rc_i != 0:
-            return _fail_with_rollback(f"npm install failed: {err_i}")
-        with step_ctx("Building dashboard bundle"):
-            rc_b, _, err_b = _run([npm_bin, "run", "build"], cwd=dash_dir, timeout=180.0, env=env)
-        if rc_b != 0:
-            return _fail_with_rollback(f"Dashboard build failed: {err_b}")
+        if not ok_ui:
+            return _fail_with_rollback(err_ui or "Dashboard build failed")
         result.ui_rebuilt = True
         result.steps.append("Rebuilt dashboard bundle (tsc -b && vite build)")
 
@@ -1132,31 +1149,19 @@ def perform_rollback(
         and (rebuild_ui or dashboard_changed)
     )
     if should_build_ui:
-        node_bin, npm_bin, node_ver = _find_node_bin()
-        if node_bin and npm_bin and _parse_major(node_ver) >= 20:
-            env = os.environ.copy()
-            env["PATH"] = f"{Path(node_bin).parent}{os.pathsep}{env.get('PATH', '')}"
-            dash_dir = resolved / "dashboard"
-            install_cmd = (
-                [npm_bin, "ci", "--ignore-scripts", "--no-audit", "--no-fund"]
-                if (dash_dir / "package-lock.json").exists()
-                else [npm_bin, "install", "--ignore-scripts", "--no-audit", "--no-fund"]
-            )
-            with step_ctx("Rebuilding dashboard bundle for rolled-back revision"):
-                rc_i, _, err_i = _run(install_cmd, cwd=dash_dir, timeout=180.0, env=env)
-                if rc_i == 0:
-                    rc_b, _, err_b = _run(
-                        [npm_bin, "run", "build"], cwd=dash_dir, timeout=180.0, env=env
-                    )
-                else:
-                    rc_b, err_b = rc_i, err_i
-            if rc_b == 0:
-                result.ui_rebuilt = True
-                result.steps.append("Rebuilt dashboard bundle (tsc -b && vite build)")
-            else:
-                result.ok = False
-                result.error = f"Rollback succeeded in git, but dashboard rebuild failed: {err_b}"
-                return result
+        ok_ui, err_ui = _rebuild_dashboard_bundle(
+            resolved,
+            step_ctx=step_ctx,
+            install_label="Installing dashboard dependencies for rolled-back revision",
+            build_label="Rebuilding dashboard bundle for rolled-back revision",
+        )
+        if ok_ui:
+            result.ui_rebuilt = True
+            result.steps.append("Rebuilt dashboard bundle (tsc -b && vite build)")
+        elif err_ui is not None:
+            result.ok = False
+            result.error = f"Rollback succeeded in git, but dashboard rebuild failed: {err_ui}"
+            return result
 
     if restart_services:
         with step_ctx("Restarting active services"):
@@ -1192,31 +1197,15 @@ def fix_doctor_issues(
 
     dist_chk = by_name.get("dashboard_dist")
     if dist_chk and dist_chk.status == "warn" and (resolved / "dashboard" / "package.json").exists():
-        node_bin, npm_bin, node_ver = _find_node_bin()
-        if node_bin and npm_bin and _parse_major(node_ver) >= 20:
-            env = os.environ.copy()
-            env["PATH"] = f"{Path(node_bin).parent}{os.pathsep}{env.get('PATH', '')}"
-            dash_dir = resolved / "dashboard"
-            with step_ctx("Installing dashboard dependencies"):
-                rc_i, _, err_i = _run(
-                    [npm_bin, "install", "--ignore-scripts", "--no-audit", "--no-fund"],
-                    cwd=dash_dir,
-                    timeout=180.0,
-                    env=env,
-                )
-            if rc_i == 0:
-                with step_ctx("Building dashboard bundle"):
-                    rc_b, _, err_b = _run(
-                        [npm_bin, "run", "build"], cwd=dash_dir, timeout=180.0, env=env
-                    )
-            else:
-                rc_b, err_b = rc_i, err_i
-            if rc_b == 0:
-                actions.append("Rebuilt missing dashboard bundle (dashboard/dist)")
-            else:
-                actions.append(f"Dashboard rebuild failed: {err_b}")
-        else:
-            actions.append("Cannot rebuild dashboard: Node.js 20+ not found (re-run install.sh)")
+        ok_ui, err_ui = _rebuild_dashboard_bundle(
+            resolved,
+            step_ctx=step_ctx,
+            require_node_error="Cannot rebuild dashboard: Node.js 20+ not found (re-run install.sh)",
+        )
+        if ok_ui:
+            actions.append("Rebuilt missing dashboard bundle (dashboard/dist)")
+        elif err_ui:
+            actions.append(err_ui)
 
     eng_chk = by_name.get("engine_binary")
     if eng_chk and eng_chk.status == "warn":

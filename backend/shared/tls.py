@@ -10,6 +10,7 @@ Supports three TLS modes with zero extra Python runtime dependencies:
 
 from __future__ import annotations
 
+import contextlib
 import ipaddress
 import os
 import re
@@ -47,10 +48,8 @@ def _guess_lan_ip() -> str | None:
 
 def _chmod_private(path: Path) -> None:
     if sys.platform != "win32":
-        try:
+        with contextlib.suppress(OSError):
             path.chmod(0o600)
-        except OSError:
-            pass
 
 
 def generate_self_signed_cert(
@@ -72,10 +71,8 @@ def generate_self_signed_cert(
     certs_dir = default_certs_dir()
     certs_dir.mkdir(parents=True, exist_ok=True)
     if sys.platform != "win32":
-        try:
+        with contextlib.suppress(OSError):
             certs_dir.chmod(0o700)
-        except OSError:
-            pass
 
     cert_file = (cert_path or (certs_dir / "splitch-selfsigned.crt")).expanduser().resolve()
     key_file = (key_path or (certs_dir / "splitch-selfsigned.key")).expanduser().resolve()
@@ -180,10 +177,8 @@ def generate_self_signed_cert(
 
     _chmod_private(key_file)
     if sys.platform != "win32":
-        try:
+        with contextlib.suppress(OSError):
             cert_file.chmod(0o644)
-        except OSError:
-            pass
     return cert_file, key_file
 
 

@@ -35,6 +35,7 @@ from backend.router.anthropic_api import (
 )
 from backend.router.chat_api import build_chat_router
 from backend.router.config import default_data_root, load_config
+from backend.router.http_utils import raise_for_agent_error
 from backend.router.kv_api import build_kv_router
 from backend.router.mcp_api import build_mcp_router
 from backend.router.media_api import build_media_router
@@ -172,6 +173,24 @@ _INTERNAL_SESSION_TOKEN = secrets.token_urlsafe(32)
 _AUTH_EXEMPT_PATHS = {"/api/auth/status", "/api/auth/login", "/api/auth/logout"}
 _LOGIN_FAILURES: dict[str, deque[float]] = {}
 _MAX_LOGIN_TRACKED_IPS = 4096
+
+
+def bind_router_state(target_app: FastAPI) -> FastAPI:
+    """Attach canonical runtime dependencies to `app.state` for DI consumers."""
+    target_app.state.config = config
+    target_app.state.cluster = cluster
+    target_app.state.join_tokens = join_tokens
+    target_app.state.session_tokens = _SESSION_TOKENS
+    target_app.state.login_failures = _LOGIN_FAILURES
+    return target_app
+
+
+def create_router_app() -> FastAPI:
+    """Return the configured Splitch Router FastAPI application with `app.state` bound."""
+    return bind_router_state(app)
+
+
+bind_router_state(app)
 _CSP_HEADER = (
     "default-src 'self'; "
     "script-src 'self'; "
@@ -1215,13 +1234,7 @@ async def browse_node_workspace(node_id: str, subpath: str = "") -> WorkspaceDir
             verify=cluster.httpx_verify,
         ) as client:
             r = await client.get(f"{node.agent_url}/workspace/dirs", params={"subpath": subpath})
-            if r.status_code >= 400:
-                detail = r.text[:300]
-                try:
-                    detail = str(r.json().get("detail", detail))
-                except ValueError:
-                    pass
-                raise HTTPException(status_code=r.status_code, detail=detail)
+            raise_for_agent_error(r, max_len=300)
             return WorkspaceDirListing.model_validate(r.json())
     except HTTPException:
         raise

@@ -1,6 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { Monitor, Moon, Palette, RotateCcw, Sun } from "lucide-react";
-import { useDialogLightDismiss } from "../utils/dialog";
+import { Monitor, Moon, RotateCcw, Sun } from "lucide-react";
 import {
   applyThemeToDom,
   isOsLightMode,
@@ -294,45 +293,5 @@ export function AppearancePanel() {
         </div>
       </div>
     </div>
-  );
-}
-
-export function ThemeSettingsButton() {
-  const dialogRef = useRef<HTMLDialogElement | null>(null);
-  const titleId = useId();
-  useDialogLightDismiss(dialogRef);
-
-  return (
-    <>
-      <button
-        type="button"
-        className="btn btn--ghost"
-        onClick={() => dialogRef.current?.showModal()}
-        aria-label="Appearance and theme settings"
-        title="Appearance & Theme"
-      >
-        <Palette size={14} aria-hidden="true" />
-      </button>
-
-      <dialog
-        ref={dialogRef}
-        aria-labelledby={titleId}
-        {...({ closedby: "any" } as Record<string, string>)}
-      >
-        <h2 id={titleId} className="visually-hidden">
-          Appearance &amp; Theme
-        </h2>
-        <AppearancePanel />
-        <div className="modal-actions" style={{ marginTop: "0.75rem" }}>
-          <button
-            type="button"
-            className="btn btn--accent"
-            onClick={() => dialogRef.current?.close()}
-          >
-            Done
-          </button>
-        </div>
-      </dialog>
-    </>
   );
 }
