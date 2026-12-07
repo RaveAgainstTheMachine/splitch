@@ -3,6 +3,15 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.40.11] - 2026-12-07
+
+### Archive Extraction Hardening
+- **Shared Hardened Extractor (`backend/shared/archive.py`, `backend/shared/engines.py`, `backend/shared/strata_manager.py`):**
+  - Unified engine and Strata installer archive extraction onto `safe_extract_archive()` (fixing bare `zipfile.ZipFile.extractall()` in `strata_manager.py`).
+  - Enforces path-traversal and link-escape checks, rejects special files (FIFOs/devices/zip symlinks), scopes `external_attr` POSIX mode checks to `create_system == 3`, preserves executable bits on Unix binaries, and enforces `max_total_bytes` (`16 GiB` default) on both declared header sizes and actual streamed decompressed bytes (preventing spoofed-header zip bombs).
+- **Adversarial Test Coverage (`tests/test_archive_safety.py`):**
+  - Added real-archive tests (no mocks) covering tar/zip traversal, symlink/hardlink escapes, special files, absolute paths, internal symlinks, non-Unix `external_attr`, and streaming spoofed-header zip-bomb enforcement.
+
 ## [0.40.10] - 2026-12-07
 
 ### Frontend Tab Component Decomposition (Phase 3)

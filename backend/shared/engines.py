@@ -30,6 +30,7 @@ import httpx
 from pydantic import BaseModel, Field
 
 from backend.router.config import default_data_root
+from backend.shared.archive import safe_extract_archive
 from backend.shared.gpu_probe import detect_gpus_sync, recommend_backend_from_gpus
 from backend.shared.models import GpuDevice
 from backend.shared.progress import TerminalProgress, null_download, null_step
@@ -584,32 +585,6 @@ def get_engine_status(
     return st
 
 
-def _safe_extract_archive(archive_path: Path, dest_dir: Path) -> None:
-    """Safely extract `.tar.gz` or `.zip` archive with path-traversal protection."""
-    dest_resolved = dest_dir.resolve()
-    name_lo = archive_path.name.lower()
-    if name_lo.endswith((".tar.gz", ".tgz", ".tar.xz")):
-        with tarfile.open(archive_path, "r:*") as tf:
-            for member in tf.getmembers():
-                target = (dest_resolved / member.name).resolve()
-                if not target.is_relative_to(dest_resolved):
-                    raise ValueError(f"Unsafe archive member path: {member.name}")
-                if member.issym() or member.islnk():
-                    link_target = (target.parent / member.linkname).resolve()
-                    if not link_target.is_relative_to(dest_resolved):
-                        raise ValueError(f"Unsafe archive symlink: {member.name} -> {member.linkname}")
-            tf.extractall(dest_resolved, filter="data")
-    elif name_lo.endswith(".zip"):
-        with zipfile.ZipFile(archive_path, "r") as zf:
-            for info in zf.infolist():
-                target = (dest_resolved / info.filename).resolve()
-                if not target.is_relative_to(dest_resolved):
-                    raise ValueError(f"Unsafe zip member path: {info.filename}")
-            zf.extractall(dest_resolved)
-    else:
-        raise ValueError(f"Unsupported archive format: {archive_path.name}")
-
-
 def _write_llama_shim(bin_dir: Path, binary_path: Path) -> Path:
     bin_dir.mkdir(parents=True, exist_ok=True)
     lib_dir = binary_path.parent
@@ -650,9 +625,9 @@ def install_llama_from_archives(
     staging = Path(tempfile.mkdtemp(prefix=".llama-staging-", dir=managed_dir.parent))
     backup: Path | None = None
     try:
-        _safe_extract_archive(main_archive, staging)
+        safe_extract_archive(main_archive, staging)
         if cudart_archive is not None:
-            _safe_extract_archive(cudart_archive, staging)
+            safe_extract_archive(cudart_archive, staging)
 
         bin_in_stage = _find_binary_in_dir(staging, ("llama-server", "llama-server.exe"))
         if not bin_in_stage:
@@ -883,9 +858,9 @@ def install_sd_from_archives(
     staging = Path(tempfile.mkdtemp(prefix=".sd-staging-", dir=managed_dir.parent))
     backup: Path | None = None
     try:
-        _safe_extract_archive(main_archive, staging)
+        safe_extract_archive(main_archive, staging)
         if cudart_archive is not None:
-            _safe_extract_archive(cudart_archive, staging)
+            safe_extract_archive(cudart_archive, staging)
 
         srv_bin = _find_binary_in_dir(staging, ("sd-server", "sd-server.exe"))
         cli_bin = _find_binary_in_dir(staging, ("sd-cli", "sd-cli.exe", "sd", "sd.exe"))

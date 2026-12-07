@@ -30,6 +30,7 @@ from typing import Any
 import httpx
 
 from backend.router.config import default_data_root
+from backend.shared.archive import safe_extract_archive
 from backend.shared.models import (
     NodeStatus,
     StrataCalibrateRequest,
@@ -588,13 +589,8 @@ def install_or_update_strata(
         stage_dir = tmp_dir / "unpacked"
         stage_dir.mkdir(parents=True, exist_ok=True)
         try:
-            if archive_name.endswith(".zip"):
-                with zipfile.ZipFile(archive_path) as zf:
-                    zf.extractall(stage_dir)
-            else:
-                with tarfile.open(archive_path, mode="r:gz") as tf:
-                    tf.extractall(stage_dir, filter="data")
-        except (OSError, tarfile.TarError, zipfile.BadZipFile) as exc:
+            safe_extract_archive(archive_path, stage_dir)
+        except (OSError, ValueError, tarfile.TarError, zipfile.BadZipFile) as exc:
             return EngineActionResult(
                 ok=False,
                 engine="strata",
