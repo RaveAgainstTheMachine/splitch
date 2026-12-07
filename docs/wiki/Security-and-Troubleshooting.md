@@ -38,6 +38,12 @@ Generated previews in `ArtifactPreview.tsx` cannot access your Splitch session, 
 ### Web Search & SSRF Guard
 `web_fetch` in `backend/router/web_search.py` validates schemes (`http`/`https` only) and resolves hostnames before connecting, blocking loopback (`127.0.0.0/8`, `::1`), RFC1918 private LANs (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), link-local (`169.254.0.0/16`), and cloud metadata endpoints.
 
+### Hardened Archive Extraction (Engine & Strata Installers)
+Both the engine installer (`backend/shared/engines.py`) and the Strata installer (`backend/shared/strata_manager.py`) extract `.tar.gz`/`.tgz`/`.tar.xz`/`.zip` bundles through `safe_extract_archive()` in `backend/shared/archive.py`:
+- **Path Traversal & Link Escape Rejection:** Resolves every member path and link target (`tar` symlinks and hardlinks) against `dest_dir.resolve()` and rejects any member or link escaping the destination root.
+- **Special-File & Zip-Symlink Blocking:** Rejects FIFOs, device nodes, and `.zip` symlinks (`external_attr >> 16` checked only when `create_system == 3` so non-Unix archivers are not false-positived), while preserving Unix executable bits (`0o755`).
+- **Streaming Zip-Bomb Cap:** Enforces a `16 GiB` (`DEFAULT_MAX_UNCOMPRESSED_BYTES`) ceiling on both declared header sizes and actual streamed decompressed bytes written (`_CHUNK_SIZE = 256 KiB`).
+
 ### Read-Only Remote System Diagnostics
 `GET /api/system/doctor` and `GET /api/system/update-status` are intentionally read-only. Self-updating (`splitch update`, `install.sh`, `install.ps1`) is local-CLI-only so no remote HTTP caller can trigger code pulls, package installations, or service restarts over the network.
 
