@@ -1,0 +1,328 @@
+"""Durable SQLite WAL store for request traces and cluster scheduling events."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import sqlite3
+import time
+from pathlib import Path
+from typing import Any
+
+from backend.shared.models.telemetry import ClusterEvent, TraceEntry, TraceSummary
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS traces (
+    id TEXT PRIMARY KEY,
+    timestamp REAL NOT NULL,
+    endpoint TEXT NOT NULL,
+    requested_model TEXT NOT NULL,
+    resolved_node TEXT NOT NULL,
+    resolved_model TEXT NOT NULL,
+    fallback_reason TEXT,
+    status_code INTEGER NOT NULL,
+    stream INTEGER NOT NULL DEFAULT 0,
+    ttft_ms REAL,
+    duration_ms REAL NOT NULL,
+    prompt_tokens INTEGER NOT NULL DEFAULT 0,
+    completion_tokens INTEGER NOT NULL DEFAULT 0,
+    tokens_per_sec REAL,
+    attempts INTEGER NOT NULL DEFAULT 1,
+    est_vram_mb REAL,
+    route_latency_ms REAL,
+    skip_reasons_json TEXT NOT NULL DEFAULT '{}',
+    error TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_traces_ts ON traces(timestamp DESC);
+
+CREATE TABLE IF NOT EXISTS cluster_events (
+    id TEXT PRIMARY KEY,
+    timestamp REAL NOT NULL,
+    kind TEXT NOT NULL,
+    node_id TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_cluster_events_ts ON cluster_events(timestamp DESC);
+"""
+
+
+def _percentile(sorted_vals: list[float], pct: float) -> float | None:
+    if not sorted_vals:
+        return None
+    if len(sorted_vals) == 1:
+        return round(sorted_vals[0], 1)
+    idx = (len(sorted_vals) - 1) * pct
+    lo = int(idx)
+    hi = min(len(sorted_vals) - 1, lo + 1)
+    frac = idx - lo
+    return round(sorted_vals[lo] * (1.0 - frac) + sorted_vals[hi] * frac, 1)
+
+
+class TraceStore:
+    """Async-safe SQLite WAL persistence for request traces and cluster events."""
+
+    def __init__(
+        self,
+        db_path: Path,
+        *,
+        max_rows: int = 10_000,
+        max_age_s: float = 7.0 * 86400.0,
+    ) -> None:
+        self.db_path = db_path
+        self.max_rows = max(100, max_rows)
+        self.max_age_s = max(60.0, max_age_s)
+        self._write_count = 0
+        self._init_sync()
+
+    def _connect(self) -> sqlite3.Connection:
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(self.db_path), timeout=5.0)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA synchronous=NORMAL;")
+        return conn
+
+    def _init_sync(self) -> None:
+        conn = self._connect()
+        try:
+            conn.executescript(_SCHEMA)
+            conn.commit()
+        finally:
+            conn.close()
+        if os.name != "nt" and self.db_path.exists():
+            try:
+                os.chmod(self.db_path, 0o600)
+            except OSError:
+                pass
+
+    def _prune_locked(self, conn: sqlite3.Connection) -> None:
+        cutoff = time.time() - self.max_age_s
+        conn.execute("DELETE FROM traces WHERE timestamp < ?", (cutoff,))
+        conn.execute(
+            "DELETE FROM traces WHERE id NOT IN "
+            "(SELECT id FROM traces ORDER BY timestamp DESC LIMIT ?)",
+            (self.max_rows,),
+        )
+        conn.execute("DELETE FROM cluster_events WHERE timestamp < ?", (cutoff,))
+        conn.execute(
+            "DELETE FROM cluster_events WHERE id NOT IN "
+            "(SELECT id FROM cluster_events ORDER BY timestamp DESC LIMIT ?)",
+            (self.max_rows,),
+        )
+
+    def _append_trace_sync(self, entry: TraceEntry) -> None:
+        conn = self._connect()
+        try:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO traces (
+                    id, timestamp, endpoint, requested_model, resolved_node, resolved_model,
+                    fallback_reason, status_code, stream, ttft_ms, duration_ms,
+                    prompt_tokens, completion_tokens, tokens_per_sec, attempts,
+                    est_vram_mb, route_latency_ms, skip_reasons_json, error
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    entry.id,
+                    entry.timestamp,
+                    entry.endpoint,
+                    entry.requested_model,
+                    entry.resolved_node,
+                    entry.resolved_model,
+                    entry.fallback_reason,
+                    entry.status_code,
+                    1 if entry.stream else 0,
+                    entry.ttft_ms,
+                    entry.duration_ms,
+                    entry.prompt_tokens,
+                    entry.completion_tokens,
+                    entry.tokens_per_sec,
+                    entry.attempts,
+                    entry.est_vram_mb,
+                    entry.route_latency_ms,
+                    json.dumps(entry.skip_reasons),
+                    entry.error,
+                ),
+            )
+            self._write_count += 1
+            if self._write_count % 100 == 0:
+                self._prune_locked(conn)
+            conn.commit()
+        finally:
+            conn.close()
+
+    def _append_event_sync(self, event: ClusterEvent) -> None:
+        conn = self._connect()
+        try:
+            conn.execute(
+                "INSERT OR REPLACE INTO cluster_events (id, timestamp, kind, node_id, detail) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (event.id, event.timestamp, event.kind, event.node_id, event.detail),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def _recent_traces_sync(self, limit: int) -> list[TraceEntry]:
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                "SELECT * FROM traces ORDER BY timestamp DESC LIMIT ?", (limit,)
+            ).fetchall()
+        finally:
+            conn.close()
+        out: list[TraceEntry] = []
+        for r in rows:
+            try:
+                skips = json.loads(r["skip_reasons_json"] or "{}")
+                if not isinstance(skips, dict):
+                    skips = {}
+            except ValueError:
+                skips = {}
+            out.append(
+                TraceEntry(
+                    id=r["id"],
+                    timestamp=r["timestamp"],
+                    endpoint=r["endpoint"],
+                    requested_model=r["requested_model"],
+                    resolved_node=r["resolved_node"],
+                    resolved_model=r["resolved_model"],
+                    fallback_reason=r["fallback_reason"],
+                    status_code=r["status_code"],
+                    stream=bool(r["stream"]),
+                    ttft_ms=r["ttft_ms"],
+                    duration_ms=r["duration_ms"],
+                    prompt_tokens=r["prompt_tokens"],
+                    completion_tokens=r["completion_tokens"],
+                    tokens_per_sec=r["tokens_per_sec"],
+                    attempts=r["attempts"],
+                    est_vram_mb=r["est_vram_mb"],
+                    route_latency_ms=r["route_latency_ms"],
+                    skip_reasons=skips,
+                    error=r["error"],
+                )
+            )
+        return out
+
+    def _recent_events_sync(self, limit: int) -> list[ClusterEvent]:
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                "SELECT * FROM cluster_events ORDER BY timestamp DESC LIMIT ?", (limit,)
+            ).fetchall()
+        finally:
+            conn.close()
+        return [
+            ClusterEvent(
+                id=r["id"],
+                timestamp=r["timestamp"],
+                kind=r["kind"],
+                node_id=r["node_id"],
+                detail=r["detail"],
+            )
+            for r in rows
+        ]
+
+    def _summarize_sync(self, window_s: int) -> TraceSummary:
+        cutoff = time.time() - max(1, window_s)
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                "SELECT * FROM traces WHERE timestamp >= ? ORDER BY timestamp DESC",
+                (cutoff,),
+            ).fetchall()
+            ev_rows = conn.execute(
+                "SELECT * FROM cluster_events WHERE timestamp >= ? ORDER BY timestamp DESC LIMIT 50",
+                (cutoff,),
+            ).fetchall()
+        finally:
+            conn.close()
+
+        total = len(rows)
+        errors = 0
+        failovers = 0
+        ttfts: list[float] = []
+        tps_vals: list[float] = []
+        comp_total = 0
+        prompt_total = 0
+        by_node: dict[str, dict[str, Any]] = {}
+        by_model: dict[str, dict[str, Any]] = {}
+
+        for r in rows:
+            is_err = r["status_code"] >= 400 or bool(r["error"])
+            if is_err:
+                errors += 1
+            if r["fallback_reason"] or r["attempts"] > 1:
+                failovers += 1
+            if r["ttft_ms"] is not None:
+                ttfts.append(float(r["ttft_ms"]))
+            if r["tokens_per_sec"] is not None:
+                tps_vals.append(float(r["tokens_per_sec"]))
+            comp_total += int(r["completion_tokens"] or 0)
+            prompt_total += int(r["prompt_tokens"] or 0)
+
+            nid = r["resolved_node"]
+            nb = by_node.setdefault(nid, {"requests": 0, "errors": 0, "tokens": 0, "_tps": []})
+            nb["requests"] += 1
+            if is_err:
+                nb["errors"] += 1
+            nb["tokens"] += int(r["completion_tokens"] or 0)
+            if r["tokens_per_sec"] is not None:
+                nb["_tps"].append(float(r["tokens_per_sec"]))
+
+            mid = r["resolved_model"]
+            mb = by_model.setdefault(mid, {"requests": 0, "errors": 0, "tokens": 0, "_tps": []})
+            mb["requests"] += 1
+            if is_err:
+                mb["errors"] += 1
+            mb["tokens"] += int(r["completion_tokens"] or 0)
+            if r["tokens_per_sec"] is not None:
+                mb["_tps"].append(float(r["tokens_per_sec"]))
+
+        for bucket in (*by_node.values(), *by_model.values()):
+            vals = bucket.pop("_tps")
+            bucket["avg_tps"] = round(sum(vals) / len(vals), 1) if vals else None
+
+        ttfts.sort()
+        events = [
+            ClusterEvent(
+                id=e["id"],
+                timestamp=e["timestamp"],
+                kind=e["kind"],
+                node_id=e["node_id"],
+                detail=e["detail"],
+            )
+            for e in ev_rows
+        ]
+        return TraceSummary(
+            window_s=window_s,
+            total_requests=total,
+            error_count=errors,
+            error_rate=round(errors / total, 4) if total else 0.0,
+            failover_count=failovers,
+            failover_rate=round(failovers / total, 4) if total else 0.0,
+            ttft_p50_ms=_percentile(ttfts, 0.50),
+            ttft_p95_ms=_percentile(ttfts, 0.95),
+            avg_tps=round(sum(tps_vals) / len(tps_vals), 1) if tps_vals else None,
+            total_completion_tokens=comp_total,
+            total_prompt_tokens=prompt_total,
+            by_node=by_node,
+            by_model=by_model,
+            recent_events=events,
+        )
+
+    async def append_trace(self, entry: TraceEntry) -> None:
+        await asyncio.to_thread(self._append_trace_sync, entry)
+
+    async def append_event(self, event: ClusterEvent) -> None:
+        await asyncio.to_thread(self._append_event_sync, event)
+
+    async def recent_traces(self, limit: int = 200) -> list[TraceEntry]:
+        return await asyncio.to_thread(self._recent_traces_sync, limit)
+
+    async def recent_events(self, limit: int = 50) -> list[ClusterEvent]:
+        return await asyncio.to_thread(self._recent_events_sync, limit)
+
+    async def summarize(self, window_s: int = 86400) -> TraceSummary:
+        return await asyncio.to_thread(self._summarize_sync, window_s)

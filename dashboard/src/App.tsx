@@ -854,8 +854,23 @@ export default function App() {
                             <td>
                               <span className="node-tag">{t.resolved_node}</span>{" "}
                               <code>{t.resolved_model}</code>
+                              {(t.attempts ?? 1) > 1 && (
+                                <span className="pill" title={`${t.attempts} routing attempts`}>
+                                  {t.attempts}x
+                                </span>
+                              )}
                               {t.fallback_reason && (
                                 <span className="pill pill--warn">{t.fallback_reason}</span>
+                              )}
+                              {t.skip_reasons && Object.keys(t.skip_reasons).length > 0 && (
+                                <span
+                                  className="pill"
+                                  title={Object.entries(t.skip_reasons)
+                                    .map(([nid, why]) => `${nid}: ${why}`)
+                                    .join(" | ")}
+                                >
+                                  skipped {Object.keys(t.skip_reasons).length}
+                                </span>
                               )}
                             </td>
                             <td>
@@ -1115,9 +1130,9 @@ function NodeCard({
             </strong>
             <small className="muted meter__sub">
               {t && node.role === "gpu"
-                ? `Util ${t.gpu_util_percent}% • ${t.gpu_temp_c !== null ? `${t.gpu_temp_c.toFixed(0)}°C` : "—"} • Non-LLM ${fmtGb(t.non_llm_vram_mb)}`
+                ? `Util ${t.gpu_util_percent}% • ${t.gpu_temp_c !== null ? `${t.gpu_temp_c.toFixed(0)}°C` : "—"} • Non-LLM ${fmtGb(t.non_llm_vram_mb)}${(node.reserved_vram_mb ?? 0) > 0 ? ` • Reserved ${fmtGb(node.reserved_vram_mb ?? 0)}` : ""}`
                 : node.role === "unified"
-                  ? "Unified memory pool"
+                  ? `Unified memory pool${(node.reserved_vram_mb ?? 0) > 0 ? ` • Reserved ${fmtGb(node.reserved_vram_mb ?? 0)}` : ""}`
                   : "—"}
             </small>
           </div>

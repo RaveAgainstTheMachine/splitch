@@ -397,3 +397,15 @@ def resolve_route(
         return RouteDecision(node=chosen, target_model=req, requested_model=req), reasons
 
     return None, reasons
+
+
+def skip_reasons_to_map(reasons: list[str]) -> dict[str, str]:
+    """Convert `resolve_route` skip reason strings (`node:reason`) into a `{node: reason}` map."""
+    out: dict[str, str] = {}
+    for idx, item in enumerate(reasons):
+        if ":" in item:
+            k, v = item.split(":", 1)
+            out[k.strip() or f"skip_{idx}"] = v.strip()
+        else:
+            out[f"skip_{idx}"] = item.strip()
+    return out

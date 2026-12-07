@@ -333,6 +333,8 @@ Authenticated with `SPLITCH_AGENT_TOKEN` when configured:
 | Method | Path | Description |
 | --- | --- | --- |
 | `GET` / `POST` | `/api/memories` | List (`?stale_only=true`), hybrid FTS5/vector search (`?q=`), or create persistent cross-session memories (`global`, `project:<ws>`, `chat:<id>`). |
+| `GET` | `/api/traces/summary` | Rolling SQLite WAL observability summary (`?window=1h\|6h\|24h\|7d`): request/error/failover rates, p50/p95 TTFT, avg TPS, per-node & per-model rollups, and recent cluster events (`gaming_yield`, `circuit_open`, `node_offline`/`node_online`). |
+| `GET` | `/metrics` | Native Prometheus / OpenMetrics (`0.0.4`) router exposition (`splitch_node_online`, `splitch_gpu_vram_*`, `splitch_reserved_vram_bytes`, `splitch_in_flight_requests`, `splitch_requests_total`, `splitch_failovers_total`, `splitch_gaming_yields_total`, `splitch_circuit_breaks_total`). |
 | `DELETE` | `/api/memories/stale` | Purge unused auto-distilled memories older than 60 days (`?scope=` optional). |
 | `PATCH` / `DELETE` | `/api/memories/{memory_id}` | Update or delete a memory record. |
 | `GET` | `/api/memories/export` | Export memories as Obsidian-compatible Markdown. |

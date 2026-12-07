@@ -8,6 +8,7 @@ import json
 import os
 import secrets
 import time
+import uuid
 from collections import deque
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass, field
@@ -31,9 +32,11 @@ from backend.router.policy import (
     is_splitch_recently_active,
     watched_gpu_metrics,
 )
+from backend.router.trace_store import TraceStore
 from backend.shared.engines import get_engine_status
 from backend.shared.models import (
     AliasConfig,
+    ClusterEvent,
     ControlState,
     DashboardSnapshot,
     NodeRegisterRequest,
@@ -103,7 +106,9 @@ class ClusterState:
         self.started_at = time.time()
         self.state_path = Path(config.router.state_file)
         self.control: ControlState = load_control_state(self.state_path)
-        self.vault = SecretVault(data_dir or (default_data_root() / "data"))
+        data_root = data_dir or (default_data_root() / "data")
+        self.vault = SecretVault(data_root)
+        self.trace_store = TraceStore(data_root / "traces.db")
         try:
             self.agent_token: str = resolve_secret_value(
                 os.getenv("SPLITCH_AGENT_TOKEN", ""), vault=self.vault
@@ -151,6 +156,11 @@ class ClusterState:
         self._broadcast_task: asyncio.Task[Any] | None = None
         self.active_model_slots: dict[tuple[str, str], int] = {}
         self.reserved_vram_mb: dict[tuple[str, str], float] = {}
+        self.metric_requests: dict[tuple[str, str, str, int], int] = {}
+        self.metric_failovers: dict[str, int] = {}
+        self.metric_gaming_yields: dict[str, int] = {}
+        self.metric_circuit_breaks: dict[str, int] = {}
+        self.metric_tokens_generated: dict[tuple[str, str], int] = {}
 
     CIRCUIT_BREAKER_THRESHOLD = 3
     CIRCUIT_BREAKER_COOLDOWN_S = 15.0
@@ -165,6 +175,15 @@ class ClusterState:
         if node.consecutive_failures >= self.CIRCUIT_BREAKER_THRESHOLD:
             was_open = node.circuit_open_until > time.time()
             node.circuit_open_until = time.time() + self.CIRCUIT_BREAKER_COOLDOWN_S
+            if not was_open:
+                self.metric_circuit_breaks[node.node_id] = (
+                    self.metric_circuit_breaks.get(node.node_id, 0) + 1
+                )
+                self._schedule_event(
+                    "circuit_open",
+                    node.node_id,
+                    f"{node.consecutive_failures} consecutive upstream errors",
+                )
             return not was_open
         return False
 
@@ -430,6 +449,10 @@ class ClusterState:
             auth=self.agent_auth(),
             verify=verify,
         )
+        if not self.traces:
+            with contextlib.suppress(Exception):
+                for tr in reversed(await self.trace_store.recent_traces(self.config.router.max_traces)):
+                    self.traces.appendleft(tr)
         await self.poll_all_nodes()
         self._poll_task = asyncio.create_task(self._poll_loop())
         if not os.getenv("PYTEST_CURRENT_TEST") and self._update_check_interval_s() > 0:
@@ -630,14 +653,28 @@ class ClusterState:
                 )
             )
             if is_ext_gpu_busy and node.yield_on_gaming:
+                was_yielded = node.yield_until_ts > time.time()
                 if self.config.guards.yield_cooldown_s > 0:
                     node.yield_until_ts = time.time() + self.config.guards.yield_cooldown_s
+                if not was_yielded:
+                    self.metric_gaming_yields[node.node_id] = (
+                        self.metric_gaming_yields.get(node.node_id, 0) + 1
+                    )
+                    self._schedule_event(
+                        "gaming_yield",
+                        node.node_id,
+                        f"non_llm={non_llm_mb:.0f}MB util={gpu_util:.0f}%",
+                    )
                 if self.config.guards.auto_evict_on_yield and node.in_flight == 0:
                     await self._auto_evict_loaded_models(node, telemetry)
+            if not was_online:
+                self._schedule_event("node_online", node.node_id)
             node.busy_reason = check_node_eligibility(
                 node, "", self.control, self.config.guards
             )
         except (httpx.HTTPError, ValueError, ValidationError):
+            if was_online:
+                self._schedule_event("node_offline", node.node_id)
             node.online = False
             node.latency_ms = 0.0
             node.busy_reason = f"{node.node_id}_offline"
@@ -658,6 +695,15 @@ class ClusterState:
             node.busy_reason = check_node_eligibility(
                 node, "", self.control, self.config.guards
             )
+            node.reserved_vram_mb = round(
+                sum(mb for (nid, _), mb in self.reserved_vram_mb.items() if nid == node.node_id),
+                1,
+            )
+            node.active_model_slots = {
+                mid: cnt
+                for (nid, mid), cnt in self.active_model_slots.items()
+                if nid == node.node_id
+            }
         return DashboardSnapshot(
             version=VERSION,
             uptime_s=round(time.time() - self.started_at, 1),
@@ -742,8 +788,44 @@ class ClusterState:
         await self.broadcast_snapshot()
         return self.control
 
+    def _schedule_event(self, kind: str, node_id: str, detail: str = "") -> None:
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        spawn_bg(self.record_event(kind, node_id, detail))
+
+    async def record_event(
+        self,
+        kind: str,
+        node_id: str,
+        detail: str = "",
+    ) -> None:
+        event = ClusterEvent(
+            id=uuid.uuid4().hex[:10],
+            timestamp=time.time(),
+            kind=kind,  # type: ignore[arg-type]
+            node_id=node_id,
+            detail=detail,
+        )
+        with contextlib.suppress(Exception):
+            await self.trace_store.append_event(event)
+
     async def record_trace(self, entry: TraceEntry) -> None:
         self.traces.appendleft(entry)
+        req_key = (entry.resolved_node, entry.resolved_model, entry.endpoint, entry.status_code)
+        self.metric_requests[req_key] = self.metric_requests.get(req_key, 0) + 1
+        if entry.fallback_reason:
+            self.metric_failovers[entry.fallback_reason] = (
+                self.metric_failovers.get(entry.fallback_reason, 0) + 1
+            )
+        if entry.completion_tokens > 0:
+            tok_key = (entry.resolved_node, entry.resolved_model)
+            self.metric_tokens_generated[tok_key] = (
+                self.metric_tokens_generated.get(tok_key, 0) + entry.completion_tokens
+            )
+        with contextlib.suppress(Exception):
+            await self.trace_store.append_trace(entry)
         self.schedule_broadcast()
 
     def schedule_broadcast(self, delay_s: float = 0.1) -> None:

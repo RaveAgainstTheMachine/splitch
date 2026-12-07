@@ -31,6 +31,7 @@ from backend.router.policy import (
     estimate_node_model_vram_mb,
     estimate_prompt_chars,
     resolve_route,
+    skip_reasons_to_map,
 )
 from backend.router.telemetry import ClusterState, GpuSlotLease
 from backend.shared.models import AliasConfig, NodeStatus, TraceEntry
@@ -345,6 +346,7 @@ async def handle_anthropic_messages(request: Request, state: ClusterState) -> Re
     mapped_model = map_anthropic_model_name(raw_requested_model, state.aliases, state.nodes)
     is_stream = bool(body.get("stream", False))
 
+    route_t0 = time.perf_counter()
     decision: RouteDecision | None
     decision, skip_reasons = resolve_route(
         endpoint="/v1/messages",
@@ -358,6 +360,7 @@ async def handle_anthropic_messages(request: Request, state: ClusterState) -> Re
         reserved_vram_mb=state.reserved_vram_mb,
         active_model_slots=state.active_model_slots,
     )
+    route_latency_ms = round((time.perf_counter() - route_t0) * 1000.0, 2)
     if decision is None:
         raise HTTPException(
             status_code=503,
@@ -402,8 +405,10 @@ async def handle_anthropic_messages(request: Request, state: ClusterState) -> Re
     if not is_stream:
         attempted_nodes_ns: set[str] = set()
         active_decision = decision
+        active_est_mb_ns = 0.0
         upstream_ns: httpx.Response | None = None
         last_ns_exc: httpx.HTTPError | None = None
+        attempts_ns = 0
 
         for attempt in range(max_attempts):
             if attempt > 0:
@@ -412,10 +417,12 @@ async def handle_anthropic_messages(request: Request, state: ClusterState) -> Re
                     break
                 active_decision = fb_decision
 
+            attempts_ns += 1
             attempted_nodes_ns.add(active_decision.node.node_id)
             est_mb = estimate_node_model_vram_mb(
                 active_decision.node, active_decision.target_model
             )
+            active_est_mb_ns = est_mb
             oai_payload = anthropic_to_openai_request(body, active_decision.target_model)
             target_url, upstream_auth = state.resolve_upstream_target(
                 active_decision, "/v1/chat/completions"
@@ -460,6 +467,10 @@ async def handle_anthropic_messages(request: Request, state: ClusterState) -> Re
                         status_code=502,
                         stream=False,
                         duration_ms=elapsed_ms,
+                        attempts=attempts_ns,
+                        est_vram_mb=active_est_mb_ns or None,
+                        route_latency_ms=route_latency_ms,
+                        skip_reasons=skip_reasons_to_map(skip_reasons),
                         error=str(last_ns_exc),
                     )
                 )
@@ -483,6 +494,10 @@ async def handle_anthropic_messages(request: Request, state: ClusterState) -> Re
                         status_code=upstream_ns.status_code,
                         stream=False,
                         duration_ms=elapsed_ms,
+                        attempts=attempts_ns,
+                        est_vram_mb=active_est_mb_ns or None,
+                        route_latency_ms=route_latency_ms,
+                        skip_reasons=skip_reasons_to_map(skip_reasons),
                         error=upstream_ns.text[:300],
                     )
                 )
@@ -500,6 +515,7 @@ async def handle_anthropic_messages(request: Request, state: ClusterState) -> Re
         anth_resp = openai_to_anthropic_response(
             oai_data, requested_model=raw_requested_model
         )
+        in_toks = int((anth_resp.get("usage") or {}).get("input_tokens") or 0)
         out_toks = int((anth_resp.get("usage") or {}).get("output_tokens") or 0)
         tps = round(out_toks / max(0.001, elapsed_ms / 1000.0), 1) if out_toks > 0 else None
         spawn_bg(
@@ -516,8 +532,13 @@ async def handle_anthropic_messages(request: Request, state: ClusterState) -> Re
                     stream=False,
                     ttft_ms=elapsed_ms,
                     duration_ms=elapsed_ms,
+                    prompt_tokens=in_toks,
                     completion_tokens=out_toks,
                     tokens_per_sec=tps,
+                    attempts=attempts_ns,
+                    est_vram_mb=active_est_mb_ns or None,
+                    route_latency_ms=route_latency_ms,
+                    skip_reasons=skip_reasons_to_map(skip_reasons),
                 )
             )
         )
@@ -526,12 +547,14 @@ async def handle_anthropic_messages(request: Request, state: ClusterState) -> Re
     # Streaming: bounded pre-first-line failover + OpenAI SSE -> Anthropic SSE translation
     attempted_nodes: set[str] = set()
     active_decision = decision
+    active_est_mb = 0.0
     active_lease: GpuSlotLease | None = None
     upstream: httpx.Response | None = None
     upstream_iter: AsyncIterator[str] | None = None
     first_line: str | None = None
     first_ttft_ms: float | None = None
     last_exc: Exception | None = None
+    attempts_used = 0
 
     for attempt in range(max_attempts):
         if attempt > 0:
@@ -540,10 +563,12 @@ async def handle_anthropic_messages(request: Request, state: ClusterState) -> Re
                 break
             active_decision = fb_decision
 
+        attempts_used += 1
         attempted_nodes.add(active_decision.node.node_id)
         est_mb = estimate_node_model_vram_mb(
             active_decision.node, active_decision.target_model
         )
+        active_est_mb = est_mb
         active_lease = state.acquire_gpu_lease(
             active_decision.node, active_decision.target_model, est_vram_mb=est_mb
         )
@@ -624,6 +649,10 @@ async def handle_anthropic_messages(request: Request, state: ClusterState) -> Re
                     status_code=502,
                     stream=True,
                     duration_ms=elapsed_ms,
+                    attempts=attempts_used,
+                    est_vram_mb=active_est_mb or None,
+                    route_latency_ms=route_latency_ms,
+                    skip_reasons=skip_reasons_to_map(skip_reasons),
                     error=str(last_exc),
                 )
             )
@@ -637,6 +666,8 @@ async def handle_anthropic_messages(request: Request, state: ClusterState) -> Re
     final_iter = upstream_iter
     final_decision = active_decision
     final_lease = active_lease
+    final_est_mb = active_est_mb
+    final_attempts = attempts_used
 
     async def _stream_anthropic() -> AsyncGenerator[bytes, None]:
         msg_id = f"msg_{uuid.uuid4().hex[:20]}"
@@ -862,8 +893,13 @@ async def handle_anthropic_messages(request: Request, state: ClusterState) -> Re
                         stream=True,
                         ttft_ms=ttft_ms,
                         duration_ms=elapsed_ms,
+                        prompt_tokens=in_tokens,
                         completion_tokens=out_tokens,
                         tokens_per_sec=tps,
+                        attempts=final_attempts,
+                        est_vram_mb=final_est_mb or None,
+                        route_latency_ms=route_latency_ms,
+                        skip_reasons=skip_reasons_to_map(skip_reasons),
                         error=err_msg,
                     )
                 )

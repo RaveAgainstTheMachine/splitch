@@ -3,6 +3,18 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.41.1] - 2026-12-07
+
+### Observability, Explainable Scheduling & Durable Tracking
+- **Explainable Scheduling & Live Admission (`backend/shared/models/telemetry.py`, `proxy.py`, `anthropic_api.py`, `dashboard/src/App.tsx`):**
+  - Extended `TraceEntry` with `prompt_tokens`, `attempts`, `est_vram_mb`, `route_latency_ms`, and `skip_reasons`, displayed directly in the Traces table.
+  - Populated live per-node `reserved_vram_mb` and `active_model_slots` in `DashboardSnapshot` and surfaced `Reserved` VRAM on Overview node cards.
+- **Durable SQLite WAL Trace & Event Store (`backend/router/trace_store.py`, `telemetry.py`, `app.py`):**
+  - Added `TraceStore` (`data/traces.db`, WAL mode, `0600` perms, `asyncio.to_thread` non-blocking I/O, bounded 7-day / 10,000-row retention) persisting request traces and cluster events (`gaming_yield`, `circuit_open`, `node_offline`, `node_online`), warm-loaded on router startup.
+  - Added `GET /api/traces/summary?window=24h` returning request/error/failover rates, p50/p95 TTFT, avg TPS, per-node & per-model rollups, and recent cluster events.
+- **Native Prometheus `/metrics` Endpoint (`backend/router/metrics.py`, `app.py`):**
+  - Added auth-protected `GET /metrics` (`text/plain; version=0.0.4`) exporting live node/GPU/VRAM/reservation gauges and request/failover/yield/circuit-break/token counters.
+
 ## [0.41.0] - 2026-12-07
 
 ### Stability & Hot-Path Performance

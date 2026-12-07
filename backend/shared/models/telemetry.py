@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -108,6 +108,8 @@ class NodeStatus(BaseModel):
     yield_until_ts: float = 0.0
     consecutive_failures: int = 0
     circuit_open_until: float = 0.0
+    reserved_vram_mb: float = 0.0
+    active_model_slots: dict[str, int] = Field(default_factory=dict)
     busy_reason: str | None = None
     telemetry: NodeTelemetry | None = None
 
@@ -175,9 +177,39 @@ class TraceEntry(BaseModel):
     stream: bool = False
     ttft_ms: float | None = None
     duration_ms: float
+    prompt_tokens: int = 0
     completion_tokens: int = 0
     tokens_per_sec: float | None = None
+    attempts: int = 1
+    est_vram_mb: float | None = None
+    route_latency_ms: float | None = None
+    skip_reasons: dict[str, str] = Field(default_factory=dict)
     error: str | None = None
+
+
+class ClusterEvent(BaseModel):
+    id: str
+    timestamp: float
+    kind: Literal["gaming_yield", "circuit_open", "failover", "node_offline", "node_online"]
+    node_id: str
+    detail: str = ""
+
+
+class TraceSummary(BaseModel):
+    window_s: int
+    total_requests: int = 0
+    error_count: int = 0
+    error_rate: float = 0.0
+    failover_count: int = 0
+    failover_rate: float = 0.0
+    ttft_p50_ms: float | None = None
+    ttft_p95_ms: float | None = None
+    avg_tps: float | None = None
+    total_completion_tokens: int = 0
+    total_prompt_tokens: int = 0
+    by_node: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    by_model: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    recent_events: list[ClusterEvent] = Field(default_factory=list)
 
 
 class UpdateSummary(BaseModel):

@@ -13,7 +13,12 @@ import httpx
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
-from backend.router.policy import RouteDecision, estimate_node_model_vram_mb, resolve_route
+from backend.router.policy import (
+    RouteDecision,
+    estimate_node_model_vram_mb,
+    resolve_route,
+    skip_reasons_to_map,
+)
 from backend.router.telemetry import ClusterState, GpuSlotLease
 from backend.shared.models import TraceEntry
 from backend.shared.tasks import spawn_bg
@@ -36,6 +41,23 @@ def _upstream_passthrough_headers(request: Request) -> dict[str, str]:
         if val:
             headers[name] = val
     return headers
+
+
+def _extract_prompt_tokens(data: Any) -> int | None:
+    if not isinstance(data, dict):
+        return None
+    usage = data.get("usage")
+    if isinstance(usage, dict):
+        for field in ("prompt_tokens", "input_tokens"):
+            val = usage.get(field)
+            if isinstance(val, int):
+                return val
+    resp = data.get("response")
+    if isinstance(resp, dict):
+        r_usage = resp.get("usage")
+        if isinstance(r_usage, dict) and isinstance(r_usage.get("input_tokens"), int):
+            return r_usage["input_tokens"]
+    return None
 
 
 def _extract_usage_tokens(data: Any) -> int | None:
@@ -108,6 +130,7 @@ async def forward_inference(
     requested_model = str(body.get("model", "auto"))
     is_stream = bool(body.get("stream", False))
 
+    route_t0 = time.perf_counter()
     decision, skip_reasons = resolve_route(
         endpoint=endpoint,
         requested_model=requested_model,
@@ -120,6 +143,7 @@ async def forward_inference(
         reserved_vram_mb=state.reserved_vram_mb,
         active_model_slots=state.active_model_slots,
     )
+    route_latency_ms = round((time.perf_counter() - route_t0) * 1000.0, 2)
     if decision is None:
         raise HTTPException(
             status_code=503,
@@ -155,12 +179,14 @@ async def forward_inference(
         client = state.proxy_client
         attempted_nodes: set[str] = set()
         active_decision: RouteDecision = decision
+        active_est_mb: float = 0.0
         active_lease: GpuSlotLease | None = None
         upstream: httpx.Response | None = None
         upstream_iter: AsyncIterator[bytes] | None = None
         first_chunk: bytes | None = None
         first_ttft_ms: float | None = None
         last_exc: Exception | None = None
+        attempts_used = 0
 
         for attempt in range(max_attempts):
             if attempt > 0:
@@ -169,10 +195,12 @@ async def forward_inference(
                     break
                 active_decision = fb_decision
 
+            attempts_used += 1
             attempted_nodes.add(active_decision.node.node_id)
             est_mb = estimate_node_model_vram_mb(
                 active_decision.node, active_decision.target_model
             )
+            active_est_mb = est_mb
             active_lease = state.acquire_gpu_lease(
                 active_decision.node, active_decision.target_model, est_vram_mb=est_mb
             )
@@ -252,6 +280,10 @@ async def forward_inference(
                         status_code=502,
                         stream=True,
                         duration_ms=elapsed_ms,
+                        attempts=attempts_used,
+                        est_vram_mb=active_est_mb or None,
+                        route_latency_ms=route_latency_ms,
+                        skip_reasons=skip_reasons_to_map(skip_reasons),
                         error=str(last_exc),
                     )
                 )
@@ -265,6 +297,8 @@ async def forward_inference(
         final_iter = upstream_iter
         final_decision = active_decision
         final_lease = active_lease
+        final_est_mb = active_est_mb
+        final_attempts = attempts_used
 
         async def _stream_body() -> AsyncGenerator[bytes, None]:
             ttft_ms: float | None = first_ttft_ms
@@ -317,6 +351,10 @@ async def forward_inference(
                             duration_ms=elapsed_ms,
                             completion_tokens=final_tokens,
                             tokens_per_sec=tps,
+                            attempts=final_attempts,
+                            est_vram_mb=final_est_mb or None,
+                            route_latency_ms=route_latency_ms,
+                            skip_reasons=skip_reasons_to_map(skip_reasons),
                             error=err_msg,
                         )
                     )
@@ -338,8 +376,10 @@ async def forward_inference(
     # Non-streaming request (bounded multi-hop failover across unique nodes)
     attempted_nodes_ns: set[str] = set()
     active_decision = decision
+    active_est_mb_ns = 0.0
     upstream_ns: httpx.Response | None = None
     last_ns_exc: httpx.HTTPError | None = None
+    attempts_ns = 0
 
     for attempt in range(max_attempts):
         if attempt > 0:
@@ -348,10 +388,12 @@ async def forward_inference(
                 break
             active_decision = fb_decision
 
+        attempts_ns += 1
         attempted_nodes_ns.add(active_decision.node.node_id)
         est_mb = estimate_node_model_vram_mb(
             active_decision.node, active_decision.target_model
         )
+        active_est_mb_ns = est_mb
         with state.gpu_lease(
             active_decision.node, active_decision.target_model, est_vram_mb=est_mb
         ):
@@ -396,6 +438,10 @@ async def forward_inference(
                     status_code=502,
                     stream=False,
                     duration_ms=elapsed_ms,
+                    attempts=attempts_ns,
+                    est_vram_mb=active_est_mb_ns or None,
+                    route_latency_ms=route_latency_ms,
+                    skip_reasons=skip_reasons_to_map(skip_reasons),
                     error=str(last_ns_exc),
                 )
             )
@@ -407,9 +453,13 @@ async def forward_inference(
     extra_headers = _splitch_headers(active_decision)
     elapsed_ms = round((time.perf_counter() - started) * 1000.0, 1)
     comp_tokens = 0
+    prompt_tokens = 0
     tps: float | None = None
     try:
         data = upstream_ns.json()
+        p_toks = _extract_prompt_tokens(data)
+        if p_toks is not None:
+            prompt_tokens = p_toks
         usage_toks = _extract_usage_tokens(data)
         if usage_toks is not None:
             comp_tokens = usage_toks
@@ -431,8 +481,13 @@ async def forward_inference(
                 stream=False,
                 ttft_ms=elapsed_ms,
                 duration_ms=elapsed_ms,
+                prompt_tokens=prompt_tokens,
                 completion_tokens=comp_tokens,
                 tokens_per_sec=tps,
+                attempts=attempts_ns,
+                est_vram_mb=active_est_mb_ns or None,
+                route_latency_ms=route_latency_ms,
+                skip_reasons=skip_reasons_to_map(skip_reasons),
             )
         )
     )

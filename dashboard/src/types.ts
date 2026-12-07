@@ -106,6 +106,8 @@ export interface NodeStatus {
   yield_until_ts?: number;
   consecutive_failures?: number;
   circuit_open_until?: number;
+  reserved_vram_mb?: number;
+  active_model_slots?: Record<string, number>;
   busy_reason: string | null;
   telemetry: NodeTelemetry | null;
 }
@@ -144,9 +146,39 @@ export interface TraceEntry {
   stream: boolean;
   ttft_ms: number | null;
   duration_ms: number;
+  prompt_tokens?: number;
   completion_tokens: number;
   tokens_per_sec: number | null;
+  attempts?: number;
+  est_vram_mb?: number | null;
+  route_latency_ms?: number | null;
+  skip_reasons?: Record<string, string>;
   error: string | null;
+}
+
+export interface ClusterEvent {
+  id: string;
+  timestamp: number;
+  kind: "gaming_yield" | "circuit_open" | "failover" | "node_offline" | "node_online";
+  node_id: string;
+  detail: string;
+}
+
+export interface TraceSummary {
+  window_s: number;
+  total_requests: number;
+  error_count: number;
+  error_rate: number;
+  failover_count: number;
+  failover_rate: number;
+  ttft_p50_ms: number | null;
+  ttft_p95_ms: number | null;
+  avg_tps: number | null;
+  total_completion_tokens: number;
+  total_prompt_tokens: number;
+  by_node: Record<string, { requests: number; errors: number; tokens: number; avg_tps: number | null }>;
+  by_model: Record<string, { requests: number; errors: number; tokens: number; avg_tps: number | null }>;
+  recent_events: ClusterEvent[];
 }
 
 export interface UpdateSummary {

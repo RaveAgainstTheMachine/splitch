@@ -25,7 +25,7 @@ from urllib.parse import urlparse
 import httpx
 from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
 from backend.desktop.icons import render_svg_text
@@ -41,6 +41,7 @@ from backend.router.mcp_api import build_mcp_router
 from backend.router.media_api import build_media_router
 from backend.router.memory_api import build_memory_router
 from backend.router.memory_store import MemoryStore
+from backend.router.metrics import render_prometheus_metrics
 from backend.router.models_api import build_models_router
 from backend.router.provision_api import JoinTokenManager, build_provision_router
 from backend.router.proxy import build_openai_models_list, forward_inference
@@ -468,7 +469,7 @@ async def _security_and_auth_middleware(request: Request, call_next):
     if (
         _auth_enabled()
         and path not in _AUTH_EXEMPT_PATHS
-        and (path.startswith(("/v1/", "/api/")) or path == "/infill")
+        and (path.startswith(("/v1/", "/api/")) or path in ("/infill", "/metrics"))
         and auth_kind == "none"
         and not has_join_token
     ):
@@ -607,6 +608,33 @@ async def health() -> dict:
         "gaming_mode": cluster.control.gaming_mode,
         "force_node": cluster.control.force_node,
     }
+
+
+def _parse_window_seconds(window: str) -> int:
+    raw = (window or "24h").strip().lower()
+    if raw.endswith("d") and raw[:-1].isdigit():
+        return max(60, min(30 * 86400, int(raw[:-1]) * 86400))
+    if raw.endswith("h") and raw[:-1].isdigit():
+        return max(60, min(30 * 86400, int(raw[:-1]) * 3600))
+    if raw.endswith("m") and raw[:-1].isdigit():
+        return max(60, min(30 * 86400, int(raw[:-1]) * 60))
+    if raw.isdigit():
+        return max(60, min(30 * 86400, int(raw)))
+    return 86400
+
+
+@app.get("/api/traces/summary")
+async def get_traces_summary(window: str = "24h") -> dict:
+    summary = await cluster.trace_store.summarize(_parse_window_seconds(window))
+    return summary.model_dump(mode="json")
+
+
+@app.get("/metrics")
+async def get_prometheus_metrics() -> PlainTextResponse:
+    return PlainTextResponse(
+        content=render_prometheus_metrics(cluster),
+        media_type="text/plain; version=0.0.4; charset=utf-8",
+    )
 
 
 @app.get("/api/auth/status", response_model=AuthStatusResponse)
