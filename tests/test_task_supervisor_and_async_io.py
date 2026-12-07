@@ -93,3 +93,17 @@ def test_dockerfile_hardening_invariants() -> None:
     assert "HEALTHCHECK " in df
     assert "uv:latest" not in df
     assert "npm ci --ignore-scripts" in df
+
+
+def test_no_untracked_bare_create_task() -> None:
+    """AST guard: forbid bare expression-statement create_task() in router/agent."""
+    violations: list[str] = []
+    for sub in ("backend/router", "backend/agent"):
+        for p in sorted(Path(sub).rglob("*.py")):
+            tree = ast.parse(p.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Expr) and isinstance(node.value, ast.Call):
+                    fn = node.value.func
+                    if isinstance(fn, ast.Attribute) and fn.attr == "create_task":
+                        violations.append(f"{p}:{node.lineno}: {ast.unparse(node.value)[:80]}")
+    assert violations == [], f"Untracked bare create_task calls: {violations}"

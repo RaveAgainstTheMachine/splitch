@@ -15,7 +15,6 @@ inference backend (`llama-server`, Ollama, LM Studio, vLLM) — supporting:
 
 from __future__ import annotations
 
-import asyncio
 import json
 import time
 import uuid
@@ -417,7 +416,7 @@ async def handle_anthropic_messages(request: Request, state: ClusterState) -> Re
             )
             out_toks = int((anth_resp.get("usage") or {}).get("output_tokens") or 0)
             tps = round(out_toks / max(0.001, elapsed_ms / 1000.0), 1) if out_toks > 0 else None
-            asyncio.create_task(
+            spawn_bg(
                 state.record_trace(
                     TraceEntry(
                         id=trace_id,
@@ -439,7 +438,7 @@ async def handle_anthropic_messages(request: Request, state: ClusterState) -> Re
             return JSONResponse(content=anth_resp, status_code=200, headers=extra_headers)
         except httpx.HTTPError as exc:
             elapsed_ms = round((time.perf_counter() - started) * 1000.0, 1)
-            asyncio.create_task(
+            spawn_bg(
                 state.record_trace(
                     TraceEntry(
                         id=trace_id,
@@ -674,7 +673,7 @@ async def handle_anthropic_messages(request: Request, state: ClusterState) -> Re
             elapsed_ms = round((time.perf_counter() - started) * 1000.0, 1)
             gen_s = max(0.001, (elapsed_ms - (ttft_ms or 0.0)) / 1000.0)
             tps = round(out_tokens / gen_s, 1) if out_tokens > 0 else None
-            asyncio.create_task(
+            spawn_bg(
                 state.record_trace(
                     TraceEntry(
                         id=trace_id,

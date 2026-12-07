@@ -171,6 +171,7 @@ _SESSION_TOKENS: dict[str, float] = {}
 _INTERNAL_SESSION_TOKEN = secrets.token_urlsafe(32)
 _AUTH_EXEMPT_PATHS = {"/api/auth/status", "/api/auth/login", "/api/auth/logout"}
 _LOGIN_FAILURES: dict[str, deque[float]] = {}
+_MAX_LOGIN_TRACKED_IPS = 4096
 _CSP_HEADER = (
     "default-src 'self'; "
     "script-src 'self'; "
@@ -607,6 +608,17 @@ async def login_session(
     now = time.monotonic()
     window = max(5.0, config.security.login_window_s)
     max_attempts = max(1, config.security.login_max_attempts)
+    if ip not in _LOGIN_FAILURES and len(_LOGIN_FAILURES) >= _MAX_LOGIN_TRACKED_IPS:
+        stale_ips = [
+            k for k, dq in _LOGIN_FAILURES.items() if not dq or (now - dq[-1]) > window
+        ]
+        for k in stale_ips:
+            _LOGIN_FAILURES.pop(k, None)
+        while len(_LOGIN_FAILURES) >= _MAX_LOGIN_TRACKED_IPS:
+            oldest_ip = min(
+                _LOGIN_FAILURES.items(), key=lambda kv: kv[1][-1] if kv[1] else 0.0
+            )[0]
+            _LOGIN_FAILURES.pop(oldest_ip, None)
     bucket = _LOGIN_FAILURES.setdefault(ip, deque())
     while bucket and (now - bucket[0]) > window:
         bucket.popleft()

@@ -3,6 +3,17 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.40.5] - 2026-12-07
+
+### Code-Review Hardening & Hook Lifecycle Fixes
+- **Supervised Background Tasks (`backend/agent/`, `backend/router/`, `tests/test_task_supervisor_and_async_io.py`):**
+  - Migrated all remaining 25 bare fire-and-forget `asyncio.create_task(...)` sites across `backend/agent/` and `backend/router/` to `spawn_bg(...)` and added an AST regression gate (`test_no_untracked_bare_create_task`).
+- **Router Auth Memory Cap (`backend/router/app.py`):**
+  - Pruned stale IP buckets and capped `_LOGIN_FAILURES` at `_MAX_LOGIN_TRACKED_IPS = 4096` to prevent unbounded memory growth under distributed brute-force scans.
+- **React Hook Lifecycle Fixes (`dashboard/src/hooks/useSwarmSession.ts`, `dashboard/src/hooks/useChatStream.ts`):**
+  - Fixed stale `swarmRuns` closure in `useSwarmSession` WebSocket `board_post` handler via `swarmRunsRef` and cleared pending pulse timers on cleanup.
+  - Added unmount `abortRef.current?.abort()` cleanup and single-timer `noticeTimerRef` management in `useChatStream`.
+
 ## [0.40.4] - 2026-12-07
 
 ### Supply-Chain Hardening, Lazy Chunk Cleanup & Further Decomposition (Batch 4)

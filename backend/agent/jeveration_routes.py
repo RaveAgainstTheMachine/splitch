@@ -24,6 +24,7 @@ from backend.shared.models import (
     NodeJeverationStatus,
     StartJeverationRequest,
 )
+from backend.shared.tasks import spawn_bg
 
 JEVERATION_REPO_URL = "https://github.com/Carol-lyh/Jeveration.git"
 JEVERATION_HF_REPO = "linlinlinlinsdada/Jeveration"
@@ -218,7 +219,7 @@ def build_jeveration_agent_router(main_getter: Callable[[], Any]) -> APIRouter:
             finally:
                 st.jev_install_in_progress = False
 
-        asyncio.create_task(_do_install())
+        spawn_bg(_do_install())
         return await asyncio.to_thread(build_jeveration_status_snapshot, m)
 
     @router.post("/jeveration/pull-weights", response_model=NodeJeverationStatus)
@@ -252,7 +253,7 @@ def build_jeveration_agent_router(main_getter: Callable[[], Any]) -> APIRouter:
                 status="downloading",
             )
             st.downloads[job_id] = job
-            asyncio.create_task(
+            spawn_bg(
                 run_hf_download(
                     job,
                     storage_path=str(wdir),

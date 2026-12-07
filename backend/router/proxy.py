@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import json
 import time
@@ -17,6 +16,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from backend.router.policy import RouteDecision, resolve_route
 from backend.router.telemetry import ClusterState
 from backend.shared.models import TraceEntry
+from backend.shared.tasks import spawn_bg
 
 
 def _splitch_headers(decision: RouteDecision) -> dict[str, str]:
@@ -219,7 +219,7 @@ async def forward_inference(
 
         if upstream is None or upstream_iter is None:
             elapsed_ms = round((time.perf_counter() - started) * 1000.0, 1)
-            asyncio.create_task(
+            spawn_bg(
                 state.record_trace(
                     TraceEntry(
                         id=trace_id,
@@ -269,7 +269,7 @@ async def forward_inference(
                 elapsed_ms = round((time.perf_counter() - started) * 1000.0, 1)
                 gen_s = max(0.001, (elapsed_ms - (ttft_ms or 0.0)) / 1000.0)
                 tps = round(approx_tokens / gen_s, 1) if approx_tokens > 0 else None
-                asyncio.create_task(
+                spawn_bg(
                     state.record_trace(
                         TraceEntry(
                             id=trace_id,
@@ -346,7 +346,7 @@ async def forward_inference(
 
     if upstream_ns is None:
         elapsed_ms = round((time.perf_counter() - started) * 1000.0, 1)
-        asyncio.create_task(
+        spawn_bg(
             state.record_trace(
                 TraceEntry(
                     id=trace_id,
@@ -380,7 +380,7 @@ async def forward_inference(
     except (ValueError, TypeError):
         data = None
 
-    asyncio.create_task(
+    spawn_bg(
         state.record_trace(
             TraceEntry(
                 id=trace_id,

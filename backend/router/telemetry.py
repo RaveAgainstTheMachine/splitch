@@ -50,6 +50,7 @@ from backend.shared.secrets import (
     resolve_secret_value,
     sign_agent_request_ed25519,
 )
+from backend.shared.tasks import spawn_bg
 from backend.shared.updater import check_update
 from backend.version import __version__ as VERSION
 
@@ -524,7 +525,7 @@ class ClusterState:
                 and not os.getenv("PYTEST_CURRENT_TEST")
                 and os.getenv("SPLITCH_SYNC_DESKTOP_ON_ROUTER", "1") != "0"
             ):
-                asyncio.create_task(
+                spawn_bg(
                     self._push_theme_to_node(node, self.theme.model_dump(mode="json"))
                 )
             if telemetry.models:
@@ -634,11 +635,11 @@ class ClusterState:
                     with contextlib.suppress(OSError, RuntimeError, ValueError):
                         sync_desktop_icons(theme_copy)
 
-            asyncio.create_task(asyncio.to_thread(_sync_local_host_icons))
+            spawn_bg(asyncio.to_thread(_sync_local_host_icons))
             theme_json = theme_copy.model_dump(mode="json")
             for node in list(self.nodes.values()):
                 if node.online:
-                    asyncio.create_task(self._push_theme_to_node(node, theme_json))
+                    spawn_bg(self._push_theme_to_node(node, theme_json))
         return self.theme
 
     async def update_control(

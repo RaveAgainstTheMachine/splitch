@@ -33,6 +33,7 @@ from backend.shared.models import (
     WorkspaceMode,
 )
 from backend.shared.secrets import sign_tool_approval_ed25519
+from backend.shared.tasks import spawn_bg
 
 SWARM_BOARD_TOOLS_SCHEMA: list[dict[str, Any]] = [
     {
@@ -278,7 +279,7 @@ class SwarmManager:
             }
             for ws in list(listeners):
                 try:
-                    asyncio.get_running_loop().create_task(self._send_ws_frame(ws, run_id, frame))
+                    spawn_bg(self._send_ws_frame(ws, run_id, frame))
                 except RuntimeError:
                     break
 

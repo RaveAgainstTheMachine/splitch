@@ -26,6 +26,7 @@ from backend.shared.models import (
     StrataJobState,
     StrataLaunchRequest,
 )
+from backend.shared.tasks import spawn_bg
 
 STRATA_PROXY_ALLOWLIST = frozenset(
     {
@@ -215,7 +216,7 @@ def build_strata_agent_router(main_getter: Callable[[], Any]) -> APIRouter:
                 st.strata_job.log_tail = list(st.strata_log_tail)
                 await st.poll_once()
 
-        asyncio.create_task(_worker())
+        spawn_bg(_worker())
         return await asyncio.to_thread(build_strata_status_snapshot, m)
 
     @router.post("/strata/plan")
@@ -276,7 +277,7 @@ def build_strata_agent_router(main_getter: Callable[[], Any]) -> APIRouter:
         label = req.preset or (
             f"{req.family}/{req.model}" if req.family or req.model else Path(req.model_path).name
         )
-        asyncio.create_task(
+        spawn_bg(
             run_strata_cli_job(
                 m,
                 action="launch",
@@ -309,7 +310,7 @@ def build_strata_agent_router(main_getter: Callable[[], Any]) -> APIRouter:
 
         label = req.preset or f"{req.family}/{req.model}"
         timeout_s = 7800.0 if req.mode == "thorough" else 1800.0
-        asyncio.create_task(
+        spawn_bg(
             run_strata_cli_job(
                 m,
                 action="calibrate",

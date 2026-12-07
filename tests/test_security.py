@@ -1845,3 +1845,73 @@ def test_expired_session_token_rejected(monkeypatch: pytest.MonkeyPatch) -> None
     router_mod._SESSION_TOKENS[tok] = 1.0
     r_expired = tc.get("/api/settings", cookies={router_mod.SESSION_COOKIE_NAME: tok})
     assert r_expired.status_code == 401
+
+
+def test_login_failures_prunes_and_caps_tracked_ips(monkeypatch: pytest.MonkeyPatch) -> None:
+    import time
+    from collections import deque
+
+    monkeypatch.setattr(router_mod, "API_KEY", "cap-test-key")
+    monkeypatch.setattr(router_mod, "API_KEY_HASH", "")
+    monkeypatch.setattr(router_mod.config.security, "login_max_attempts", 2)
+    monkeypatch.setattr(router_mod.config.security, "login_window_s", 60.0)
+    monkeypatch.setattr(router_mod.config.security, "trusted_proxies", "127.0.0.1,::1,testclient")
+    router_mod._LOGIN_FAILURES.clear()
+    try:
+        cap = router_mod._MAX_LOGIN_TRACKED_IPS
+        assert cap == 4096
+
+        # 1. At capacity with stale/empty entries: a new IP failure prunes stale buckets
+        # without evicting active recent entries.
+        now = time.monotonic()
+        stale_ts = now - 120.0
+        for idx in range(cap - 2):
+            router_mod._LOGIN_FAILURES[f"198.51.{idx // 256}.{idx % 256}"] = deque([stale_ts])
+        router_mod._LOGIN_FAILURES["198.51.250.1"] = deque()
+        router_mod._LOGIN_FAILURES["198.51.250.2"] = deque([now])
+        assert len(router_mod._LOGIN_FAILURES) == cap
+
+        tc = TestClient(router_mod.app)
+        r_new = tc.post(
+            "/api/auth/login",
+            json={"api_key": "wrong"},
+            headers={"X-Forwarded-For": "203.0.113.200"},
+        )
+        assert r_new.status_code == 401
+        assert "198.51.250.2" in router_mod._LOGIN_FAILURES
+        assert "198.51.250.1" not in router_mod._LOGIN_FAILURES
+        assert "198.51.0.0" not in router_mod._LOGIN_FAILURES
+        assert "203.0.113.200" in router_mod._LOGIN_FAILURES
+        assert len(router_mod._LOGIN_FAILURES) == 2
+
+        # 2. Flood > _MAX_LOGIN_TRACKED_IPS unique fresh X-Forwarded-For IPs via POST /api/auth/login
+        router_mod._LOGIN_FAILURES.clear()
+        total_ips = cap + 32
+        for idx in range(total_ips):
+            ip = f"203.{(idx >> 8) & 0xFF}.{idx & 0xFF}.1"
+            resp = tc.post(
+                "/api/auth/login",
+                json={"api_key": "wrong"},
+                headers={"X-Forwarded-For": ip},
+            )
+            assert resp.status_code == 401
+            assert len(router_mod._LOGIN_FAILURES) <= cap
+
+        assert len(router_mod._LOGIN_FAILURES) == cap
+        assert "203.0.0.1" not in router_mod._LOGIN_FAILURES
+        newest_ip = f"203.{((total_ips - 1) >> 8) & 0xFF}.{(total_ips - 1) & 0xFF}.1"
+        assert newest_ip in router_mod._LOGIN_FAILURES
+        r2 = tc.post(
+            "/api/auth/login",
+            json={"api_key": "wrong"},
+            headers={"X-Forwarded-For": newest_ip},
+        )
+        assert r2.status_code == 401
+        r3 = tc.post(
+            "/api/auth/login",
+            json={"api_key": "wrong"},
+            headers={"X-Forwarded-For": newest_ip},
+        )
+        assert r3.status_code == 429
+    finally:
+        router_mod._LOGIN_FAILURES.clear()

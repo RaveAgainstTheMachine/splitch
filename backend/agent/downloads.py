@@ -19,6 +19,7 @@ from typing import Any
 import httpx
 
 from backend.shared.models import DownloadJob
+from backend.shared.tasks import spawn_bg
 
 logger = logging.getLogger("splitch.agent")
 
@@ -226,9 +227,9 @@ async def run_hf_download(
             job.speed_bytes_per_sec = 0.0
             job.status = "completed"
             if first_safe_name.lower().endswith(".gguf"):
-                asyncio.create_task(refresh_engine_cb(first_dest.stem))
+                spawn_bg(refresh_engine_cb(first_dest.stem))
             else:
-                asyncio.create_task(poll_once_cb())
+                spawn_bg(poll_once_cb())
             return
         except Exception as exc:  # noqa: BLE001 — fall back to async httpx stream when xet fails
             if proto == "xet":
@@ -291,9 +292,9 @@ async def run_hf_download(
         job.speed_bytes_per_sec = 0.0
         job.status = "completed"
         if first_safe_name.lower().endswith(".gguf"):
-            asyncio.create_task(refresh_engine_cb(first_dest.stem))
+            spawn_bg(refresh_engine_cb(first_dest.stem))
         else:
-            asyncio.create_task(poll_once_cb())
+            spawn_bg(poll_once_cb())
     except (httpx.HTTPError, OSError) as exc:
         job.speed_bytes_per_sec = 0.0
         job.status = "failed"
@@ -334,7 +335,7 @@ async def run_hf_mlx_download(
             job.percent = 100.0
             job.speed_bytes_per_sec = 0.0
             job.status = "completed"
-            asyncio.create_task(poll_once_cb())
+            spawn_bg(poll_once_cb())
             return
         except Exception as exc:  # noqa: BLE001 — fall back to async httpx stream when xet fails
             if proto == "xet":
@@ -413,7 +414,7 @@ async def run_hf_mlx_download(
         job.percent = 100.0
         job.speed_bytes_per_sec = 0.0
         job.status = "completed"
-        asyncio.create_task(poll_once_cb())
+        spawn_bg(poll_once_cb())
     except (httpx.HTTPError, OSError, TypeError, ValueError) as exc:
         job.speed_bytes_per_sec = 0.0
         job.status = "failed"

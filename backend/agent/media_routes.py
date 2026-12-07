@@ -24,6 +24,7 @@ from backend.shared.models import (
     SdCliVideoRequest,
     StartMediaEngineRequest,
 )
+from backend.shared.tasks import spawn_bg
 
 
 def scan_local_media_models(storage_path: str) -> list[LocalModelFile]:
@@ -258,7 +259,7 @@ def build_media_agent_router(main_getter: Callable[[], Any]) -> APIRouter:
             finally:
                 st.sd_install_busy = False
 
-        asyncio.create_task(_worker())
+        spawn_bg(_worker())
         return await asyncio.to_thread(build_media_status_snapshot, m)
 
     @router.post("/media/engine/start", response_model=NodeMediaEngineStatus)

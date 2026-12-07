@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type {
   SwarmAgentRecord,
   SwarmBoardPost,
@@ -33,6 +33,8 @@ export function useSwarmSession({
   const [swarmPulseAgents, setSwarmPulseAgents] = useState<Record<string, boolean>>({});
   const [worktreeItems, setWorktreeItems] = useState<SwarmWorktreeSummaryItem[]>([]);
   const [worktreeLoading, setWorktreeLoading] = useState(false);
+  const swarmRunsRef = useRef(swarmRuns);
+  swarmRunsRef.current = swarmRuns;
 
   const latestSwarmRun = swarmRuns.length > 0 ? swarmRuns[swarmRuns.length - 1] : null;
   const activeTileRunId =
@@ -46,6 +48,7 @@ export function useSwarmSession({
       return;
     }
     let closed = false;
+    const pulseTimers: number[] = [];
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
     const ws = new WebSocket(`${proto}//${window.location.host}/ws/swarm/${activeTileRunId}`);
     ws.onopen = () => {
@@ -77,7 +80,7 @@ export function useSwarmSession({
           );
           if (post.mentions && post.mentions.length > 0) {
             const norm = post.mentions.map((m) => m.replace(/^@/, "").toLowerCase());
-            const runObj = swarmRuns.find((r) => r.id === activeTileRunId);
+            const runObj = swarmRunsRef.current.find((r) => r.id === activeTileRunId);
             const hitIds: Record<string, boolean> = {};
             for (const ag of runObj?.agents ?? []) {
               if (
@@ -89,13 +92,15 @@ export function useSwarmSession({
               }
             }
             setSwarmPulseAgents((prev) => ({ ...prev, ...hitIds }));
-            window.setTimeout(() => {
+            const tid = window.setTimeout(() => {
+              if (closed) return;
               setSwarmPulseAgents((prev) => {
                 const next = { ...prev };
                 for (const k of Object.keys(hitIds)) delete next[k];
                 return next;
               });
             }, 2200);
+            pulseTimers.push(tid);
           }
         } else if (frame.event === "agent_state") {
           const ag = d as unknown as SwarmAgentRecord;
@@ -127,6 +132,7 @@ export function useSwarmSession({
     };
     return () => {
       closed = true;
+      for (const tid of pulseTimers) window.clearTimeout(tid);
       ws.close();
     };
   }, [activeTileRunId]);

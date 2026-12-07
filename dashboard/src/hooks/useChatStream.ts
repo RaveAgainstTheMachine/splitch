@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { SamplingConfig } from "../components/chat/ChatComposer";
 import { parseSseChunk, type DraftChatConfig } from "../components/chat/chatHelpers";
 import type {
@@ -77,6 +77,27 @@ export function useChatStream({
   const [streamingTools, setStreamingTools] = useState<ChatMessageRecord[]>([]);
   const [pendingApprovals, setPendingApprovals] = useState<Record<string, PendingApproval>>({});
   const abortRef = useRef<AbortController | null>(null);
+  const noticeTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+      if (noticeTimerRef.current !== null) {
+        window.clearTimeout(noticeTimerRef.current);
+      }
+    };
+  }, []);
+
+  const showToast = (msg: string, durationMs = 3000) => {
+    setCompactNotice(msg);
+    if (noticeTimerRef.current !== null) {
+      window.clearTimeout(noticeTimerRef.current);
+    }
+    noticeTimerRef.current = window.setTimeout(() => {
+      noticeTimerRef.current = null;
+      setCompactNotice(null);
+    }, durationMs);
+  };
 
   const sendPrompt = async (
     promptText: string,
@@ -88,11 +109,6 @@ export function useChatStream({
     const mentionsToSend = promptMentions ?? [];
     if (!trimmed && promptImages.length === 0 && mentionsToSend.length === 0) return;
     if (streaming) return;
-
-    const showToast = (msg: string) => {
-      setCompactNotice(msg);
-      window.setTimeout(() => setCompactNotice(null), 3000);
-    };
 
     let effectivePrompt = trimmed;
     const invokeSkills: string[] = [];
@@ -282,12 +298,15 @@ export function useChatStream({
                   : c
               )
             );
-            window.setTimeout(() => setCompactNotice(null), 5000);
+            if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
+            noticeTimerRef.current = window.setTimeout(() => {
+              noticeTimerRef.current = null;
+              setCompactNotice(null);
+            }, 5000);
           } else if (event === "memory_recalled") {
             const cnt = Number(data.count ?? 0);
             if (cnt > 0) {
-              setCompactNotice(`Recalled ${cnt} long-term memor${cnt === 1 ? "y" : "ies"}`);
-              window.setTimeout(() => setCompactNotice(null), 4000);
+              showToast(`Recalled ${cnt} long-term memor${cnt === 1 ? "y" : "ies"}`, 4000);
             }
           } else if (event === "artifact_updated") {
             const art = data as unknown as ArtifactRecord;

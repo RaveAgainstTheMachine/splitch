@@ -519,7 +519,7 @@ async def stream_chat_events(
             gen_s = max(0.001, (elapsed_ms - (ttft_ms or 0.0)) / 1000.0)
             tps = round(final_comp_tokens / gen_s, 1) if final_comp_tokens > 0 else None
 
-            asyncio.create_task(
+            spawn_bg(
                 cluster.record_trace(
                     TraceEntry(
                         id=uuid.uuid4().hex[:10],

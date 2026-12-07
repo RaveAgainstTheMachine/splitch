@@ -981,7 +981,7 @@ async def delete_model_file(filename: str) -> dict:
     if not mlx_target.is_dir():
         raise HTTPException(status_code=404, detail="Model file or MLX directory not found")
     await asyncio.to_thread(shutil.rmtree, mlx_target)
-    asyncio.create_task(state.poll_once())
+    spawn_bg(state.poll_once())
     return {"ok": True, "deleted": filename}
 
 
