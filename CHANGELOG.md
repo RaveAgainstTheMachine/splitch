@@ -3,6 +3,17 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.41.2] - 2026-12-08
+
+### Windows Release Bundle & Smart App Control Hardening
+- **Windows CI Release Pipeline (`.github/workflows/release-windows.yml`, `backend/router/app.py`, `provision_api.py`):**
+  - Added automated `windows-latest` PyInstaller standalone bundle workflow (`splitch-vX.Y.Z-win-x64.zip` + `SHA256SUMS-win-x64.txt`) with `sys._MEIPASS` bundle-root resolution for `dashboard/dist`, `install.sh`, and `install.ps1`, plus pre-wired SignPath Foundation signing hook.
+- **Windows 11 Smart App Control Compatibility (`install.ps1`):**
+  - Replaced unsigned `.venv\Scripts\splitch.exe` shim invocations with `python.exe -m backend.cli` across `install.ps1` and `splitch.cmd` (covering both standalone installs and UI **Add Node** provisioning).
+  - Added `Test-SmartAppControlEnabled` (`VerifiedAndReputablePolicyState == 1`) detection to skip unsigned upstream `llama-server.exe` downloads when Smart App Control is active and guide users to Authenticode-signed Ollama or WSL2.
+- **Code Signing Policy (`README.md`):**
+  - Added public Code Signing Policy documenting CI-only build provenance, upstream binary scope, MFA governance, and zero-telemetry privacy.
+
 ## [0.41.1] - 2026-12-07
 
 ### Observability, Explainable Scheduling & Durable Tracking

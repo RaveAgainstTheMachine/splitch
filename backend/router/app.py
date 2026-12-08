@@ -14,6 +14,7 @@ import os
 import re
 import secrets
 import socket
+import sys
 import time
 import uuid
 from collections import deque
@@ -1332,8 +1333,9 @@ async def serve_favicon():
 
 # ── Static Dashboard Serving (built Vite bundle) ─────────────────────────────
 
-_DIST_DIR = Path(__file__).resolve().parents[2] / "dashboard" / "dist"
-_PUBLIC_DIR = Path(__file__).resolve().parents[2] / "dashboard" / "public"
+_BUNDLE_ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[2]))
+_DIST_DIR = _BUNDLE_ROOT / "dashboard" / "dist"
+_PUBLIC_DIR = _BUNDLE_ROOT / "dashboard" / "public"
 if _DIST_DIR.exists():
     _assets = _DIST_DIR / "assets"
     if _assets.exists():

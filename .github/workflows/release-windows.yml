@@ -1,0 +1,136 @@
+name: Windows Release Bundle
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-bundle:
+    name: Build Windows x64 Standalone Bundle
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up Astral uv
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python 3.12
+        run: uv python install 3.12
+
+      - name: Sync Python dependencies + PyInstaller
+        run: |
+          uv sync --python 3.12 --no-dev --extra desktop
+          uv pip install pyinstaller
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: dashboard/package-lock.json
+
+      - name: Build dashboard UI
+        working-directory: dashboard
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+
+      - name: Build standalone Windows bundle (PyInstaller)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          uv run --no-sync pyinstaller `
+            --noconfirm `
+            --clean `
+            --onedir `
+            --name splitch `
+            --add-data "dashboard/dist;dashboard/dist" `
+            --add-data "install.sh;." `
+            --add-data "install.ps1;." `
+            --add-data "splitch.example.toml;." `
+            --collect-submodules backend `
+            --collect-data uvicorn `
+            --collect-data fastapi `
+            --collect-data starlette `
+            --collect-data pystray `
+            backend/cli.py
+
+      - name: Smoke-test splitch.exe
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ver = & ".\dist\splitch\splitch.exe" --version
+          Write-Host "Built: $ver"
+          if (-not $ver) { throw "splitch.exe --version returned empty output" }
+
+      - name: Package zip & SHA-256 checksum
+        id: pkg
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $pyVer = (uv run --no-sync python -c "from backend.version import __version__; print(__version__)").Trim()
+          $tag = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "v$pyVer" }
+          $zipName = "splitch-$tag-win-x64.zip"
+          $shaName = "SHA256SUMS-win-x64.txt"
+          New-Item -ItemType Directory -Force -Path release-out | Out-Null
+          Compress-Archive -Path "dist\splitch\*" -DestinationPath "release-out\$zipName" -Force
+          $hash = (Get-FileHash -Path "release-out\$zipName" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $zipName" | Set-Content -Path "release-out\$shaName" -Encoding ASCII
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "zip_name=$zipName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "sha_name=$shaName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Get-Content "release-out\$shaName"
+
+      - name: Upload unsigned build artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: splitch-${{ steps.pkg.outputs.tag }}-win-x64
+          path: release-out/*
+          retention-days: 14
+
+      - name: Sign bundle via SignPath Foundation (when configured)
+        if: ${{ vars.SIGNPATH_ORG_ID != '' && secrets.SIGNPATH_API_TOKEN != '' }}
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORG_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'splitch' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG || 'release-signing' }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIG_SLUG || 'zip-archive' }}
+          github-artifact-id: ${{ steps.pkg.outputs.zip_name }}
+          wait-for-completion: true
+          output-artifact-directory: release-signed
+
+      - name: Attach Windows bundle to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tag = "${{ steps.pkg.outputs.tag }}"
+          $zipName = "${{ steps.pkg.outputs.zip_name }}"
+          $shaName = "${{ steps.pkg.outputs.sha_name }}"
+          $uploadDir = if (Test-Path "release-signed\$zipName") {
+            $hash = (Get-FileHash -Path "release-signed\$zipName" -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $zipName" | Set-Content -Path "release-signed\$shaName" -Encoding ASCII
+            "release-signed"
+          } else {
+            "release-out"
+          }
+          # Wait briefly for release object if created right after tag push
+          for ($i = 0; $i -lt 12; $i++) {
+            gh release view $tag *> $null
+            if ($LASTEXITCODE -eq 0) { break }
+            Start-Sleep -Seconds 5
+          }
+          gh release upload $tag "$uploadDir\$zipName" "$uploadDir\$shaName" --clobber

@@ -966,3 +966,48 @@ def test_strata_process_allowlist_and_engine_detection(monkeypatch: pytest.Monke
 
     h2, k2, m2, _ = asyncio.run(_probe(_mock_models_strata))
     assert h2 is True and k2 == "strata" and m2[0].id == "strata"
+
+
+def test_install_ps1_avoids_unsigned_venv_trampoline_and_handles_sac() -> None:
+    ps1_text = (REPO_ROOT / "install.ps1").read_text(encoding="utf-8")
+
+    assert ".venv\\Scripts\\splitch.exe" not in ps1_text
+    assert ".venv\\Scripts\\python.exe" in ps1_text
+    assert "-m backend.cli" in ps1_text
+    assert "Test-SmartAppControlEnabled" in ps1_text
+    assert "VerifiedAndReputablePolicyState" in ps1_text
+
+
+def test_windows_release_workflow_valid_and_has_signpath_hook() -> None:
+    wf_path = REPO_ROOT / ".github" / "workflows" / "release-windows.yml"
+    assert wf_path.exists()
+    wf_text = wf_path.read_text(encoding="utf-8")
+
+    try:
+        import yaml  # type: ignore[import-untyped]
+    except ImportError:
+        yaml = None
+
+    if yaml is not None:
+        data = yaml.safe_load(wf_text)
+        assert isinstance(data, dict)
+        triggers = data.get("on") if "on" in data else data.get(True)
+        assert isinstance(triggers, dict)
+        assert "v*" in (triggers.get("push", {}).get("tags") or [])
+        jobs = data.get("jobs") or {}
+        job = jobs.get("build-windows-bundle") or next(iter(jobs.values()))
+        assert job["runs-on"] == "windows-latest"
+        steps = job.get("steps") or []
+        runs = "\n".join(str(s.get("run", "")) for s in steps)
+        uses = [str(s.get("uses", "")) for s in steps]
+        assert "pyinstaller" in runs
+        assert "splitch.exe" in runs and "--version" in runs
+        assert any(u.startswith("signpath/github-action-submit-signing-request") for u in uses)
+        assert "gh release upload" in runs
+    else:
+        assert "runs-on: windows-latest" in wf_text
+        assert "pyinstaller" in wf_text
+        assert "splitch.exe" in wf_text and "--version" in wf_text
+        assert "signpath/github-action-submit-signing-request" in wf_text
+        assert "gh release upload" in wf_text
+

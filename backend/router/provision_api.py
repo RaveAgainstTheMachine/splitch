@@ -22,6 +22,7 @@ import re
 import secrets
 import shlex
 import socket
+import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -45,7 +46,7 @@ SSH_TARGET_RE = re.compile(r"^[A-Za-z0-9._-]+@[A-Za-z0-9._:\[\]-]+$")
 NODE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_\-]{0,31}$")
 STEP_MARKER_RE = re.compile(r"\[(\d+)/(\d+)\]\s*(.*)")
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
+REPO_ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[2]))
 
 
 @dataclass

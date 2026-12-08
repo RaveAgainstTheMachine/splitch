@@ -1,4 +1,4 @@
-# Splitch Universal Installer & Updater for Windows (PowerShell)
+﻿# Splitch Universal Installer & Updater for Windows (PowerShell)
 #
 # Install or update in one command:
 #   irm https://raw.githubusercontent.com/RaveAgainstTheMachine/splitch/main/install.ps1 | iex
@@ -341,12 +341,21 @@ if ($AgentOnly) {
     Write-Ok "Dashboard UI built cleanly"
 }
 
+function Test-SmartAppControlEnabled {
+    try {
+        $reg = Get-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy" -Name "VerifiedAndReputablePolicyState" -ErrorAction SilentlyContinue
+        return ($null -ne $reg -and [int]$reg.VerifiedAndReputablePolicyState -eq 1)
+    } catch {
+        return $false
+    }
+}
+
 # 6. Install Global `splitch.cmd` Shim & Update User PATH
 Show-StepBar 5 $TotalSteps "Installing CLI shim"
 New-Item -ItemType Directory -Force -Path $BinDir, $DataRoot | Out-Null
-$VenvExe = Join-Path $AppDir ".venv\Scripts\splitch.exe"
+$VenvPython = Join-Path $AppDir ".venv\Scripts\python.exe"
 $ShimPath = Join-Path $BinDir "splitch.cmd"
-"@echo off`r`n`"$VenvExe`" %*`r`n" | Set-Content -Path $ShimPath -Encoding ASCII
+"@echo off`r`n`"$VenvPython`" -m backend.cli %*`r`n" | Set-Content -Path $ShimPath -Encoding ASCII
 Write-Ok "Installed CLI shim: $ShimPath"
 
 $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
@@ -377,18 +386,25 @@ $Meta | ConvertTo-Json -Depth 4 | Set-Content -Path $MetaPath -Encoding UTF8
 Show-StepBar 6 $TotalSteps "Inference & media engines"
 $EngMetaPath = Join-Path $DataRoot "engine_meta.json"
 $env:SPLITCH_DATA_ROOT = $DataRoot
+$SacEnabled = Test-SmartAppControlEnabled
 if ($TargetEngine -eq "none") {
     Write-Ok "Skipped inference engine install (-Engine none)"
 } elseif ($TargetEngine -in @("llama.cpp", "ollama", "strata")) {
     Write-Step "Installing / updating inference engine ($TargetEngine, backend=$TargetBackend)..."
-    & $VenvExe engine install $TargetEngine --backend $TargetBackend --bin-dir $BinDir
+    & $VenvPython -m backend.cli engine install $TargetEngine --backend $TargetBackend --bin-dir $BinDir
 } else {
     if (Test-Path $EngMetaPath) {
         Write-Step "Checking managed inference engine for updates..."
-        & $VenvExe engine update --backend $TargetBackend --bin-dir $BinDir
+        & $VenvPython -m backend.cli engine update --backend $TargetBackend --bin-dir $BinDir
     } elseif (-not (Get-Command llama-server -ErrorAction SilentlyContinue) -and -not (Get-Command ollama -ErrorAction SilentlyContinue)) {
-        Write-Step "No local inference engine found — installing managed llama.cpp (backend=$TargetBackend)..."
-        & $VenvExe engine install llama.cpp --backend $TargetBackend --bin-dir $BinDir
+        if ($SacEnabled) {
+            Write-Warn "Windows 11 Smart App Control is enabled — skipping unsigned upstream llama-server.exe download."
+            Write-Warn "Install Authenticode-signed Ollama:  winget install Ollama.Ollama"
+            Write-Warn "Or run Splitch inside WSL2 (full NVIDIA CUDA, bypasses Smart App Control):  curl -fsSL https://raw.githubusercontent.com/RaveAgainstTheMachine/splitch/main/install.sh | sh"
+        } else {
+            Write-Step "No local inference engine found — installing managed llama.cpp (backend=$TargetBackend)..."
+            & $VenvPython -m backend.cli engine install llama.cpp --backend $TargetBackend --bin-dir $BinDir
+        }
     } else {
         Write-Ok "Existing local inference engine detected (pass -Engine llama.cpp to install Splitch-managed llama.cpp)"
     }
@@ -397,13 +413,13 @@ if ($TargetEngine -eq "none") {
 $SdMetaPath = Join-Path $DataRoot "sd_engine_meta.json"
 if ($WithMedia -or (Test-Path $SdMetaPath)) {
     Write-Step "Installing / updating managed media engine (sd.cpp, backend=$TargetBackend)..."
-    & $VenvExe engine install sd.cpp --backend $TargetBackend --bin-dir $BinDir
+    & $VenvPython -m backend.cli engine install sd.cpp --backend $TargetBackend --bin-dir $BinDir
 }
 
 Show-StepBar 7 $TotalSteps "Complete"
 if (-not $AgentOnly -and -not $NoDesktop) {
     try {
-        & $VenvExe desktop install | Out-Null
+        & $VenvPython -m backend.cli desktop install | Out-Null
         Write-Ok "Installed Start Menu & Desktop shortcuts"
     } catch {
         Write-Warn "Skipped desktop shortcut install (run 'splitch desktop install' later)"
@@ -411,7 +427,7 @@ if (-not $AgentOnly -and -not $NoDesktop) {
 }
 if ($Join) {
     Write-Step "Registering and starting splitch-agent -> $Join..."
-    $AgentArgs = @("agent", "--join", $Join)
+    $AgentArgs = @("-m", "backend.cli", "agent", "--join", $Join)
     if ($JoinToken) { $AgentArgs += @("--join-token", $JoinToken) }
     if ($NodeId) { $AgentArgs += @("--id", $NodeId) }
     if ($NodeName) { $AgentArgs += @("--name", $NodeName) }
@@ -419,8 +435,8 @@ if ($Join) {
     if ($YieldOnGaming) { $AgentArgs += "--yield-on-gaming" }
     if ($YieldGpus) { $AgentArgs += @("--yield-gpus", $YieldGpus) }
     if ($EnableTools) { $AgentArgs += "--enable-tools" }
-    & $VenvExe @($AgentArgs + "--join-only")
-    Start-Process -FilePath $VenvExe -ArgumentList ($AgentArgs | Where-Object { $_ -ne "--join-token" -and $_ -ne $JoinToken -and $_ -ne "--join" -and $_ -ne $Join }) -WindowStyle Hidden
+    & $VenvPython @($AgentArgs + "--join-only")
+    Start-Process -FilePath $VenvPython -ArgumentList ($AgentArgs | Where-Object { $_ -ne "--join-token" -and $_ -ne $JoinToken -and $_ -ne "--join" -and $_ -ne $Join }) -WindowStyle Hidden
     Write-Ok "Registered node and launched splitch-agent in background"
 }
 Write-Host ""
