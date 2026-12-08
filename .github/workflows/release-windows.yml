@@ -68,9 +68,9 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $ver = & ".\dist\splitch\splitch.exe" --version
+          $ver = & ".\dist\splitch\splitch.exe" version
           Write-Host "Built: $ver"
-          if (-not $ver) { throw "splitch.exe --version returned empty output" }
+          if (-not $ver) { throw "splitch.exe version returned empty output" }
 
       - name: Package zip & SHA-256 checksum
         id: pkg

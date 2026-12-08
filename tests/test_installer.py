@@ -1001,14 +1001,14 @@ def test_windows_release_workflow_valid_and_has_signpath_hook() -> None:
         runs = "\n".join(str(s.get("run", "")) for s in steps)
         uses = [str(s.get("uses", "")) for s in steps]
         assert "pyinstaller" in runs
-        assert "splitch.exe" in runs and "--version" in runs
+        assert "splitch.exe" in runs and "version" in runs
         assert any(u.startswith("signpath/github-action-submit-signing-request") for u in uses)
         assert not any("secrets." in str(s.get("if", "")) for s in steps)
         assert "gh release upload" in runs
     else:
         assert "runs-on: windows-latest" in wf_text
         assert "pyinstaller" in wf_text
-        assert "splitch.exe" in wf_text and "--version" in wf_text
+        assert "splitch.exe" in wf_text and "version" in wf_text
         assert "signpath/github-action-submit-signing-request" in wf_text
         assert "gh release upload" in wf_text
 

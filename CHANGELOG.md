@@ -3,6 +3,12 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.42.1] - 2026-12-08
+
+### CI & Release Pipeline Fix
+- **Windows Release Smoke-Test (`.github/workflows/release-windows.yml`):**
+  - Invoked `splitch.exe version` (positional subcommand) instead of `--version` in the post-PyInstaller smoke-test step so `splitch-vX.Y.Z-win-x64.zip` and `SHA256SUMS-win-x64.txt` attach cleanly to GitHub Releases.
+
 ## [0.42.0] - 2026-12-08
 
 ### Windows Release Bundle & Smart App Control Hardening
