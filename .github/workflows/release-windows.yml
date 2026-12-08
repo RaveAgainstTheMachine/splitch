@@ -91,6 +91,7 @@ jobs:
           Get-Content "release-out\$shaName"
 
       - name: Upload unsigned build artifact
+        id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: splitch-${{ steps.pkg.outputs.tag }}-win-x64
@@ -98,7 +99,7 @@ jobs:
           retention-days: 14
 
       - name: Sign bundle via SignPath Foundation (when configured)
-        if: ${{ vars.SIGNPATH_ORG_ID != '' && secrets.SIGNPATH_API_TOKEN != '' }}
+        if: ${{ vars.SIGNPATH_ORG_ID != '' }}
         uses: signpath/github-action-submit-signing-request@v1
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
@@ -106,7 +107,7 @@ jobs:
           project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'splitch' }}
           signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG || 'release-signing' }}
           artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIG_SLUG || 'zip-archive' }}
-          github-artifact-id: ${{ steps.pkg.outputs.zip_name }}
+          github-artifact-id: ${{ steps.upload.outputs.artifact-id }}
           wait-for-completion: true
           output-artifact-directory: release-signed
 

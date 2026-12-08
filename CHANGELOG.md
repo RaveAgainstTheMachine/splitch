@@ -3,7 +3,7 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
-## [0.41.2] - 2026-12-08
+## [0.42.0] - 2026-12-08
 
 ### Windows Release Bundle & Smart App Control Hardening
 - **Windows CI Release Pipeline (`.github/workflows/release-windows.yml`, `backend/router/app.py`, `provision_api.py`):**
