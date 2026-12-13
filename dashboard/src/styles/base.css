@@ -28,6 +28,8 @@
   --bg: var(--bg-dark);
   --surface: var(--surface-dark);
   --surface-2: var(--surface-2-dark);
+  --bg-card: var(--surface);
+  --bg-elevated: var(--surface-2);
   --border: var(--border-dark);
   --text: var(--text-dark);
   --muted: var(--muted-dark);

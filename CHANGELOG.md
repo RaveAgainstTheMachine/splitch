@@ -3,6 +3,20 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.43.0] - 2026-12-13
+
+### Security Closure, Chat Overlay UI Polish & Explainable Scheduling
+- **Strict CSRF Origin Allowlist (`backend/router/app.py`):**
+  - Removed the blanket `is_loopback_host()` exemption from `_is_origin_allowed()` so cookie-authenticated mutations block (`403`) unconfigured loopback ports (`127.0.0.1:<port>`, `localhost:<port>`, `[::1]:<port>`), matching CORS and WebSocket origin checks while preserving configured `public_url`, `allowed_origins`, and `SPLITCH_DEV_CORS`.
+- **Opaque Chat `@` / `/` Overlay Popover (`dashboard/src/styles/base.css`, `chat.css`):**
+  - Defined missing `--bg-card` (`var(--surface)`) and `--bg-elevated` (`var(--surface-2)`) CSS theme tokens and wired explicit opaque fallbacks on `.composer-popover` and `.composer-popover__head` so the Chat `@` mention and `/` command overlay menus render with solid backgrounds across all themes.
+- **Explainable Scheduling Traces UI (`dashboard/src/App.tsx`):**
+  - Added an expandable **Why / Hide** decision breakdown on every row in the Overview Traces table showing selected node, routing attempts, failover state, route latency, estimated VRAM, token counts, and rejected candidate `skip_reasons`.
+- **CI, Supply-Chain & Documentation Hardening (`.github/workflows/release-windows.yml`, `tests/test_security.py`, `docs/wiki/Home.md`):**
+  - Pinned `signpath/github-action-submit-signing-request` to commit SHA `ced31329c0317e779dad2eec2a7c3bb46ea1343e` (`v1`).
+  - Increased `_CMD_TIMEOUT_S` from `0.6s` to `1.5s` in `test_run_command_process_group_kill_and_output_cap` to eliminate cold-Python startup flakiness under load.
+  - Documented Splitch's 4-Plane Responsibility Boundaries (Cluster Control, Inference Data, Agent Execution, User Interface) in `docs/wiki/Home.md`.
+
 ## [0.42.1] - 2026-12-08
 
 ### CI & Release Pipeline Fix

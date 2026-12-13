@@ -651,9 +651,31 @@ async def test_ui_confirm_delete_trash_bulk_and_pin_e2e(tmp_path: Path) -> None:
     reason="Headless Chromium or built dashboard/dist not present",
 )
 async def test_ui_overview_settings_media_models_memory_e2e(tmp_path: Path) -> None:
-    async with _chromium_session(tmp_path) as (port, client, _cdp, eval_js, wait_until, app, media_state):
+    async with _chromium_session(tmp_path) as (port, client, cdp, eval_js, wait_until, app, media_state):
         if True:
             if True:
+                # Verify expandable Why / Hide explainable scheduling trace panel on Overview
+                from backend.shared.models.telemetry import TraceEntry
+
+                app.state.cluster.traces.appendleft(
+                    TraceEntry(
+                        id="trace-e2e-1",
+                        timestamp=time.time(),
+                        endpoint="/v1/chat/completions",
+                        requested_model="auto",
+                        resolved_node="dual-rig",
+                        resolved_model="qwen3-coder-27b",
+                        status_code=200,
+                        duration_ms=42.0,
+                        attempts=2,
+                        fallback_reason="retry_standby",
+                        est_vram_mb=14200.0,
+                        route_latency_ms=3.2,
+                        skip_reasons={"standby-mac": "vram_low"},
+                    )
+                )
+                await cdp("Page.reload")
+                await wait_until("document.querySelectorAll('[role=\"tab\"]').length > 0")
                 await eval_js(
                     "Array.from(document.querySelectorAll('[role=\"tab\"]'))"
                     ".find(t => t.textContent.includes('Overview')).click()"
@@ -661,6 +683,25 @@ async def test_ui_overview_settings_media_models_memory_e2e(tmp_path: Path) -> N
                 await wait_until("document.querySelectorAll('.gpu-subrow').length === 2")
                 gpu_text = await eval_js("document.querySelector('.gpu-sublist').textContent")
                 assert "NVIDIA" in gpu_text and "AMD" in gpu_text
+
+                await wait_until(
+                    "Boolean(document.querySelector('button[aria-label=\"Explain routing decision for auto\"]'))"
+                )
+                await eval_js(
+                    "document.querySelector('button[aria-label=\"Explain routing decision for auto\"]').click()"
+                )
+                await wait_until(
+                    "(document.querySelector('.trace-explain-panel')?.textContent || '').includes('standby-mac: vram_low') && "
+                    "(document.querySelector('.trace-explain-panel')?.textContent || '').includes('14200 MB') && "
+                    "document.querySelector('button[aria-label=\"Explain routing decision for auto\"]')?.getAttribute('aria-expanded') === 'true'"
+                )
+                await eval_js(
+                    "document.querySelector('button[aria-label=\"Explain routing decision for auto\"]').click()"
+                )
+                await wait_until(
+                    "!document.querySelector('.trace-explain-panel') && "
+                    "document.querySelector('button[aria-label=\"Explain routing decision for auto\"]')?.getAttribute('aria-expanded') === 'false'"
+                )
 
                 # 7. Clickable topbar endpoint pill opens Settings Modal on Connect Clients
                 await eval_js("document.querySelector('.endpoint-pill--btn').click()")
@@ -1172,6 +1213,37 @@ async def test_ui_swarm_artifacts_composer_and_rules_e2e(tmp_path: Path) -> None
                 await wait_until(
                     "(document.querySelector('textarea.chat-composer__input')?.value || '').startsWith('/plan')"
                 )
+
+                await eval_js("""(() => {
+                    const chatTab = Array.from(document.querySelectorAll('[role="tab"]'))
+                      .find(t => (t.textContent || '').includes('Chat'));
+                    if (chatTab) chatTab.click();
+                    const ta = document.querySelector('textarea.chat-composer__input');
+                    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+                    setter.call(ta, '@');
+                    ta.dispatchEvent(new Event('input', { bubbles: true }));
+                    ta.setSelectionRange(1, 1);
+                    ta.dispatchEvent(new Event('select', { bubbles: true }));
+                })()""")
+                await wait_until(
+                    "(() => { const el = document.querySelector('.composer-popover');"
+                    " return Boolean(el) && el.offsetWidth > 0 && el.offsetHeight > 0 && "
+                    "(el.textContent || '').includes('@git-diff'); })()"
+                )
+                popover_bg = await eval_js(
+                    "(() => { const el = document.querySelector('.composer-popover');"
+                    " const cs = getComputedStyle(el);"
+                    " return { bg: cs.backgroundColor, display: cs.display, visibility: cs.visibility }; })()"
+                )
+                assert popover_bg is not None
+                assert popover_bg["display"] != "none" and popover_bg["visibility"] != "hidden"
+                bg_color = str(popover_bg["bg"]).strip().lower()
+                assert bg_color != "rgba(0, 0, 0, 0)" and bg_color != "transparent"
+                if bg_color.startswith("rgba("):
+                    alpha = float(bg_color[5:-1].split(",")[3].strip())
+                    assert alpha == 1.0, f"Expected opaque popover background, got {bg_color}"
+                else:
+                    assert bg_color.startswith("rgb("), f"Unexpected backgroundColor: {bg_color}"
 
                 await eval_js("""(() => {
                     const ta = document.querySelector('textarea.chat-composer__input');

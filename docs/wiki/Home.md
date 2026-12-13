@@ -76,6 +76,15 @@ flowchart TB
     Control -->|"GGUF/Checkpoint Pulls, Engine Setup, Sync"| Nodes
 ```
 
+### Plane Responsibility Boundaries
+
+| Plane | Authoritative Modules | Primary Responsibilities |
+| --- | --- | --- |
+| **Cluster Control Plane** | `backend/router/app.py`, `backend/router/policy.py`, `backend/router/gpu_lease.py`, `backend/router/provision_api.py`, `backend/router/trace_store.py`, `backend/router/metrics.py` | Node registry, health/telemetry polling, `GpuSlotLease` VRAM admission control, circuit breakers, gaming-mode yield, SQLite WAL trace/event durability, Prometheus `/metrics`, cluster updates/rollback |
+| **Inference Data Plane** | `backend/router/proxy.py`, `backend/router/anthropic_api.py`, `backend/router/media_api.py`, `backend/agent/main.py` | OpenAI `/v1/*`, Anthropic `/v1/messages`, `/infill`, `/v1/images`, `/v1/videos` streaming/failover, upstream adapter translation, node GPU/process telemetry |
+| **Agent Execution Plane** | `backend/router/chat_api.py`, `backend/router/chat_context.py`, `backend/router/swarm.py`, `backend/agent/tools.py`, `backend/router/mcp_api.py`, `backend/router/skills_api.py` | Multi-turn Agent Chat, SQLite WAL persistence, context compaction & LTM, HITL tool approvals, sandboxed workspace tools, multi-agent Swarm, MCP/Skills orchestration |
+| **User Interface** | `dashboard/src/App.tsx`, `dashboard/src/components/*`, `backend/desktop/tray.py` | 3-column Agent Chat IDE, Media Studio, Overview & Explainable Scheduling Traces, Models/MCP/Skills management, OS tray & desktop integration |
+
 ---
 
 ## Hardware & Backend Support Matrix

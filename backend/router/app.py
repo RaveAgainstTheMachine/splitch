@@ -436,11 +436,16 @@ def _is_origin_allowed(request: Request, origin: str) -> bool:
     req_host = (request.headers.get("host") or request.url.netloc or "").strip().lower()
     if req_host and parsed.netloc.lower() == req_host:
         return True
-    if is_loopback_host(parsed.hostname):
-        return True
+    allowed_origins = [
+        *_DEFAULT_CORS_ORIGINS,
+        *config.security.allowed_origins,
+        *_EXTRA_ORIGINS,
+    ]
+    if config.router.public_url:
+        allowed_origins.append(config.router.public_url)
     allowed_set = {
         o.strip().rstrip("/").lower()
-        for o in [*config.security.allowed_origins, *_EXTRA_ORIGINS]
+        for o in allowed_origins
         if o.strip()
     }
     return norm_origin in allowed_set

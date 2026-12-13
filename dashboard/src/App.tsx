@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useId, useRef, useState } from "react";
+import { Fragment, lazy, Suspense, useEffect, useId, useRef, useState } from "react";
 import {
   Activity,
   BookOpen,
@@ -95,6 +95,7 @@ export default function App() {
   });
   const [loginKey, setLoginKey] = useState("");
   const [loginError, setLoginError] = useState<string | null>(null);
+  const [expandedTraceId, setExpandedTraceId] = useState<string | null>(null);
 
   const tabRefs = useRef<Partial<Record<TabId, HTMLButtonElement | null>>>({});
   const panelRefs = useRef<Partial<Record<TabId, HTMLDivElement | null>>>({});
@@ -844,50 +845,116 @@ export default function App() {
                           </td>
                         </tr>
                       ) : (
-                        (snapshot?.traces ?? []).map((t) => (
-                          <tr key={t.id}>
-                            <th scope="row">{fmtTime(t.timestamp)}</th>
-                            <td>
-                              <code>{t.requested_model}</code>{" "}
-                              <span className="muted">{t.endpoint}</span>
-                            </td>
-                            <td>
-                              <span className="node-tag">{t.resolved_node}</span>{" "}
-                              <code>{t.resolved_model}</code>
-                              {(t.attempts ?? 1) > 1 && (
-                                <span className="pill" title={`${t.attempts} routing attempts`}>
-                                  {t.attempts}x
-                                </span>
+                        (snapshot?.traces ?? []).map((t) => {
+                          const isExpanded = expandedTraceId === t.id;
+                          const skipEntries = Object.entries(t.skip_reasons ?? {});
+                          const isFailover = (t.attempts ?? 1) > 1 || Boolean(t.fallback_reason);
+                          return (
+                            <Fragment key={t.id}>
+                              <tr>
+                                <th scope="row">{fmtTime(t.timestamp)}</th>
+                                <td>
+                                  <code>{t.requested_model}</code>{" "}
+                                  <span className="muted">{t.endpoint}</span>
+                                </td>
+                                <td>
+                                  <span className="node-tag">{t.resolved_node}</span>{" "}
+                                  <code>{t.resolved_model}</code>
+                                  {(t.attempts ?? 1) > 1 && (
+                                    <span className="pill" title={`${t.attempts} routing attempts`}>
+                                      {t.attempts}x
+                                    </span>
+                                  )}
+                                  {t.fallback_reason && (
+                                    <span className="pill pill--warn">{t.fallback_reason}</span>
+                                  )}
+                                  {skipEntries.length > 0 && (
+                                    <span
+                                      className="pill"
+                                      title={skipEntries
+                                        .map(([nid, why]) => `${nid}: ${why}`)
+                                        .join(" | ")}
+                                    >
+                                      skipped {skipEntries.length}
+                                    </span>
+                                  )}
+                                  <button
+                                    type="button"
+                                    className="btn-ghost"
+                                    aria-expanded={isExpanded}
+                                    aria-label={`Explain routing decision for ${t.requested_model}`}
+                                    onClick={() =>
+                                      setExpandedTraceId(isExpanded ? null : t.id)
+                                    }
+                                    style={{ marginInlineStart: "0.4rem", padding: "0.1rem 0.4rem", fontSize: "0.72rem" }}
+                                  >
+                                    {isExpanded ? "Hide" : "Why"}
+                                  </button>
+                                </td>
+                                <td>
+                                  <span
+                                    className={`pill ${t.status_code < 400 ? "pill--ok" : "pill--err"}`}
+                                  >
+                                    {t.status_code}
+                                  </span>
+                                </td>
+                                <td>{t.ttft_ms !== null ? `${t.ttft_ms}ms` : "—"}</td>
+                                <td>
+                                  {t.tokens_per_sec !== null
+                                    ? `${t.tokens_per_sec} t/s`
+                                    : `${t.duration_ms}ms`}
+                                </td>
+                              </tr>
+                              {isExpanded && (
+                                <tr className="trace-explain-row">
+                                  <td colSpan={6}>
+                                    <div className="trace-explain-panel">
+                                      <div>
+                                        <strong>Selected:</strong>{" "}
+                                        <span className="node-tag">{t.resolved_node}</span>{" "}
+                                        <code>{t.resolved_model}</code>{" "}
+                                        <span className="muted">
+                                          (attempts: {t.attempts ?? 1}, failover:{" "}
+                                          {isFailover ? "yes" : "no"}
+                                          {t.fallback_reason ? ` — ${t.fallback_reason}` : ""})
+                                        </span>
+                                      </div>
+                                      <div className="muted" style={{ fontSize: "0.78rem", marginTop: "0.25rem" }}>
+                                        <span>
+                                          Route latency:{" "}
+                                          {t.route_latency_ms !== null && t.route_latency_ms !== undefined
+                                            ? `${t.route_latency_ms}ms`
+                                            : "—"}
+                                        </span>
+                                        {" · "}
+                                        <span>
+                                          Est. VRAM:{" "}
+                                          {t.est_vram_mb !== null && t.est_vram_mb !== undefined
+                                            ? `${t.est_vram_mb} MB`
+                                            : "—"}
+                                        </span>
+                                        {" · "}
+                                        <span>
+                                          Tokens: {t.prompt_tokens ?? "—"} in / {t.completion_tokens ?? "—"} out
+                                        </span>
+                                      </div>
+                                      {skipEntries.length > 0 && (
+                                        <div style={{ marginTop: "0.3rem", fontSize: "0.78rem" }}>
+                                          <strong>Rejected candidates:</strong>{" "}
+                                          {skipEntries.map(([nid, why]) => (
+                                            <span key={nid} className="pill" style={{ marginInlineEnd: "0.35rem" }}>
+                                              {nid}: {why}
+                                            </span>
+                                          ))}
+                                        </div>
+                                      )}
+                                    </div>
+                                  </td>
+                                </tr>
                               )}
-                              {t.fallback_reason && (
-                                <span className="pill pill--warn">{t.fallback_reason}</span>
-                              )}
-                              {t.skip_reasons && Object.keys(t.skip_reasons).length > 0 && (
-                                <span
-                                  className="pill"
-                                  title={Object.entries(t.skip_reasons)
-                                    .map(([nid, why]) => `${nid}: ${why}`)
-                                    .join(" | ")}
-                                >
-                                  skipped {Object.keys(t.skip_reasons).length}
-                                </span>
-                              )}
-                            </td>
-                            <td>
-                              <span
-                                className={`pill ${t.status_code < 400 ? "pill--ok" : "pill--err"}`}
-                              >
-                                {t.status_code}
-                              </span>
-                            </td>
-                            <td>{t.ttft_ms !== null ? `${t.ttft_ms}ms` : "—"}</td>
-                            <td>
-                              {t.tokens_per_sec !== null
-                                ? `${t.tokens_per_sec} t/s`
-                                : `${t.duration_ms}ms`}
-                            </td>
-                          </tr>
-                        ))
+                            </Fragment>
+                          );
+                        })
                       )}
                     </tbody>
                   </table>

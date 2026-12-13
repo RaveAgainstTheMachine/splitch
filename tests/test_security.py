@@ -436,6 +436,46 @@ def test_csrf_cross_origin_cookie_mutation_blocked(monkeypatch) -> None:
     assert r_bearer.status_code == 200
 
 
+def test_cookie_csrf_blocks_unconfigured_loopback_ports(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(router_mod, "API_KEY", "csrf-loopback-key")
+    monkeypatch.setattr(router_mod, "API_KEY_HASH", "")
+    router_mod._LOGIN_FAILURES.clear()
+
+    tc = TestClient(router_mod.app)
+    r_login = tc.post("/api/auth/login", json={"api_key": "csrf-loopback-key"})
+    assert r_login.status_code == 200
+    session_cookie = r_login.cookies.get(router_mod.SESSION_COOKIE_NAME)
+    assert session_cookie
+
+    # Cookie-authenticated mutations from unconfigured loopback ports must be blocked (403)
+    for bad_origin in (
+        "http://127.0.0.1:59999",
+        "http://localhost:4444",
+        "http://[::1]:59999",
+    ):
+        r_blocked = tc.post(
+            "/api/control",
+            json={"gaming_mode": True},
+            headers={"Origin": bad_origin},
+        )
+        assert r_blocked.status_code == 403, f"Expected 403 for unconfigured loopback origin {bad_origin}"
+
+    # Matching Host origin succeeds with 200
+    r_host_match = tc.post(
+        "/api/control",
+        json={"gaming_mode": False},
+        headers={"Origin": "http://testserver"},
+    )
+    assert r_host_match.status_code == 200
+
+    r_loopback_host_match = tc.post(
+        "/api/control",
+        json={"gaming_mode": False},
+        headers={"Host": "127.0.0.1:59999", "Origin": "http://127.0.0.1:59999"},
+    )
+    assert r_loopback_host_match.status_code == 200
+
+
 def test_dns_ssrf_node_registration_blocked(monkeypatch) -> None:
     import socket
 
@@ -582,7 +622,7 @@ def test_run_command_process_group_kill_and_output_cap(tmp_path: Path, monkeypat
     monkeypatch.setattr(agent_mod, "ROUTER_PUBLIC_KEY", None)
     monkeypatch.setattr(agent_mod, "ALLOW_UNAUTH_TOOLS", True)
     monkeypatch.setattr(agent_mod, "CMD_SANDBOX", "none")
-    monkeypatch.setattr(agent_mod, "_CMD_TIMEOUT_S", 0.6)
+    monkeypatch.setattr(agent_mod, "_CMD_TIMEOUT_S", 1.5)
 
     tc = TestClient(agent_mod.app)
 
