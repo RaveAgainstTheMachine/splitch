@@ -622,7 +622,7 @@ def test_run_command_process_group_kill_and_output_cap(tmp_path: Path, monkeypat
     monkeypatch.setattr(agent_mod, "ROUTER_PUBLIC_KEY", None)
     monkeypatch.setattr(agent_mod, "ALLOW_UNAUTH_TOOLS", True)
     monkeypatch.setattr(agent_mod, "CMD_SANDBOX", "none")
-    monkeypatch.setattr(agent_mod, "_CMD_TIMEOUT_S", 1.5)
+    monkeypatch.setattr(agent_mod, "_CMD_TIMEOUT_S", 5.0)
 
     tc = TestClient(agent_mod.app)
 
@@ -644,6 +644,7 @@ def test_run_command_process_group_kill_and_output_cap(tmp_path: Path, monkeypat
 
     # 2. POSIX process-group kill terminates background child processes on timeout
     if os.name != "nt":
+        monkeypatch.setattr(agent_mod, "_CMD_TIMEOUT_S", 0.6)
         pid_file = tmp_path / "child.pid"
         r_to = tc.post(
             "/tools/execute",
@@ -657,6 +658,7 @@ def test_run_command_process_group_kill_and_output_cap(tmp_path: Path, monkeypat
         )
         assert r_to.status_code == 200
         assert r_to.json()["exit_code"] == 124
+        assert "0.6s" in r_to.json()["output"]
         assert pid_file.exists()
         child_pid = int(pid_file.read_text(encoding="utf-8").strip())
         time.sleep(0.15)

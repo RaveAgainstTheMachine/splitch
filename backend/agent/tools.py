@@ -786,7 +786,7 @@ async def run_sandboxed_shell_command(
                 await asyncio.wait_for(proc.wait(), timeout=1.0)
         return ToolExecResponse(
             ok=False,
-            output=f"Command timed out after {int(timeout_s)}s",
+            output=f"Command timed out after {timeout_s:g}s",
             exit_code=124,
             sandbox=sandbox_label,
         )

@@ -177,12 +177,12 @@ One command installs or updates Splitch — verifying SHA-256 checksums for pinn
 curl -fsSL https://raw.githubusercontent.com/RaveAgainstTheMachine/splitch/main/install.sh | sh
 
 # Inspect-first & pinned release tag (recommended for production/shared hosts)
-curl -fsSLO https://raw.githubusercontent.com/RaveAgainstTheMachine/splitch/v0.43.0/install.sh
+curl -fsSLO https://raw.githubusercontent.com/RaveAgainstTheMachine/splitch/v0.43.1/install.sh
 less install.sh
-SPLITCH_REF=v0.43.0 sh install.sh
+SPLITCH_REF=v0.43.1 sh install.sh
 
 # Windows (PowerShell)
-irm https://raw.githubusercontent.com/RaveAgainstTheMachine/splitch/v0.43.0/install.ps1 | iex
+irm https://raw.githubusercontent.com/RaveAgainstTheMachine/splitch/v0.43.1/install.ps1 | iex
 ```
 
 > **Supply-chain note:** Set `SPLITCH_REQUIRE_SIGNED_UPDATES=1` to require `git verify-commit` signature verification before `splitch update` fast-forwards any node.
@@ -271,12 +271,11 @@ Full environment variable reference and hardening guide: [Security & Troubleshoo
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) and [CHANGELOG.md](CHANGELOG.md).
 
-## Code Signing Policy
+## Windows Release & Verification Policy
 
 - **Build provenance:** Windows standalone release bundles (`splitch-vX.Y.Z-win-x64.zip`) are built exclusively from this public repository via automated GitHub Actions workflows (`.github/workflows/release-windows.yml`) on tagged releases.
-- **Scope:** Only Splitch-authored artifacts and packaged runtime dependencies built in CI are eligible for signing. Upstream third-party inference binaries (`llama-server.exe`, `sd-server.exe`) are not re-signed by Splitch.
-- **Governance:** Maintainer accounts enforce multi-factor authentication (MFA); all external pull requests require maintainer review and passing CI before merge.
-- **Privacy:** Splitch is 100% local-first and sends zero telemetry, analytics, or crash reports to external servers.
+- **Current signing status:** Release binaries are currently **unsigned** (verify downloads against the accompanying `SHA256SUMS-win-x64.txt`). On Windows 11 with **Smart App Control** enabled, `install.ps1` uses Authenticode-signed `python.exe -m backend.cli` and guides users to signed Ollama or WSL2 rather than unsigned executables.
+- **Governance & Privacy:** Maintainer accounts enforce multi-factor authentication (MFA), all PRs require passing CI before merge, and Splitch sends zero telemetry or analytics to external servers.
 
 ## Acknowledgments
 

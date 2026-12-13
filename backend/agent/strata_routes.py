@@ -156,7 +156,7 @@ async def run_strata_cli_job(
             with contextlib.suppress(ProcessLookupError):
                 st.strata_proc.terminate()
         st.strata_job.status = "failed"
-        st.strata_job.error = f"Timed out after {int(timeout_s)}s"
+        st.strata_job.error = f"Timed out after {timeout_s:g}s"
         st.strata_job.step = f"{action} timed out"
     except (OSError, ValueError) as exc:
         st.strata_job.status = "failed"

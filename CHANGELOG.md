@@ -3,6 +3,15 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.43.1] - 2026-12-13
+
+### Subprocess Timeout Precision & Windows Release Policy Cleanup
+- **Fractional Timeout Diagnostics & Test Robustness (`backend/agent/tools.py`, `strata_routes.py`, `tests/test_security.py`):**
+  - Formatted subprocess timeout diagnostics with `{timeout_s:g}s` instead of truncating fractional seconds via `int(timeout_s)`.
+  - Isolated the `100 KB` stdout output-cap test (`_CMD_TIMEOUT_S = 5.0`) from the separate `0.6s` POSIX process-group timeout kill test (`"0.6s"` asserted in output).
+- **Windows Release Policy & Workflow Cleanup (`README.md`, `.github/workflows/release-windows.yml`, `tests/test_installer.py`):**
+  - Removed the unused SignPath Foundation CI hook and updated `README.md` (`Windows Release & Verification Policy`) to accurately document unsigned SHA-256-verified releases and Smart App Control guidance.
+
 ## [0.43.0] - 2026-12-13
 
 ### Security Closure, Chat Overlay UI Polish & Explainable Scheduling
