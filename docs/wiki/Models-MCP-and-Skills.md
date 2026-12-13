@@ -9,14 +9,16 @@ Beyond routing and Agent Chat, Splitch provides a unified management plane acros
 ![Splitch Models and Aliases](../assets/screenshots/models.png)
 
 ### 1. Pick a Format (`GGUF`, `MLX`, or `Strata Sparse MoE`)
-1. Pick a **Format** (`GGUF (llama.cpp)`, `MLX (Apple Silicon)`, or `Strata (Sparse MoE)` — auto-selects `MLX` when targeting an `mlx-lm` node), **Target Node** (and specific **GPU** on multi-GPU nodes, or `All GPUs`) in the **Models & Aliases** tab.
+1. Pick a **Format** (`GGUF (Universal Quantized)`, `MLX (Apple Silicon)`, or `Strata (Sparse MoE)` — auto-selects `MLX` when targeting an `mlx-lm` node), **Target Node** (and specific **GPU** on multi-GPU nodes, or `All GPUs`) in the **Models & Aliases** tab.
 2. Toggle **`Only show models that fit (≤ XX.X GB)`** (`<input type="checkbox" switch>`) to filter both search result repositories and expanded GGUF files to those that fit within the selected GPU or node memory budget.
 3. Search Hugging Face (e.g., `Qwen3-Coder`, `Llama-3.3`, `Gemma-3`) — results render as **full-width horizontal slices** displaying parameter count, estimated minimum GGUF size, fit badge, context length, capabilities, downloads, likes, and recency.
 4. Click any repository slice to expand an inline drawer showing the cleaned **Hugging Face Model Description** (`README.md` excerpt + `Base`, `Arch`, `Context`, `Params` metadata pills) above **full-width horizontal GGUF quantization slices** with single-GPU vs `Multi-GPU` fit badges.
 5. Click **Pull → `<node>`** for immediate `Starting…` / `Downloading XX%` feedback. Active downloads track inside the **pinned floating Downloads Dock** at the bottom-right of the viewport (stays visible regardless of search result length), with live GB/%, `Clear done`, and a 1-click **Load on `<node>`** button once ready.
 
-### On-Disk Inventory, Auto-Index Refresh & 1-Click Load/Unload
-- View every `.gguf` stored across online nodes in **Node Models**, with live **Status** (`Loaded`, `Unloaded`, `On disk`), 1-click **Load / Unload**, and **Delete** (with confirmation dialog).
+### On-Disk Inventory, Metadata Probing & Manage Mode
+- **Unified Multi-Node Inventory:** **Node Models** aggregates models across all online nodes (with **All Nodes** / per-node filter pills), merging managed storage (`--models-dir` / `-ModelsDir`), Hugging Face caches (`HF_HUB_CACHE`, `HF_HOME`, `XDG_CACHE_HOME`), and live engine indexes (`llama-server`, `Ollama`, `MLX`, `Strata`, `vLLM` / OpenAI-compatible).
+- **Metadata-First Classification:** `splitch-agent` inspects GGUF v2/v3 binary KV headers, `config.json`, `model_index.json`, and Ollama `/api/show` capabilities to badge `vision`, `coder`, `reasoning`, `moe`, `embed`, `image-gen`, `video-gen`, `audio`, and `uncen`. Non-runnable sidecars (`mmproj`, `t5`, `clip`, `vae`, `imatrix`) are marked `Component` and excluded from LLM routing.
+- **Clean Default + Cog Manage Mode:** By default, **Node Models** shows only status and 1-click **Load / Unload**. Click the header **Manage** cog button to reveal multi-select checkboxes, **Delete Selected** bulk delete, per-row **Delete**, and **Aliases** pinning.
 - When a `.gguf` finishes downloading or is deleted on a `llama-server --models-dir` node, `splitch-agent` automatically refreshes the `llama-server` model index (via `SPLITCH_ENGINE_RELOAD_CMD`, Linux `systemctl --user restart splitch-llama.service`, or macOS `launchctl kickstart`) so the new model is immediately loadable without manual restarts.
 
 ### Media Studio: Multi-File DiT Bundles, Native Video Gen & HF Media Browser
@@ -31,8 +33,8 @@ Switch **Format** to **`Strata (Sparse MoE)`** inside **Models** to manage large
 - **4-Tier Fit Badges:** Automatically evaluates **Hot VRAM + Host RAM (or Apple Unified Memory) + NVMe/SSD free space** (`Optimal Fit`, `Low-RAM Split`, `Tight Fit`, `Insufficient`).
 - **Launch, Preview & Quick Tune:** Pick Context (`32k`–`256k`), KV (`int8`/`q4_0`/`k8v4`), Vision (`auto`/`cpu`/`gpu`/`off`), and Drafting (`auto`/`dflash2`/`mtp`/`off`), click **Preview Plan** (`--plan`), **Quick Tune (~20m)** (exclusive-GPU `--tune quick` benchmark), or **Launch / Switch Model**. Active Strata models appear on `/v1/models` and auto-stop on Gaming-Mode GPU Yield.
 
-### Hot-Reloadable Aliases
-Create or edit logical model aliases (`heavy`, `fast`, `fim`, `embed`, or custom names) with a `primary_node/primary_model` and optional `fallback_node/fallback_model`. Changes persist to `SPLITCH_DATA_DIR` and apply immediately to `/v1/models` and all routing decisions without restarting the router.
+### Capability-Based Auto Aliases & Manual Overrides
+Splitch automatically scores models across all online nodes to keep canonical aliases (`fast`, `heavy`, `coder`, `vision`, `reasoning`, `embed`) updated with primary + cross-node fallback targets using metadata capabilities, parameter size, quantization, memory headroom, and empirical `TraceStore` throughput (`tok/s` + TTFT). Editing any alias locks it to `Manual` (never overwritten); click **Reset** on a canonical alias or **Recompute Auto** to refresh automated assignments. Changes persist to `SPLITCH_DATA_DIR` and apply immediately to `/v1/models` and all routing decisions without restarting the router.
 
 ---
 

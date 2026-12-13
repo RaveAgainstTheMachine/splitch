@@ -130,12 +130,17 @@ flowchart TD
     CheckNode --> RoutePrimary
 ```
 
-### How `auto` Classifies Requests
-1. **`/v1/embeddings`** → selects the `embed` alias (or first embedding-capable node).
-2. **`/infill`** → selects the `fim` alias (falling back to `fast` / `heavy`).
-3. **Tool-calling requests** (`tools` array non-empty) or prompts with total character length >= `auto_heavy_char_threshold` (default `12000`) → prefers `heavy`.
-4. **Short conversational prompts** → prefers `fast` for snappy TTFT without waking a heavy GPU model unnecessarily.
-5. **Single-node / zero-config clusters** → automatically routes to the first healthy model on the online node.
+### How `auto` Classifies Requests & Empirical Auto-Aliases
+Splitch automatically maintains canonical routing aliases (`fast`, `heavy`, `coder`, `vision`, `reasoning`, `embed`) across all online nodes using deterministic capability scoring (GGUF KV headers / `config.json` / Ollama `/api/show`, parameter size, quant quality, unified/GPU memory headroom, loaded-state bonus, `5.0`-pt anti-flap hysteresis, and `TraceStore` measured `tok/s` + TTFT when `>= 3` samples exist):
+1. **`/v1/embeddings`** → selects the `embed` alias (never falls back to chat models).
+2. **`/infill`** → selects `fim` (falling back to `coder` or non-embed aliases).
+3. **Multimodal image turns** (`image_url` / `image` / `input_image`) → selects `vision` (yields sticky `heavy` escalation so images always reach a vision-capable model).
+4. **Explicit reasoning requests** (`reasoning_effort` set and not `off`/`none`) → selects `reasoning`.
+5. **Tool-calling requests** (`tools` array non-empty) → prefers `coder` (falling back to `heavy`), or prompts >= `auto_heavy_char_threshold` (default `12000`) → prefers `heavy`.
+6. **Short conversational prompts** → prefers `fast` (ranked by empirical `tok/s` + low TTFT).
+7. **Zero-config fallback** → routes to the first healthy LLM on an eligible online node (strictly excluding `component`, `image-gen`, `video-gen`, `audio`, and endpoint-mismatched `embed` models).
+
+Any manual edit to an alias (`PUT /api/aliases/{alias_name}`) locks `managed_by = "manual"` so auto-scoring never overwrites it; use **Reset** (`POST /api/aliases/{alias_name}/reset`) to return control to Splitch.
 
 ---
 
