@@ -108,10 +108,14 @@ jobs:
           $tag = "${{ steps.pkg.outputs.tag }}"
           $zipName = "${{ steps.pkg.outputs.zip_name }}"
           $shaName = "${{ steps.pkg.outputs.sha_name }}"
-          # Wait briefly for release object if created right after tag push
-          for ($i = 0; $i -lt 12; $i++) {
+          # Wait briefly for release object if created right after tag push, or create it
+          $releaseExists = $false
+          for ($i = 0; $i -lt 4; $i++) {
             gh release view $tag *> $null
-            if ($LASTEXITCODE -eq 0) { break }
-            Start-Sleep -Seconds 5
+            if ($LASTEXITCODE -eq 0) { $releaseExists = $true; break }
+            Start-Sleep -Seconds 3
+          }
+          if (-not $releaseExists) {
+            gh release create $tag --title $tag --generate-notes
           }
           gh release upload $tag "release-out\$zipName" "release-out\$shaName" --clobber

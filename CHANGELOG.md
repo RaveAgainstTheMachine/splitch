@@ -3,6 +3,12 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.45.1] - 2026-12-13
+
+### Header Status Pill Normalization & Windows Release Auto-Create
+- **Normalized Header `LIVE` Pill (`dashboard/src/styles/base.css`):** Replaced `font: inherit` on `.endpoint-pill--btn` with `font-family: inherit` so `.status-pill` keeps its compact `0.72rem` typography, and aligned `.status-pill` and `.topbar__icon-btn` to a uniform `1.75rem` height.
+- **Windows Release Workflow (`release-windows.yml`):** Auto-creates the GitHub Release via `gh release create` if not already present when a `v*` tag is pushed, preventing `release not found` upload failures.
+
 ## [0.45.0] - 2026-12-13
 
 ### Capability-Based Auto Aliases & Models Manage Mode
