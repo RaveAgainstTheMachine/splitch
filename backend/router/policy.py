@@ -133,7 +133,10 @@ def is_splitch_recently_active(
 
 
 def estimate_node_model_vram_mb(node: NodeStatus, target_model: str) -> float:
-    _ = node
+    if node.telemetry is not None:
+        for m in (*node.telemetry.models, *node.telemetry.strata_models):
+            if m.id == target_model and m.size_bytes and m.size_bytes > 0:
+                return round((float(m.size_bytes) / (1024**2)) * 1.12, 1)
     est = estimate_model_vram_mb(target_model)
     return float(est) if est is not None and est > 0 else 0.0
 
@@ -220,6 +223,13 @@ def _request_has_images(body: dict[str, Any]) -> bool:
     return False
 
 
+def _first_non_embed_alias(aliases: dict[str, AliasConfig], default: str) -> str:
+    for name, cfg in aliases.items():
+        if cfg.task_kind != "embed" and name != "embed":
+            return name
+    return next(iter(aliases), default)
+
+
 def _select_auto_alias(
     endpoint: str,
     body: dict[str, Any],
@@ -227,13 +237,13 @@ def _select_auto_alias(
     heavy_char_threshold: int,
 ) -> str:
     if endpoint == "/v1/embeddings":
-        return "embed" if "embed" in aliases else next(iter(aliases), "fast")
+        return "embed" if "embed" in aliases else next(iter(aliases), "embed")
     if endpoint == "/infill":
         if "fim" in aliases:
             return "fim"
         if "coder" in aliases:
             return "coder"
-        return next(iter(aliases), "fast")
+        return _first_non_embed_alias(aliases, "fast")
 
     if _request_has_images(body) and "vision" in aliases:
         return "vision"
@@ -249,7 +259,7 @@ def _select_auto_alias(
     prompt_chars = estimate_prompt_chars(body)
     if (has_tools or prompt_chars >= heavy_char_threshold) and "heavy" in aliases:
         return "heavy"
-    return "fast" if "fast" in aliases else next(iter(aliases), "heavy")
+    return "fast" if "fast" in aliases else _first_non_embed_alias(aliases, "heavy")
 
 
 def resolve_route(
@@ -416,10 +426,26 @@ def resolve_route(
         eligible_any.sort(key=lambda n: n.in_flight)
         chosen = eligible_any[0]
         if req in ("auto", "splitch/auto", "") and chosen.telemetry:
-            all_models = [*chosen.telemetry.models, *chosen.telemetry.strata_models]
-            if all_models:
-                loaded = next((m.id for m in all_models if m.status == "loaded"), None)
-                chosen_model = loaded or all_models[0].id
+            from backend.shared.model_capabilities import classify_model_kind
+
+            raw_models = [*chosen.telemetry.models, *chosen.telemetry.strata_models]
+            eligible_models = []
+            for m in raw_models:
+                low = (m.id or "").lower()
+                if m.is_component or "mmproj" in low or "imatrix" in low:
+                    continue
+                kind, is_comp = classify_model_kind(m.id, capabilities=m.capabilities)
+                if is_comp or m.model_kind in ("image-gen", "video-gen", "audio", "component") or kind in ("image-gen", "video-gen", "audio", "component"):
+                    continue
+                is_embed = m.model_kind == "embed" or kind == "embed" or "embed" in (m.capabilities or ())
+                if endpoint == "/v1/embeddings" and not is_embed:
+                    continue
+                if endpoint != "/v1/embeddings" and is_embed:
+                    continue
+                eligible_models.append(m)
+            if eligible_models:
+                loaded = next((m.id for m in eligible_models if m.status == "loaded"), None)
+                chosen_model = loaded or eligible_models[0].id
                 return (
                     RouteDecision(
                         node=chosen,

@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS traces (
     error TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_traces_ts ON traces(timestamp DESC);
+CREATE INDEX IF NOT EXISTS idx_traces_node_model_ts ON traces(resolved_node, resolved_model, timestamp DESC);
 
 CREATE TABLE IF NOT EXISTS cluster_events (
     id TEXT PRIMARY KEY,
@@ -324,5 +325,41 @@ class TraceStore:
     async def recent_events(self, limit: int = 50) -> list[ClusterEvent]:
         return await asyncio.to_thread(self._recent_events_sync, limit)
 
+    def _node_model_stats_sync(self, window_s: float = 86400.0) -> dict[tuple[str, str], dict[str, float]]:
+        cutoff = time.time() - max(1.0, float(window_s))
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                """
+                SELECT resolved_node, resolved_model, status_code, ttft_ms, tokens_per_sec
+                FROM traces
+                WHERE timestamp >= ? AND resolved_node != '' AND resolved_model != ''
+                """,
+                (cutoff,),
+            ).fetchall()
+        finally:
+            conn.close()
+        grouped: dict[tuple[str, str], list[tuple[int, float | None, float | None]]] = {}
+        for nid, mid, sc, ttft, tps in rows:
+            grouped.setdefault((str(nid), str(mid)), []).append((int(sc), ttft, tps))
+        out: dict[tuple[str, str], dict[str, float]] = {}
+        for key, items in grouped.items():
+            total = len(items)
+            errors = sum(1 for sc, _, _ in items if sc >= 400)
+            tps_vals = sorted(float(tps) for sc, _, tps in items if sc < 400 and tps is not None and tps > 0)
+            ttft_vals = sorted(float(ttft) for sc, ttft, _ in items if sc < 400 and ttft is not None and ttft >= 0)
+            median_tps = tps_vals[len(tps_vals) // 2] if tps_vals else 0.0
+            ttft_p50 = ttft_vals[len(ttft_vals) // 2] if ttft_vals else 0.0
+            out[key] = {
+                "sample_count": float(total),
+                "median_tps": round(median_tps, 2),
+                "ttft_p50_ms": round(ttft_p50, 1),
+                "error_rate": round(errors / total, 4) if total else 0.0,
+            }
+        return out
+
     async def summarize(self, window_s: int = 86400) -> TraceSummary:
         return await asyncio.to_thread(self._summarize_sync, window_s)
+
+    async def node_model_stats(self, window_s: float = 86400.0) -> dict[tuple[str, str], dict[str, float]]:
+        return await asyncio.to_thread(self._node_model_stats_sync, window_s)

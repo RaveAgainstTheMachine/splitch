@@ -160,13 +160,12 @@ export function ChatToolbar({
           >
             <option value="">Auto Node</option>
             {(snapshot?.nodes ?? []).map((n) => {
-              const vramGb = n.telemetry?.vram_total_mb
-                ? `${(n.telemetry.vram_total_mb / 1024).toFixed(0)}GB`
-                : "";
+              const memMb = n.telemetry?.vram_total_mb || n.telemetry?.ram_total_mb || 0;
+              const memGb = memMb > 0 ? `${(memMb / 1024).toFixed(0)}GB` : "";
               return (
                 <option key={n.node_id} value={n.node_id}>
                   {n.display_name}
-                  {vramGb ? ` (${vramGb})` : ""}
+                  {memGb ? ` (${memGb})` : ""}
                   {n.telemetry?.tools_enabled ? "" : " — tools off"}
                 </option>
               );

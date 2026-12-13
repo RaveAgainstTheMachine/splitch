@@ -163,6 +163,7 @@ class ClusterState:
         self.metric_circuit_breaks: dict[str, int] = {}
         self.metric_tokens_generated: dict[tuple[str, str], int] = {}
         self._last_model_inventory_sig: tuple[Any, ...] | None = None
+        self._last_auto_alias_perf_ts: float = 0.0
 
     CIRCUIT_BREAKER_THRESHOLD = 3
     CIRCUIT_BREAKER_COOLDOWN_S = 15.0
@@ -620,12 +621,20 @@ class ClusterState:
         return healed
 
     async def sync_auto_aliases(self, *, force: bool = False) -> list[str]:
-        """Recompute capability-based auto aliases when cluster model inventory changes."""
+        """Recompute capability-based auto aliases when cluster inventory or perf stats refresh."""
         sig = inventory_signature(self.nodes)
-        if not force and sig == self._last_model_inventory_sig:
+        now = time.time()
+        perf_stale = (now - self._last_auto_alias_perf_ts) >= 60.0
+        if not force and sig == self._last_model_inventory_sig and not perf_stale:
             return []
         self._last_model_inventory_sig = sig
-        changed, updated = recompute_auto_aliases(self.nodes, self.aliases)
+        self._last_auto_alias_perf_ts = now
+        perf_stats: dict[tuple[str, str], dict[str, float]] = {}
+        with contextlib.suppress(OSError, RuntimeError):
+            perf_stats = await self.trace_store.node_model_stats(86400.0)
+        changed, updated = recompute_auto_aliases(
+            self.nodes, self.aliases, perf_stats=perf_stats or None
+        )
         if changed:
             with contextlib.suppress(OSError):
                 await self.persist_aliases()

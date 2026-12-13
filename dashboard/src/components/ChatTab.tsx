@@ -506,7 +506,7 @@ export function ChatTab({
   const modelOptions = useMemo(() => {
     const capLookup = new Map<string, string[]>();
     for (const n of snapshot?.nodes ?? []) {
-      for (const m of n.telemetry?.models ?? []) {
+      for (const m of [...(n.telemetry?.models ?? []), ...(n.telemetry?.strata_models ?? [])]) {
         if (m.capabilities && m.capabilities.length > 0) {
           capLookup.set(`${n.node_id}:${m.id}`, m.capabilities);
         }
@@ -522,6 +522,7 @@ export function ChatTab({
       if (a.task_kind === "vision") autoCaps.add("vision");
       if (a.task_kind === "code") autoCaps.add("coder");
       if (a.task_kind === "embed") autoCaps.add("embed");
+      if (a.alias === "reasoning") autoCaps.add("reasoning");
     }
     const autoPreview =
       activeRoleNames.length > 0
@@ -549,7 +550,7 @@ export function ChatTab({
       });
     }
     for (const n of snapshot?.nodes ?? []) {
-      for (const m of n.telemetry?.models ?? []) {
+      for (const m of [...(n.telemetry?.models ?? []), ...(n.telemetry?.strata_models ?? [])]) {
         opts.push({
           value: `${n.node_id}/${m.id}`,
           label: `${n.node_id}/${m.id} (${m.status})`,

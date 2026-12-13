@@ -1,5 +1,6 @@
 import { Check, ChevronDown, ChevronUp, Download, Loader2, Play, Square, Tag } from "lucide-react";
 import type { DownloadJob } from "../../types";
+import { pathBasename } from "../../utils/paths";
 import type { EngineModel } from "./modelFormatters";
 
 export interface DownloadsDockProps {
@@ -101,7 +102,7 @@ export function DownloadsDock({
                 <div className="downloads-dock__row-top">
                   <span className="downloads-dock__file" title={d.filename}>
                     <span className="node-tag">{d.node_id}</span>
-                    <code>{d.filename.split("/").pop() ?? d.filename}</code>
+                    <code>{pathBasename(d.filename)}</code>
                   </span>
                   <span className="downloads-dock__status">
                     {isRunning ? (

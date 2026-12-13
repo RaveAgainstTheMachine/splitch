@@ -628,7 +628,7 @@ def test_image_gen_capabilities_and_encoder_not_coder() -> None:
     assert infer_model_capabilities("flux1-schnell-Q4_K_S.gguf") == ["image-gen"]
     assert infer_model_capabilities("z-image-turbo-Q4_K_M.gguf") == ["image-gen"]
     t5_caps = infer_model_capabilities("t5-v1_1-xxl-encoder-Q4_K_M.gguf")
-    assert "image-gen" in t5_caps
+    assert "component" in t5_caps
     assert "coder" not in t5_caps
 
     # Image-gen models must never be selected for LLM auto-aliases
@@ -683,3 +683,169 @@ def test_inventory_merges_telemetry_models_when_agent_files_unreachable(tmp_path
         filenames = [f["filename"] for f in data[0]["files"]]
         assert "mlx-community/Qwen3-8B-4bit" in filenames
         assert "mlx-community/Qwen2.5-VL-7B-4bit" in filenames
+
+
+def test_empirical_tracestore_throughput_and_unified_parity(tmp_path: Path) -> None:
+    import time
+
+    from backend.router.config import GuardConfig
+    from backend.router.policy import resolve_route
+    from backend.router.trace_store import TraceStore
+    from backend.shared.models import ControlState, TraceEntry
+
+    store = TraceStore(tmp_path / "traces.db")
+    now = time.time()
+
+    async def _seed() -> dict[tuple[str, str], dict[str, float]]:
+        for i in range(4):
+            await store.append_trace(
+                TraceEntry(
+                    id=f"fast-a-{i}",
+                    timestamp=now - i,
+                    requested_model="auto",
+                    resolved_node="mac",
+                    resolved_model="model-a",
+                    endpoint="/v1/chat/completions",
+                    status_code=200,
+                    duration_ms=400.0,
+                    ttft_ms=120.0,
+                    tokens_per_sec=95.0,
+                )
+            )
+            await store.append_trace(
+                TraceEntry(
+                    id=f"slow-b-{i}",
+                    timestamp=now - i,
+                    requested_model="auto",
+                    resolved_node="pc",
+                    resolved_model="model-b",
+                    endpoint="/v1/chat/completions",
+                    status_code=200,
+                    duration_ms=1200.0,
+                    ttft_ms=650.0,
+                    tokens_per_sec=18.0,
+                )
+            )
+        return await store.node_model_stats(3600.0)
+
+    stats = asyncio.run(_seed())
+    assert stats[("mac", "model-a")]["median_tps"] == 95.0
+    assert stats[("pc", "model-b")]["median_tps"] == 18.0
+
+    mac = _make_node(
+        "mac",
+        role="unified",
+        vram_total_mb=0.0,
+        models=[LoadedModel(id="model-a", status="loaded", params_b=8.0, capabilities=[])],
+    )
+    mac.telemetry.ram_total_mb = 65536.0  # type: ignore[union-attr]
+    pc = _make_node(
+        "pc",
+        role="gpu",
+        vram_total_mb=24576.0,
+        models=[
+            LoadedModel(id="model-b", status="loaded", params_b=8.0, capabilities=[]),
+            LoadedModel(id="sidecar-mmproj", status="loaded", is_component=True, model_kind="component"),
+            LoadedModel(id="opaque-flux", status="loaded", model_kind="image-gen", capabilities=["image-gen"]),
+        ],
+    )
+    aliases: dict[str, AliasConfig] = {}
+    recompute_auto_aliases({"mac": mac, "pc": pc}, aliases, perf_stats=stats)
+    assert aliases["fast"].primary_node == "mac"
+    assert aliases["fast"].primary_model == "model-a"
+    assert "95tok/s" in (aliases["fast"].auto_reason or "")
+    assert "sidecar-mmproj" not in {a.primary_model for a in aliases.values()}
+    assert "opaque-flux" not in {a.primary_model for a in aliases.values()}
+
+    # Fallback #4 safety: must skip component & image-gen models even if loaded first
+    pc.telemetry.engine_healthy = True  # type: ignore[union-attr]
+    pc.telemetry.vram_free_mb = 20480.0  # type: ignore[union-attr]
+    pc.telemetry.storage_mounted = True  # type: ignore[union-attr]
+    pc.telemetry.models = [  # type: ignore[union-attr]
+        LoadedModel(id="sidecar-mmproj", status="loaded", is_component=True, model_kind="component"),
+        LoadedModel(id="opaque-flux", status="loaded", model_kind="image-gen", capabilities=["image-gen"]),
+        LoadedModel(id="real-chat-llm", status="unloaded", model_kind="llm", capabilities=[]),
+    ]
+    decision, _ = resolve_route(
+        endpoint="/v1/chat/completions",
+        requested_model="auto",
+        body={"messages": [{"role": "user", "content": "hi"}]},
+        nodes={"pc": pc},
+        aliases={},
+        control=ControlState(),
+        guards=GuardConfig(),
+    )
+    assert decision is not None
+    assert decision.target_model == "real-chat-llm"
+
+
+def test_policy_fallback_4_embeddings_vs_chat_isolation() -> None:
+    from backend.router.config import GuardConfig
+
+    # Node where embed is loaded first on chat test, and llm is loaded first on embeddings test
+    pc_for_embed = _make_node(
+        "pc-embed",
+        role="gpu",
+        models=[
+            LoadedModel(id="loaded-chat-llm", status="loaded", model_kind="llm", capabilities=[]),
+            LoadedModel(id="sidecar-mmproj", status="loaded", is_component=True, model_kind="component"),
+            LoadedModel(id="opaque-flux", status="loaded", model_kind="image-gen", capabilities=["image-gen"]),
+            LoadedModel(id="unloaded-embed-model", status="unloaded", model_kind="embed", capabilities=["embed"]),
+        ],
+    )
+    assert pc_for_embed.telemetry is not None
+    pc_for_embed.telemetry.engine_healthy = True
+    pc_for_embed.telemetry.vram_free_mb = 20480.0
+    pc_for_embed.telemetry.storage_mounted = True
+
+    embed_decision, embed_reasons = resolve_route(
+        endpoint="/v1/embeddings",
+        requested_model="auto",
+        body={"input": "hello world"},
+        nodes={"pc-embed": pc_for_embed},
+        aliases={},
+        control=ControlState(),
+        guards=GuardConfig(),
+    )
+    assert embed_decision is not None, embed_reasons
+    assert embed_decision.target_model == "unloaded-embed-model"
+
+    pc_for_chat = _make_node(
+        "pc-chat",
+        role="gpu",
+        models=[
+            LoadedModel(id="loaded-embed-model", status="loaded", model_kind="embed", capabilities=["embed"]),
+            LoadedModel(id="sidecar-mmproj", status="loaded", is_component=True, model_kind="component"),
+            LoadedModel(id="opaque-video", status="loaded", model_kind="video-gen", capabilities=["video-gen"]),
+            LoadedModel(id="unloaded-chat-llm", status="unloaded", model_kind="llm", capabilities=[]),
+        ],
+    )
+    assert pc_for_chat.telemetry is not None
+    pc_for_chat.telemetry.engine_healthy = True
+    pc_for_chat.telemetry.vram_free_mb = 20480.0
+    pc_for_chat.telemetry.storage_mounted = True
+
+    chat_decision, chat_reasons = resolve_route(
+        endpoint="/v1/chat/completions",
+        requested_model="auto",
+        body={"messages": [{"role": "user", "content": "hi"}]},
+        nodes={"pc-chat": pc_for_chat},
+        aliases={},
+        control=ControlState(),
+        guards=GuardConfig(),
+    )
+    assert chat_decision is not None, chat_reasons
+    assert chat_decision.target_model == "unloaded-chat-llm"
+
+    # _select_auto_alias on chat must skip 'embed' alias even if it appears first in dict
+    only_embed_first = {
+        "embed": AliasConfig(alias="embed", task_kind="embed", primary_node="pc", primary_model="m-emb"),
+        "heavy": AliasConfig(alias="heavy", task_kind="chat", primary_node="pc", primary_model="m-heavy"),
+    }
+    assert _select_auto_alias(
+        "/v1/chat/completions",
+        {"messages": [{"role": "user", "content": "hi"}]},
+        only_embed_first,
+        12000,
+    ) == "heavy"
+

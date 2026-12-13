@@ -783,34 +783,50 @@ export default function App() {
                     <thead>
                       <tr>
                         <th scope="col">Alias</th>
+                        <th scope="col">Mode</th>
                         <th scope="col">Kind</th>
                         <th scope="col">Primary</th>
                         <th scope="col">Fallback</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {(snapshot?.aliases ?? []).map((a) => (
-                        <tr key={a.alias}>
-                          <th scope="row">
-                            <code>{a.alias}</code>
-                          </th>
-                          <td>{a.task_kind}</td>
-                          <td>
-                            <span className="node-tag">{a.primary_node}</span>{" "}
-                            <code>{a.primary_model}</code>
-                          </td>
-                          <td>
-                            {a.fallback_node ? (
-                              <>
-                                <span className="node-tag">{a.fallback_node}</span>{" "}
-                                <code>{a.fallback_model}</code>
-                              </>
-                            ) : (
-                              <span className="muted">—</span>
-                            )}
-                          </td>
-                        </tr>
-                      ))}
+                      {(snapshot?.aliases ?? []).map((a) => {
+                        const isAuto = a.managed_by === "auto";
+                        return (
+                          <tr key={a.alias}>
+                            <th scope="row">
+                              <code>{a.alias}</code>
+                            </th>
+                            <td>
+                              <span
+                                className={`pill ${isAuto ? "pill--accent" : ""}`}
+                                title={
+                                  isAuto
+                                    ? a.auto_reason || "Automatically scored"
+                                    : "Manually pinned"
+                                }
+                              >
+                                {isAuto ? "Auto" : "Manual"}
+                              </span>
+                            </td>
+                            <td>{a.task_kind}</td>
+                            <td>
+                              <span className="node-tag">{a.primary_node}</span>{" "}
+                              <code>{a.primary_model}</code>
+                            </td>
+                            <td>
+                              {a.fallback_node ? (
+                                <>
+                                  <span className="node-tag">{a.fallback_node}</span>{" "}
+                                  <code>{a.fallback_model}</code>
+                                </>
+                              ) : (
+                                <span className="muted">—</span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -1193,14 +1209,18 @@ function NodeCard({
             <strong className="meter__val">
               {t && t.vram_total_mb > 0
                 ? `${(t.vram_used_mb / 1024).toFixed(1)} / ${(t.vram_total_mb / 1024).toFixed(1)} GB`
-                : "—"}
+                : t && t.ram_total_mb > 0
+                  ? `${(t.ram_used_mb / 1024).toFixed(1)} / ${(t.ram_total_mb / 1024).toFixed(1)} GB`
+                  : "—"}
             </strong>
             <small className="muted meter__sub">
               {t && node.role === "gpu"
                 ? `Util ${t.gpu_util_percent}% • ${t.gpu_temp_c !== null ? `${t.gpu_temp_c.toFixed(0)}°C` : "—"} • Non-LLM ${fmtGb(t.non_llm_vram_mb)}${(node.reserved_vram_mb ?? 0) > 0 ? ` • Reserved ${fmtGb(node.reserved_vram_mb ?? 0)}` : ""}`
                 : node.role === "unified"
                   ? `Unified memory pool${(node.reserved_vram_mb ?? 0) > 0 ? ` • Reserved ${fmtGb(node.reserved_vram_mb ?? 0)}` : ""}`
-                  : "—"}
+                  : t
+                    ? `CPU-only host • ${t.ram_available_mb > 0 ? `${fmtGb(t.ram_available_mb)} free` : "RAM"}`
+                    : "—"}
             </small>
           </div>
 
@@ -1286,11 +1306,11 @@ function NodeCard({
           <h3>Engine Models</h3>
           {!t || !t.engine_healthy ? (
             <p className="muted">Offline ({node.engine_url})</p>
-          ) : t.models.length === 0 ? (
+          ) : t.models.length === 0 && (t.strata_models?.length ?? 0) === 0 ? (
             <p className="muted">No models.</p>
           ) : (
             <ul>
-              {t.models.map((m) => {
+              {[...t.models, ...(t.strata_models ?? [])].map((m) => {
                 const isLoaded = m.status === "loaded";
                 const action = isLoaded ? "unload" : "load";
                 const key = `${node.node_id}:${m.id}:${action}`;
@@ -1299,8 +1319,16 @@ function NodeCard({
                     <div>
                       <code>{m.id}</code>
                       <span className={`pill ${isLoaded ? "pill--ok" : ""}`}>{m.status}</span>
+                      {(m.capabilities ?? []).slice(0, 3).map((cap) => (
+                        <span
+                          key={cap}
+                          className={`pill ${cap === "vision" ? "pill--accent" : cap === "uncen" ? "pill--warn" : ""}`}
+                        >
+                          {cap}
+                        </span>
+                      ))}
                     </div>
-                    {(t.engine === "llama-server" || t.engine === "ollama") && (
+                    {(t.engine === "llama-server" || t.engine === "ollama" || t.engine === "mlx-lm") && (
                       <button
                         type="button"
                         className="btn btn--sm"

@@ -3,6 +3,22 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.46.0] - 2026-12-13
+
+### Universal Metadata-First Discovery, Engine-Agnostic Inventory & Empirical Auto-Routing
+- **Metadata-First Model Probing (`backend/shared/model_metadata.py`, `model_capabilities.py`, `backend/agent/main.py`, `telemetry_poller.py`):**
+  - Added pure-Python GGUF v2/v3 binary KV header reader (`read_gguf_metadata()`) and HF/MLX/Diffusers directory inspector (`read_dir_metadata()`) extracting architecture, `expert_count`, `context_length`, `size_label`/`parameter_count`, `file_type`, and `vision_config`/`model_index.json` without relying on filename hints.
+  - Added `model_kind` (`llm`, `embed`, `image-gen`, `video-gen`, `audio`, `component`) and `is_component` across `LoadedModel` / `LocalModelFile` (`telemetry.py`, `types.ts`), tagging `mmproj`, `t5`, `clip`, `vae`, and `imatrix` sidecars as components and excluding them from runnable LLM routing.
+  - Honored `HF_HUB_CACHE`, `HF_HOME`, and `XDG_CACHE_HOME` with `refs/main` snapshot resolution across all engines; enriched Ollama polling with `size_bytes`, `details`, and cached `/api/show` `capabilities`; added Linux `/mnt`/`/media` `ismount` checks.
+- **Engine-Agnostic Inventory & Cross-OS Hygiene (`backend/router/models_api.py`, `engines.py`, `cli.py`):**
+  - Propagated `size_bytes`, `params_b`, `quant`, `model_kind`, `is_component`, and engine-derived `source_label` in `GET /api/models/inventory`.
+  - Fixed Windows `.cmd` shim encoding (`utf-8`) in `engines.py` and replaced hardcoded POSIX `~/.local/share/splitch/models` in `cli.py` with `default_data_root() / "models"`.
+- **Empirical `TraceStore` Auto-Aliases & Routing Safety (`trace_store.py`, `auto_aliases.py`, `telemetry.py`, `policy.py`, `anthropic_api.py`):**
+  - Added `TraceStore.node_model_stats()` (`median_tps`, `ttft_p50_ms`, `error_rate`) and wired it into `auto_aliases.py` so `fast` ranks by measured throughput and penalizes error-prone pairs.
+  - Gave unified-memory/APU nodes equal accelerator & `ram_total_mb` capacity parity, included `strata_models`, and guarded `policy.py` fallback #4 against selecting `component`, `image-gen`, `video-gen`, `audio`, or endpoint-mismatched `embed` models.
+- **Universal Dashboard UI (`dashboard/src/utils/paths.ts`, `ModelsTab.tsx`, `HfCatalogPane.tsx`, `DownloadsDock.tsx`, `App.tsx`, `ChatTab.tsx`, `ChatToolbar.tsx`):**
+  - Added cross-OS `pathBasename()`/`trimPathSlashes()`, engine-derived labels (`Ollama`, `MLX`, `Strata`, `OpenAI-Compatible`, `llama.cpp`), `Component` badges, role-adaptive `NodeCard` memory display, and `Auto`/`Manual` + score/reason visibility in Aliases tables.
+
 ## [0.45.2] - 2026-12-13
 
 ### Multi-Node Inventory Parity & Image-Gen Capability Tags

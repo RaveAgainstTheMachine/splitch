@@ -53,7 +53,9 @@ def map_anthropic_model_name(
     if req in aliases or "/" in req:
         return req
     for node in nodes.values():
-        if node.online and node.telemetry and any(m.id == req for m in node.telemetry.models):
+        if node.online and node.telemetry and any(
+            m.id == req for m in (*node.telemetry.models, *node.telemetry.strata_models)
+        ):
             return req
     lower = req.lower()
     if lower.startswith("claude-"):

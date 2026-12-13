@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Literal
 
 from backend.shared.model_capabilities import (
+    classify_model_kind,
     infer_model_capabilities,
     parse_param_billions,
     parse_quant_score,
@@ -31,6 +32,14 @@ ROLE_TASK_KIND: dict[str, Literal["chat", "code", "fim", "embed", "vision", "ima
 
 HYSTERESIS_MARGIN = 5.0
 _SKIP_ID_TOKENS = ("mmproj", "imatrix")
+_NON_LLM_KINDS = {"image-gen", "video-gen", "audio", "component"}
+
+
+def _iter_node_models(node: NodeStatus) -> list[LoadedModel]:
+    t = node.telemetry
+    if t is None:
+        return []
+    return [*t.models, *t.strata_models]
 
 
 def inventory_signature(
@@ -41,16 +50,23 @@ def inventory_signature(
     for node_id in sorted(nodes):
         node = nodes[node_id]
         models_sig: tuple[tuple[str, str, tuple[str, ...]], ...] = ()
-        if node.online and node.telemetry and node.telemetry.models:
+        all_models = _iter_node_models(node)
+        if node.online and all_models:
             models_sig = tuple(
                 (m.id, m.status, tuple(sorted(m.capabilities or ())))
-                for m in sorted(node.telemetry.models, key=lambda x: x.id)
+                for m in sorted(all_models, key=lambda x: x.id)
             )
         sig.append((node_id, node.online, models_sig))
     return tuple(sig)
 
 
-def score_candidate(role: str, node: NodeStatus, model: LoadedModel) -> tuple[float, str] | None:
+def score_candidate(
+    role: str,
+    node: NodeStatus,
+    model: LoadedModel,
+    *,
+    perf_stats: dict[tuple[str, str], dict[str, float]] | None = None,
+) -> tuple[float, str] | None:
     """Score a (node, model) candidate for a canonical alias role, or None if ineligible."""
     if not node.online or node.telemetry is None or not model.id:
         return None
@@ -59,36 +75,52 @@ def score_candidate(role: str, node: NodeStatus, model: LoadedModel) -> tuple[fl
         return None
 
     caps = set(model.capabilities or ()) | set(infer_model_capabilities(model.id))
-    params_b = parse_param_billions(model.id)
-    quant = parse_quant_score(model.id)
+    kind, is_comp = classify_model_kind(model.id, capabilities=list(caps))
+    if model.is_component or is_comp or model.model_kind in _NON_LLM_KINDS or kind in _NON_LLM_KINDS:
+        return None
+
+    params_b = model.params_b if model.params_b is not None else parse_param_billions(model.id)
+    quant_str = model.quant or model.id
+    quant = parse_quant_score(quant_str)
     is_loaded = model.status == "loaded"
-    vram_gb = max(0.0, float(node.telemetry.vram_total_mb or 0.0) / 1024.0)
-    is_gpu = node.role == "gpu"
+
+    t = node.telemetry
+    vram_gb = max(0.0, float(t.vram_total_mb or 0.0) / 1024.0)
+    ram_gb = max(0.0, float(t.ram_total_mb or 0.0) / 1024.0)
+    is_unified = node.role == "unified" or any(g.is_unified for g in t.gpus)
+    is_accel = node.role in ("gpu", "unified") or is_unified
+    mem_gb = max(vram_gb, ram_gb) if is_unified else (vram_gb if vram_gb > 0 else ram_gb * 0.5)
     loaded_bonus = 25.0 if is_loaded else 0.0
 
+    perf = (perf_stats or {}).get((node.node_id, model.id))
+    err_penalty = 0.0
+    tps_note = ""
+    if perf and perf.get("sample_count", 0.0) >= 3.0:
+        err_penalty = 30.0 * float(perf.get("error_rate", 0.0))
+
     if role == "embed":
-        if "embed" not in caps:
+        if "embed" not in caps and model.model_kind != "embed" and kind != "embed":
             return None
-        score = 50.0 + loaded_bonus + quant * 10.0 + min(vram_gb, 32.0) * 0.2 - min(node.latency_ms, 200.0) * 0.02
+        score = 50.0 + loaded_bonus + quant * 10.0 + min(mem_gb, 32.0) * 0.2 - min(node.latency_ms, 200.0) * 0.02 - err_penalty
         reason = f"embed cap; {'loaded' if is_loaded else 'on-disk'}; q={quant:.2f}"
         return round(score, 2), reason
 
-    if "embed" in caps or "image-gen" in caps:
+    if "embed" in caps or model.model_kind == "embed" or kind == "embed":
         return None
 
     if role == "vision":
         if "vision" not in caps:
             return None
         size_pts = min(params_b or 7.0, 100.0) * 0.6
-        score = 40.0 + size_pts + quant * 15.0 + loaded_bonus + (8.0 if is_gpu else 0.0) + min(vram_gb, 128.0) * 0.15
-        reason = f"vision cap; {params_b or '?'}B; {'loaded' if is_loaded else 'on-disk'}; vram={vram_gb:.0f}GB"
+        score = 40.0 + size_pts + quant * 15.0 + loaded_bonus + (8.0 if is_accel else 0.0) + min(mem_gb, 128.0) * 0.15 - err_penalty
+        reason = f"vision cap; {params_b or '?'}B; {'loaded' if is_loaded else 'on-disk'}; mem={mem_gb:.0f}GB"
         return round(score, 2), reason
 
     if role == "reasoning":
         if "reasoning" not in caps:
             return None
         size_pts = min(params_b or 8.0, 120.0) * 0.65
-        score = 40.0 + size_pts + quant * 15.0 + loaded_bonus + min(vram_gb, 128.0) * 0.15
+        score = 40.0 + size_pts + quant * 15.0 + loaded_bonus + min(mem_gb, 128.0) * 0.15 - err_penalty
         reason = f"reasoning cap; {params_b or '?'}B; {'loaded' if is_loaded else 'on-disk'}"
         return round(score, 2), reason
 
@@ -96,15 +128,15 @@ def score_candidate(role: str, node: NodeStatus, model: LoadedModel) -> tuple[fl
         if "coder" not in caps:
             return None
         size_pts = min(params_b or 14.0, 120.0) * 0.6
-        score = 45.0 + size_pts + quant * 15.0 + loaded_bonus + min(vram_gb, 128.0) * 0.15
+        score = 45.0 + size_pts + quant * 15.0 + loaded_bonus + min(mem_gb, 128.0) * 0.15 - err_penalty
         reason = f"coder cap; {params_b or '?'}B; {'loaded' if is_loaded else 'on-disk'}"
         return round(score, 2), reason
 
     if role == "heavy":
         size_pts = min(params_b or 8.0, 120.0) * 0.9
         spec_bonus = 6.0 if ("coder" in caps or "reasoning" in caps) else 0.0
-        score = size_pts + quant * 20.0 + loaded_bonus + (8.0 if is_gpu else 0.0) + min(vram_gb, 128.0) * 0.25 + spec_bonus
-        reason = f"{params_b or '?'}B; q={quant:.2f}; {'loaded' if is_loaded else 'on-disk'}; vram={vram_gb:.0f}GB"
+        score = size_pts + quant * 20.0 + loaded_bonus + (8.0 if is_accel else 0.0) + min(mem_gb, 128.0) * 0.25 + spec_bonus - err_penalty
+        reason = f"{params_b or '?'}B; q={quant:.2f}; {'loaded' if is_loaded else 'on-disk'}; mem={mem_gb:.0f}GB"
         return round(score, 2), reason
 
     if role == "fast":
@@ -120,8 +152,14 @@ def score_candidate(role: str, node: NodeStatus, model: LoadedModel) -> tuple[fl
         else:
             size_pts = 10.0 if is_moe else -10.0
         moe_bonus = 20.0 if is_moe else 0.0
-        score = size_pts + moe_bonus + loaded_bonus + quant * 12.0 + min(vram_gb, 64.0) * 0.1
-        reason = f"{params_b or '?'}B{' MoE' if is_moe else ''}; {'loaded' if is_loaded else 'on-disk'}"
+        perf_bonus = 0.0
+        if perf and perf.get("sample_count", 0.0) >= 3.0 and perf.get("median_tps", 0.0) > 0:
+            med_tps = float(perf["median_tps"])
+            ttft_ms = float(perf.get("ttft_p50_ms", 0.0))
+            perf_bonus = min(med_tps, 120.0) * 0.35 - min(ttft_ms, 5000.0) * 0.002
+            tps_note = f"; {med_tps:.0f}tok/s"
+        score = size_pts + moe_bonus + loaded_bonus + quant * 12.0 + min(mem_gb, 64.0) * 0.1 + perf_bonus - err_penalty
+        reason = f"{params_b or '?'}B{' MoE' if is_moe else ''}; {'loaded' if is_loaded else 'on-disk'}{tps_note}"
         return round(score, 2), reason
 
     return None
@@ -130,6 +168,8 @@ def score_candidate(role: str, node: NodeStatus, model: LoadedModel) -> tuple[fl
 def recompute_auto_aliases(
     nodes: dict[str, NodeStatus],
     aliases: dict[str, AliasConfig],
+    *,
+    perf_stats: dict[tuple[str, str], dict[str, float]] | None = None,
 ) -> tuple[bool, list[str]]:
     """
     Recompute canonical auto-managed aliases across all online nodes.
@@ -151,11 +191,11 @@ def recompute_auto_aliases(
             node = nodes[node_id]
             if not node.online or node.telemetry is None:
                 continue
-            for m in node.telemetry.models:
+            for m in _iter_node_models(node):
                 pair = (node.node_id, m.id)
                 if pair in seen_pairs:
                     continue
-                scored = score_candidate(role, node, m)
+                scored = score_candidate(role, node, m, perf_stats=perf_stats)
                 if scored is not None:
                     seen_pairs.add(pair)
                     candidates.append((scored[0], scored[1], node.node_id, m.id))

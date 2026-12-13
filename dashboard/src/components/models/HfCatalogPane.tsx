@@ -1,6 +1,7 @@
 import type { FormEvent, RefObject } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { pathBasename } from "../../utils/paths";
 import {
   ArrowDownWideNarrow,
   ArrowUpNarrowWide,
@@ -174,7 +175,7 @@ export function HfCatalogPane({
               value={searchFormat}
               onChange={(e) => onFormatChange(e.target.value as "gguf" | "mlx" | "strata")}
             >
-              <option value="gguf">GGUF (llama.cpp)</option>
+              <option value="gguf">GGUF (Universal Quantized)</option>
               <option value="mlx">MLX (Apple Silicon)</option>
               <option value="strata">Strata (Sparse MoE)</option>
             </select>
@@ -577,14 +578,14 @@ export function HfCatalogPane({
                                     const { stem, ext } = splitExtension(f.filename);
                                     const fitsTarget =
                                       selectedBudgetGb > 0 ? f.size_gb <= selectedBudgetGb : null;
-                                    const baseName = f.filename.split("/").pop() ?? f.filename;
+                                    const baseName = pathBasename(f.filename);
                                     const pullKey = `${targetNode}:${f.filename}`;
                                     const isStarting = Boolean(startingPulls[pullKey]);
                                     const activeJob = allDownloads.find(
                                       (d) =>
                                         d.node_id === targetNode &&
                                         (d.filename === f.filename ||
-                                          (d.filename.split("/").pop() ?? d.filename) === baseName) &&
+                                          pathBasename(d.filename) === baseName) &&
                                         d.status === "downloading"
                                     );
                                     const isOnDisk = Boolean(
@@ -663,7 +664,7 @@ export function HfCatalogPane({
                                         []
                                       ).find(
                                         (lf) =>
-                                          (lf.filename.split("/").pop() ?? lf.filename).toLowerCase() ===
+                                          pathBasename(lf.filename).toLowerCase() ===
                                           baseName.toLowerCase()
                                       );
                                       if (searchFormat === "strata" && localFile) {

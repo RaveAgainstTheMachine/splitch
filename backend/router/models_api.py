@@ -687,31 +687,47 @@ def build_models_router(cluster: ClusterState, data_dir: Path) -> APIRouter:
             if telemetry is not None and telemetry.models:
                 existing_keys: set[str] = set()
                 for f in inv.files:
-                    base = f.filename.rsplit("/", 1)[-1].lower()
+                    base = f.filename.rsplit("/", 1)[-1].rsplit("\\", 1)[-1].lower()
                     existing_keys.add(f.filename.lower())
                     existing_keys.add(base)
                     if base.endswith(".gguf"):
                         existing_keys.add(base[:-5])
-                default_fmt = "mlx" if telemetry.engine == "mlx-lm" else "gguf"
+                eng = str(getattr(telemetry, "engine", "") or "unknown")
+                default_fmt = "mlx" if eng == "mlx-lm" else "gguf"
+                eng_source_map = {
+                    "ollama": "Ollama Library",
+                    "mlx-lm": "MLX / HF Cache",
+                    "openai": "OpenAI-Compatible Server",
+                    "strata": "Strata Engine",
+                    "llama-server": "llama-server",
+                }
+                src_label = eng_source_map.get(eng, "Engine Index")
                 for m in telemetry.models:
                     mid = (m.id or "").strip()
                     if not mid:
                         continue
                     low = mid.lower()
-                    if "mmproj" in low or "imatrix" in low:
+                    if getattr(m, "is_component", False) or "mmproj" in low or "imatrix" in low:
                         continue
-                    base_mid = low.rsplit("/", 1)[-1]
+                    base_mid = low.rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
                     if low in existing_keys or base_mid in existing_keys:
                         continue
                     caps = list(m.capabilities) if m.capabilities else infer_model_capabilities(mid)
+                    raw_bytes = getattr(m, "size_bytes", None)
+                    size_gb = round(float(raw_bytes) / (1024**3), 2) if raw_bytes else 0.0
                     inv.files.append(
                         LocalModelFile(
                             filename=mid,
                             path=mid,
-                            size_gb=round(float(getattr(m, "size_bytes", 0) or 0) / (1024**3), 2),
+                            size_gb=size_gb,
                             managed=False,
                             format=default_fmt,
                             capabilities=caps,
+                            model_kind=getattr(m, "model_kind", "llm"),
+                            is_component=bool(getattr(m, "is_component", False)),
+                            params_b=getattr(m, "params_b", None),
+                            quant=getattr(m, "quant", None),
+                            source_label=src_label,
                         )
                     )
                     existing_keys.add(low)

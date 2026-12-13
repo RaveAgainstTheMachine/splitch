@@ -592,7 +592,7 @@ def _write_llama_shim(bin_dir: Path, binary_path: Path) -> Path:
         shim = bin_dir / "llama-server.cmd"
         shim.write_text(
             f'@echo off\r\nset "PATH={lib_dir};%PATH%"\r\n"{binary_path}" %*\r\n',
-            encoding="ascii",
+            encoding="utf-8",
         )
         return shim
 
@@ -826,7 +826,7 @@ def _write_named_shim(bin_dir: Path, name: str, binary_path: Path) -> Path:
         shim = bin_dir / f"{name}.cmd"
         shim.write_text(
             f'@echo off\r\nset "PATH={lib_dir};%PATH%"\r\n"{binary_path}" %*\r\n',
-            encoding="ascii",
+            encoding="utf-8",
         )
         return shim
     shim = bin_dir / name

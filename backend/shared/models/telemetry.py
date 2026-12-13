@@ -16,10 +16,18 @@ JeverationTask = Literal[
 GpuVendor = Literal["nvidia", "amd", "intel", "apple", "other"]
 
 
+ModelKind = Literal["llm", "embed", "image-gen", "video-gen", "audio", "component"]
+
+
 class LoadedModel(BaseModel):
     id: str
     status: Literal["loaded", "loading", "unloaded"] = "unloaded"
     capabilities: list[str] = Field(default_factory=list)
+    size_bytes: int | None = None
+    params_b: float | None = None
+    quant: str | None = None
+    model_kind: ModelKind = "llm"
+    is_component: bool = False
 
 
 class GpuProcess(BaseModel):
@@ -261,6 +269,11 @@ class LocalModelFile(BaseModel):
     incomplete_shards: bool = False
     shard_files: list[str] = Field(default_factory=list)
     capabilities: list[str] = Field(default_factory=list)
+    model_kind: ModelKind = "llm"
+    is_component: bool = False
+    params_b: float | None = None
+    quant: str | None = None
+    source_label: str | None = None
 
 
 class DownloadJob(BaseModel):

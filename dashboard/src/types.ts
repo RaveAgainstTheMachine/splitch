@@ -15,10 +15,17 @@ export type JeverationTask =
   | "dense";
 export type GpuVendor = "nvidia" | "amd" | "intel" | "apple" | "other";
 
+export type ModelKind = "llm" | "embed" | "image-gen" | "video-gen" | "audio" | "component";
+
 export interface LoadedModel {
   id: string;
   status: "loaded" | "loading" | "unloaded";
   capabilities?: string[];
+  size_bytes?: number | null;
+  params_b?: number | null;
+  quant?: string | null;
+  model_kind?: ModelKind;
+  is_component?: boolean;
 }
 
 export interface GpuProcess {
@@ -218,6 +225,11 @@ export interface LocalModelFile {
   incomplete_shards?: boolean;
   shard_files?: string[];
   capabilities?: string[];
+  model_kind?: ModelKind;
+  is_component?: boolean;
+  params_b?: number | null;
+  quant?: string | null;
+  source_label?: string | null;
 }
 
 export interface DownloadJob {

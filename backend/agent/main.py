@@ -156,7 +156,16 @@ from backend.shared.mcp_stdio import (
     run_stdio_mcp_call,
     run_stdio_mcp_list_tools,
 )
-from backend.shared.model_capabilities import infer_model_capabilities, is_mmproj_filename
+from backend.shared.model_capabilities import (
+    classify_model_kind,
+    infer_model_capabilities,
+    is_mmproj_filename,
+)
+from backend.shared.model_metadata import (
+    ModelMetadata,
+    read_dir_metadata,
+    read_gguf_metadata,
+)
 from backend.shared.models import (
     AgentMcpExecRequest,
     AgentMcpExecResponse,
@@ -345,6 +354,20 @@ async def _collect_media_engine(
 _GGUF_SHARD_RE = re.compile(
     r"^(?P<prefix>.+)-(?P<idx>\d{5})-of-(?P<total>\d{5})\.gguf$", re.IGNORECASE
 )
+_GGUF_META_CACHE: dict[tuple[str, int, int], ModelMetadata | None] = {}
+
+
+def _cached_gguf_metadata(path: Path) -> ModelMetadata | None:
+    try:
+        st = path.stat()
+        key = (str(path), st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+    if key not in _GGUF_META_CACHE:
+        if len(_GGUF_META_CACHE) > 512:
+            _GGUF_META_CACHE.clear()
+        _GGUF_META_CACHE[key] = read_gguf_metadata(path)
+    return _GGUF_META_CACHE[key]
 
 
 def _collapse_gguf_shards(raw_entries: list[tuple[Path, float, bool]]) -> list[LocalModelFile]:
@@ -364,14 +387,23 @@ def _collapse_gguf_shards(raw_entries: list[tuple[Path, float, bool]]) -> list[L
                 key = (str(entry.parent), m.group("prefix").lower(), total_shards, managed)
                 shard_groups.setdefault(key, []).append((idx, entry, size_gb))
                 continue
-        has_mmproj = str(entry.parent) in mmproj_dirs and not is_mmproj_filename(entry.name)
+        meta = _cached_gguf_metadata(entry) if entry.suffix.lower() == ".gguf" else None
+        is_comp_hint = is_mmproj_filename(entry.name) or (meta.is_component if meta else False)
+        has_mmproj = str(entry.parent) in mmproj_dirs and not is_comp_hint
+        caps = infer_model_capabilities(entry.name, has_mmproj=has_mmproj, metadata=meta)
+        kind, is_comp = classify_model_kind(entry.name, capabilities=caps, metadata=meta)
         files.append(
             LocalModelFile(
                 filename=entry.name,
                 path=str(entry),
                 size_gb=size_gb,
                 managed=managed,
-                capabilities=infer_model_capabilities(entry.name, has_mmproj=has_mmproj),
+                capabilities=caps,
+                model_kind=kind,  # type: ignore[arg-type]
+                is_component=is_comp,
+                params_b=meta.params_b if meta else None,
+                quant=meta.quant if meta else None,
+                source_label=None if managed else "External Directory",
             )
         )
     for (_parent, _prefix_lo, total_shards, managed), parts in shard_groups.items():
@@ -379,7 +411,10 @@ def _collapse_gguf_shards(raw_entries: list[tuple[Path, float, bool]]) -> list[L
         primary = parts[0][1]
         has_first = parts[0][0] == 1
         present = len(parts)
+        meta = _cached_gguf_metadata(primary) if primary.suffix.lower() == ".gguf" else None
         has_mmproj = str(primary.parent) in mmproj_dirs
+        caps = infer_model_capabilities(primary.name, has_mmproj=has_mmproj, metadata=meta)
+        kind, is_comp = classify_model_kind(primary.name, capabilities=caps, metadata=meta)
         files.append(
             LocalModelFile(
                 filename=primary.name,
@@ -390,7 +425,12 @@ def _collapse_gguf_shards(raw_entries: list[tuple[Path, float, bool]]) -> list[L
                 shards_present=present,
                 incomplete_shards=(present != total_shards or not has_first),
                 shard_files=[p.name for _, p, _ in parts],
-                capabilities=infer_model_capabilities(primary.name, has_mmproj=has_mmproj),
+                capabilities=caps,
+                model_kind=kind,  # type: ignore[arg-type]
+                is_component=is_comp,
+                params_b=meta.params_b if meta else None,
+                quant=meta.quant if meta else None,
+                source_label=None if managed else "External Directory",
             )
         )
     files.sort(key=lambda f: f.filename.lower())
@@ -427,8 +467,6 @@ def _scan_local_ggufs() -> list[LocalModelFile]:
                     if resolved in seen_paths:
                         continue
                     size_bytes = entry.stat().st_size
-                    if size_bytes < 50 * 1024 * 1024:
-                        continue
                     seen_paths.add(resolved)
                     raw_entries.append((entry, round(size_bytes / (1024**3), 2), False))
                 except OSError:
@@ -720,6 +758,27 @@ async def model_action(action: Literal["load", "unload"], req: ModelActionReques
 # ── Local GGUF Storage Management ────────────────────────────────────────────
 
 
+def _resolve_hf_hub_cache_dirs() -> list[Path]:
+    """Return candidate HuggingFace Hub cache directories honoring standard env vars."""
+    candidates: list[Path] = []
+    if env_hub := os.getenv("HF_HUB_CACHE", "").strip():
+        candidates.append(Path(env_hub))
+    if env_home := os.getenv("HF_HOME", "").strip():
+        candidates.append(Path(env_home) / "hub")
+    if not os.getenv("PYTEST_CURRENT_TEST"):
+        if xdg := os.getenv("XDG_CACHE_HOME", "").strip():
+            candidates.append(Path(xdg) / "huggingface" / "hub")
+        candidates.append(Path.home() / ".cache" / "huggingface" / "hub")
+    out: list[Path] = []
+    seen: set[str] = set()
+    for p in candidates:
+        key = str(p)
+        if key not in seen and p.is_dir():
+            seen.add(key)
+            out.append(p)
+    return out
+
+
 def _scan_local_mlx_models() -> list[LocalModelFile]:
     files: list[LocalModelFile] = []
     seen_names: set[str] = set()
@@ -727,7 +786,11 @@ def _scan_local_mlx_models() -> list[LocalModelFile]:
     def _add_mlx_dir(entry: Path, display_name: str, *, managed: bool) -> None:
         if display_name.lower() in seen_names:
             return
-        if not (entry / "config.json").is_file() or not any(entry.glob("*.safetensors")):
+        meta = read_dir_metadata(entry)
+        has_weights = any(entry.glob("*.safetensors")) or any(entry.glob("*.bin"))
+        if meta is None and not ((entry / "config.json").is_file() and has_weights):
+            return
+        if not has_weights and not (entry / "model_index.json").is_file():
             return
         total_bytes = 0
         for child in entry.rglob("*"):
@@ -737,6 +800,8 @@ def _scan_local_mlx_models() -> list[LocalModelFile]:
         has_vision_cfg = (entry / "preprocessor_config.json").is_file() or (
             entry / "video_preprocessor_config.json"
         ).is_file()
+        caps = infer_model_capabilities(display_name, has_mmproj=has_vision_cfg, metadata=meta)
+        kind, is_comp = classify_model_kind(display_name, capabilities=caps, metadata=meta)
         seen_names.add(display_name.lower())
         files.append(
             LocalModelFile(
@@ -745,7 +810,12 @@ def _scan_local_mlx_models() -> list[LocalModelFile]:
                 size_gb=round(total_bytes / (1024**3), 2),
                 managed=managed,
                 format="mlx",
-                capabilities=infer_model_capabilities(display_name, has_mmproj=has_vision_cfg),
+                capabilities=caps,
+                model_kind=kind,  # type: ignore[arg-type]
+                is_component=is_comp,
+                params_b=meta.params_b if meta else None,
+                quant=meta.quant if meta else None,
+                source_label=None if managed else "HF Cache (read-only)",
             )
         )
 
@@ -755,19 +825,27 @@ def _scan_local_mlx_models() -> list[LocalModelFile]:
             if entry.is_dir():
                 _add_mlx_dir(entry, entry.name, managed=True)
 
-    # Also surface read-only HuggingFace Hub cached MLX models when running on mlx-lm
-    if state.snapshot.engine == "mlx-lm":
-        hf_hub = Path.home() / ".cache" / "huggingface" / "hub"
-        if hf_hub.is_dir():
-            for repo_dir in sorted(hf_hub.glob("models--*")):
-                snaps = repo_dir / "snapshots"
-                if not snaps.is_dir():
-                    continue
+    # Surface read-only HuggingFace Hub cached Safetensors/MLX/Diffusers models across all engines
+    for hf_hub in _resolve_hf_hub_cache_dirs():
+        for repo_dir in sorted(hf_hub.glob("models--*")):
+            snaps = repo_dir / "snapshots"
+            if not snaps.is_dir():
+                continue
+            repo_id = repo_dir.name[len("models--") :].replace("--", "/", 1)
+            snap_target: Path | None = None
+            ref_main = repo_dir / "refs" / "main"
+            if ref_main.is_file():
+                with contextlib.suppress(OSError):
+                    rev = ref_main.read_text(encoding="utf-8").strip()
+                    if rev and (snaps / rev).is_dir():
+                        snap_target = snaps / rev
+            if snap_target is None:
                 for snap in sorted(snaps.iterdir()):
                     if snap.is_dir():
-                        repo_id = repo_dir.name[len("models--") :].replace("--", "/", 1)
-                        _add_mlx_dir(snap, repo_id, managed=False)
+                        snap_target = snap
                         break
+            if snap_target is not None:
+                _add_mlx_dir(snap_target, repo_id, managed=False)
 
     return files
 
@@ -992,11 +1070,12 @@ async def _delete_single_model_file(filename: str, *, refresh_index: bool = True
     if Path(filename).name != filename or ".." in filename:
         raise HTTPException(status_code=400, detail="Invalid model filename")
     root = Path(STORAGE_PATH).resolve()
-    if filename.lower().endswith(".gguf"):
+    low_name = filename.lower()
+    if low_name.endswith((".gguf", ".strata", ".safetensors", ".ckpt")):
         target = (root / filename).resolve()
         if not target.is_relative_to(root):
             raise HTTPException(status_code=403, detail="Path traversal blocked")
-        m = _GGUF_SHARD_RE.match(filename)
+        m = _GGUF_SHARD_RE.match(filename) if low_name.endswith(".gguf") else None
         if m:
             total_shards = int(m.group("total"))
             prefix_lo = m.group("prefix").lower()

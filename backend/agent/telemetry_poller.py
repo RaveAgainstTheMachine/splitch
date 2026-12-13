@@ -11,7 +11,11 @@ from pathlib import Path
 
 import httpx
 
-from backend.shared.model_capabilities import infer_model_capabilities
+from backend.shared.model_capabilities import (
+    classify_model_kind,
+    infer_model_capabilities,
+    parse_param_billions,
+)
 from backend.shared.models import EngineKind, LoadedModel, MediaEngineKind
 
 logger = logging.getLogger("splitch.agent")
@@ -24,6 +28,12 @@ def _collect_storage(path_str: str) -> tuple[bool, float, float]:
         if len(parts) >= 3:
             vol_root = Path(parts[0]) / parts[1] / parts[2]
             if not vol_root.exists() or not os.path.ismount(vol_root):
+                return False, 0.0, 0.0
+    elif sys.platform.startswith("linux") and path_str.startswith(("/mnt/", "/media/")):
+        parts = p.parts
+        if len(parts) >= 3:
+            mnt_root = Path(parts[0]) / parts[1] / parts[2]
+            if not mnt_root.exists() or not os.path.ismount(mnt_root):
                 return False, 0.0, 0.0
     check_path = p if p.exists() else p.parent
     while not check_path.exists() and check_path != check_path.parent:
@@ -55,17 +65,45 @@ def _normalize_models(payload: dict) -> list[LoadedModel]:
             if val in ("loaded", "loading", "unloaded"):
                 status_val = val
         mid = str(item["id"])
+        extra_tags: list[str] = []
+        raw_caps = item.get("capabilities")
+        if isinstance(raw_caps, list):
+            extra_tags.extend(str(c) for c in raw_caps if isinstance(c, str))
+        modalities = item.get("modalities")
+        if isinstance(modalities, dict):
+            inp = modalities.get("input") or []
+            if isinstance(inp, list) and any(str(x).lower() == "image" for x in inp):
+                extra_tags.append("vision")
+        elif isinstance(modalities, list) and any("vision" in str(x).lower() or "image" in str(x).lower() for x in modalities):
+            extra_tags.append("vision")
+        caps = infer_model_capabilities(mid, extra_tags=extra_tags)
+        kind, is_comp = classify_model_kind(mid, capabilities=caps)
+        if is_comp:
+            continue
+        size_bytes = item.get("size_bytes") or item.get("size")
+        size_int = int(size_bytes) if isinstance(size_bytes, (int, float)) and size_bytes > 0 else None
         models.append(
             LoadedModel(
                 id=mid,
                 status=status_val,  # type: ignore[arg-type]
-                capabilities=infer_model_capabilities(mid),
+                capabilities=caps,
+                size_bytes=size_int,
+                params_b=parse_param_billions(mid),
+                model_kind=kind,  # type: ignore[arg-type]
+                is_component=False,
             )
         )
     return models
 
 
-def _normalize_ollama_models(tags_payload: dict, ps_payload: dict | None = None) -> list[LoadedModel]:
+_OLLAMA_SHOW_CAP_CACHE: dict[str, list[str]] = {}
+
+
+def _normalize_ollama_models(
+    tags_payload: dict,
+    ps_payload: dict | None = None,
+    show_caps: dict[str, list[str]] | None = None,
+) -> list[LoadedModel]:
     running: set[str] = set()
     if isinstance(ps_payload, dict):
         for item in ps_payload.get("models") or []:
@@ -76,11 +114,30 @@ def _normalize_ollama_models(tags_payload: dict, ps_payload: dict | None = None)
         if not isinstance(item, dict) or not item.get("name"):
             continue
         mid = str(item["name"])
+        details = item.get("details") if isinstance(item.get("details"), dict) else {}
+        extra_tags = list((show_caps or {}).get(mid, ()))
+        for fam in details.get("families") or []:
+            if isinstance(fam, str) and "clip" in fam.lower():
+                extra_tags.append("vision")
+        caps = infer_model_capabilities(mid, extra_tags=extra_tags)
+        kind, is_comp = classify_model_kind(mid, capabilities=caps)
+        if is_comp:
+            continue
+        raw_size = item.get("size")
+        size_int = int(raw_size) if isinstance(raw_size, (int, float)) and raw_size > 0 else None
+        param_str = str(details.get("parameter_size") or "")
+        params_b = parse_param_billions(param_str) if param_str else parse_param_billions(mid)
+        quant = str(details.get("quantization_level") or "").strip() or None
         models.append(
             LoadedModel(
                 id=mid,
                 status="loaded" if mid in running else "unloaded",
-                capabilities=infer_model_capabilities(mid),
+                capabilities=caps,
+                size_bytes=size_int,
+                params_b=params_b,
+                quant=quant,
+                model_kind=kind,  # type: ignore[arg-type]
+                is_component=False,
             )
         )
     return models
@@ -141,7 +198,24 @@ async def _collect_engine_models(
                     ps_resp = await client.get(f"{engine_url}/api/ps")
                     if ps_resp.status_code == 200:
                         ps_json = ps_resp.json()
-                return True, "ollama", _normalize_ollama_models(tags_json, ps_json), None
+                for item in tags_json.get("models") or []:
+                    if isinstance(item, dict) and item.get("name"):
+                        mname = str(item["name"])
+                        if mname not in _OLLAMA_SHOW_CAP_CACHE:
+                            with contextlib.suppress(httpx.HTTPError, ValueError):
+                                sr = await client.post(
+                                    f"{engine_url}/api/show",
+                                    json={"model": mname},
+                                )
+                                if sr.status_code == 200:
+                                    sbody = sr.json()
+                                    raw_caps = sbody.get("capabilities") if isinstance(sbody, dict) else None
+                                    _OLLAMA_SHOW_CAP_CACHE[mname] = (
+                                        [str(c) for c in raw_caps if isinstance(c, str)]
+                                        if isinstance(raw_caps, list)
+                                        else []
+                                    )
+                return True, "ollama", _normalize_ollama_models(tags_json, ps_json, _OLLAMA_SHOW_CAP_CACHE), None
     except (httpx.HTTPError, ValueError) as exc:
         logger.debug("ollama /api/tags probe skipped: %s", exc)
 

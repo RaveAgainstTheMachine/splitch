@@ -1,5 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useDialogLightDismiss } from "../utils/dialog";
+import { pathBasename } from "../utils/paths";
 import {
   HardDrive,
   Loader2,
@@ -397,7 +398,7 @@ export function ModelsTab({
 
   const deleteGguf = (nodeId: string, filename: string) => {
     onConfirm({
-      title: `Delete GGUF file?`,
+      title: "Delete model?",
       message: `Permanently delete "${filename}" from disk on node "${nodeId}"? This cannot be undone.`,
       confirmLabel: "Delete File",
       danger: true,
@@ -716,15 +717,25 @@ export function ModelsTab({
 
   const findEngineModel = (nodeId: string, filename: string): EngineModel | null => {
     const node = nodeById[nodeId];
-    const models = node?.telemetry?.models ?? [];
+    const models = [
+      ...(node?.telemetry?.models ?? []),
+      ...(node?.telemetry?.strata_models ?? [])
+    ];
     if (models.length === 0) return null;
-    const base = filename.split("/").pop() ?? filename;
+    const base = pathBasename(filename);
     const stem = base.replace(/\.gguf$/i, "").toLowerCase();
     const baseLower = base.toLowerCase();
+    const fullLower = filename.toLowerCase();
     return (
       models.find((m) => {
         const id = m.id.toLowerCase();
-        return id === stem || id === baseLower || id.endsWith(`/${stem}`);
+        return (
+          id === fullLower ||
+          id === stem ||
+          id === baseLower ||
+          id.endsWith(`/${stem}`) ||
+          id.endsWith(`\\${stem}`)
+        );
       }) ?? null
     );
   };
@@ -874,14 +885,22 @@ export function ModelsTab({
                     busyAction === `${inv.node_id}:${engineModel.id}:unload`;
                   const loName = f.filename.toLowerCase();
                   const invNode = nodeById[inv.node_id];
+                  const nodeEngine = invNode?.telemetry?.engine;
+                  const engineLabelMap: Record<string, string> = {
+                    ollama: "Ollama",
+                    "mlx-lm": "MLX",
+                    strata: "Strata",
+                    openai: "OpenAI-Compatible",
+                    "llama-server": invNode?.telemetry?.strata_installed
+                      ? "llama.cpp / Strata"
+                      : "llama.cpp"
+                  };
                   const engineTag =
                     f.format === "mlx"
                       ? "MLX"
                       : loName.endsWith(".strata")
                         ? "Strata"
-                        : invNode?.telemetry?.strata_installed
-                          ? "llama.cpp / Strata"
-                          : "llama.cpp";
+                        : (nodeEngine && engineLabelMap[nodeEngine]) || "llama.cpp";
                   const caps =
                     f.capabilities && f.capabilities.length > 0
                       ? f.capabilities
@@ -924,7 +943,9 @@ export function ModelsTab({
                                     ? "pill--accent"
                                     : cap === "uncen"
                                       ? "pill--warn"
-                                      : ""
+                                      : cap === "image-gen" || cap === "video-gen"
+                                        ? "pill--ok"
+                                        : ""
                                 }`}
                               >
                                 {cap}
@@ -964,18 +985,24 @@ export function ModelsTab({
                         ) : (
                           <span
                             className="pill"
-                            title="File is on disk; llama-server indexes .gguf models in its models-dir"
+                            title={
+                              f.is_component
+                                ? "Sidecar/component file used by a parent model"
+                                : "File is on disk"
+                            }
                           >
-                            On disk
+                            {f.is_component ? "Component" : "On disk"}
                           </span>
                         )}
                       </td>
                       <td className="muted">
-                        {f.managed ? inv.storage_path : "HF Cache (read-only)"}
+                        {f.managed
+                          ? inv.storage_path
+                          : f.source_label || "External (read-only)"}
                       </td>
                       <td>
                         <div className="row-actions">
-                          {engineModel && (
+                          {engineModel && !f.is_component && (
                             <>
                               <button
                                 type="button"
@@ -1175,6 +1202,13 @@ export function ModelsTab({
                       >
                         {isAuto ? "Auto" : "Manual"}
                       </span>
+                      {isAuto && (a.auto_score != null || a.auto_reason) && (
+                        <div className="muted" style={{ fontSize: "0.72rem", marginTop: "0.18rem" }}>
+                          {a.auto_score != null ? `${a.auto_score.toFixed(1)} pts` : ""}
+                          {a.auto_score != null && a.auto_reason ? " · " : ""}
+                          {a.auto_reason || ""}
+                        </div>
+                      )}
                     </td>
                     <td>{a.task_kind}</td>
                     <td>
