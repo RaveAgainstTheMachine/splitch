@@ -1008,8 +1008,8 @@ def test_mcp_awareness_system_prompt_and_suggest_mcp_tool(
         assert "Enabled MCP Servers" in sys_prompt
         assert "`github` (GitHub)" in sys_prompt
         assert "mcp__github__list_issues" in sys_prompt
-        assert "Installed-but-Inactive MCP Servers" in sys_prompt
-        assert "`postgres` (Postgres)" in sys_prompt
+        assert "Installed-but-Inactive MCP Servers" not in sys_prompt
+        assert "`postgres` (Postgres)" not in sys_prompt
         assert "suggest_mcp(query, reason)" in sys_prompt
 
         tool_results = [
@@ -1278,12 +1278,8 @@ def test_skill_awareness_system_prompt_and_suggest_skill_tool(
         assert "suggest_skill" in tool_names
 
         sys_prompt = first_req["messages"][0]["content"]
-        inactive_lines = [
-            ln for ln in sys_prompt.splitlines() if ln.startswith("Installed-but-Inactive Skills")
-        ]
-        assert len(inactive_lines) == 1
-        assert "`playwright-e2e` (Playwright E2E)" in inactive_lines[0]
-        assert "fastapi-pro" not in inactive_lines[0]
+        assert "Installed-but-Inactive Skills" not in sys_prompt
+        assert "playwright-e2e" not in sys_prompt
         assert "suggest_skill(query, reason)" in sys_prompt
 
         tool_results = [
@@ -2341,6 +2337,267 @@ def test_plan_mode_readonly_approval_gate_and_comment(tmp_path: Path) -> None:
             build_tools = {t["function"]["name"] for t in build_turn.tools_payload}
             assert "write_file" in build_tools
             assert "<active_plan slug=\"implementation_plan.md\"" in build_turn.openai_msgs[0]["content"]
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        th.join(timeout=2.0)
+
+
+def test_workspace_environment_exact_cwd_and_no_inactive_lists(tmp_path: Path) -> None:
+    from backend.router.chat_context import prepare_chat_turn
+
+    (tmp_path / "mcp_servers.json").write_text(
+        json.dumps(
+            [
+                {
+                    "id": "inactive-mcp",
+                    "name": "Inactive MCP",
+                    "description": "Should not be listed",
+                    "transport": "stdio",
+                    "enabled": False,
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    skills_dir = tmp_path / "skills"
+    (skills_dir / "inactive-skill").mkdir(parents=True)
+    (skills_dir / "inactive-skill" / "SKILL.md").write_text(
+        "---\nname: Inactive Skill\ndescription: Unused\n---\nBody\n",
+        encoding="utf-8",
+    )
+
+    cluster = ClusterState(SplitchConfig())
+    cluster.nodes["pc"] = NodeStatus(
+        node_id="pc",
+        display_name="PC",
+        role="gpu",
+        agent_url="http://127.0.0.1:8090",
+        engine_url="http://127.0.0.1:8081",
+        online=True,
+        telemetry=NodeTelemetry(
+            node_id="pc",
+            role="gpu",
+            platform="linux",
+            timestamp=1.0,
+            tools_enabled=True,
+            workspace_root="/srv/repos/app/",
+            cmd_sandbox="bwrap",
+        ),
+    )
+    store = ChatStore(tmp_path / "chats.db")
+    conv = store.create_conversation(
+        ConversationCreate(
+            model="auto",
+            tools_enabled=True,
+            exec_node="pc",
+            workspace_subpath="/packages/api/",
+        )
+    )
+    _, turn = asyncio.run(
+        prepare_chat_turn(
+            conv=conv,
+            cluster=cluster,
+            store=store,
+            data_dir=tmp_path,
+            skills_dir=skills_dir,
+            scopes_file=tmp_path / "scopes.json",
+            media_service=None,
+        )
+    )
+    sys_prompt = turn.openai_msgs[0]["content"]
+    assert "<workspace_environment>" in sys_prompt
+    assert "</workspace_environment>" in sys_prompt
+    assert "node=pc, workspace_root=/srv/repos/app, cwd=/srv/repos/app/packages/api" in sys_prompt
+    assert "outbound network disabled" in sys_prompt
+    assert "timeout_s" in sys_prompt and "180" in sys_prompt
+    assert "Strict grounding:" in sys_prompt
+    assert "Installed-but-Inactive MCP Servers" not in sys_prompt
+    assert "Installed-but-Inactive Skills" not in sys_prompt
+    assert "inactive-mcp" not in sys_prompt
+    assert "inactive-skill" not in sys_prompt
+
+
+def test_load_selected_skills_progressive_budgeting(tmp_path: Path) -> None:
+    from backend.router.chat_context import load_selected_skills
+
+    skills_dir = tmp_path / "skills"
+    inv_dir = skills_dir / "invoked-skill"
+    inv_dir.mkdir(parents=True)
+    (inv_dir / "SKILL.md").write_text("I" * 8500, encoding="utf-8")
+
+    skill_ids = ["invoked-skill"]
+    for idx in range(1, 8):
+        sdir = skills_dir / f"bg-{idx}"
+        sdir.mkdir(parents=True)
+        (sdir / "SKILL.md").write_text(f"B{idx}_" + ("X" * 2000), encoding="utf-8")
+        skill_ids.append(f"bg-{idx}")
+
+    out = load_selected_skills(skills_dir, skill_ids, invoked_ids={"invoked-skill"})
+    assert '<skill id="invoked-skill" invoked="true">' in out
+    assert "I" * 6000 in out
+    assert "I" * 6001 not in out
+
+    # Background skills: 1,200 chars each, 6,000 chars total -> bg-1..bg-5 fit, bg-6..bg-7 dropped
+    for idx in range(1, 6):
+        assert f'<skill id="bg-{idx}">' in out
+        assert f"B{idx}_" + ("X" * 1190) in out
+        assert f"B{idx}_" + ("X" * 1200) not in out
+    assert '<skill id="bg-6">' not in out
+    assert '<skill id="bg-7">' not in out
+
+
+def test_alternating_loop_guard_trips_and_strips_tool_call_xml(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    captured_reqs: list[dict[str, Any]] = []
+    # Round 1: list_dir(".") -> ok
+    # Round 2: list_dir(".") -> [LOOP GUARD] (#1)
+    # Round 3: read_file("note.txt") -> ok (resets consecutive_loop_guards=0, total_loop_guard_rounds stays 1)
+    # Round 4: list_dir(".") -> [LOOP GUARD] (#2 -> total_loop_guard_rounds >= 2 trips disable_tools_next_round)
+    # Round 5: tools stripped + system wrap-up note; model leaks <tool_call> XML + plain text
+    planned_calls: list[tuple[str, str]] = [
+        ("list_dir", '{"path": "."}'),
+        ("list_dir", '{"path": "."}'),
+        ("read_file", '{"path": "note.txt"}'),
+        ("list_dir", '{"path": "."}'),
+    ]
+
+    class _AlternatingLoopHandler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            captured_reqs.append(body)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+
+            if body.get("tools") and planned_calls:
+                name, args = planned_calls.pop(0)
+                chunk = {
+                    "choices": [
+                        {
+                            "index": 0,
+                            "delta": {
+                                "tool_calls": [
+                                    {
+                                        "index": 0,
+                                        "id": f"call_{len(captured_reqs)}",
+                                        "type": "function",
+                                        "function": {"name": name, "arguments": args},
+                                    }
+                                ]
+                            },
+                            "finish_reason": "tool_calls",
+                        }
+                    ]
+                }
+            else:
+                chunk = {
+                    "choices": [
+                        {
+                            "index": 0,
+                            "delta": {
+                                "content": (
+                                    "<tool_call>{\"name\":\"list_dir\",\"arguments\":{\"path\":\".\"}}</tool_call>\n"
+                                    "Final summary based on note.txt."
+                                )
+                            },
+                            "finish_reason": "stop",
+                        }
+                    ]
+                }
+            self.wfile.write(f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n".encode())
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    ws_dir = tmp_path / "ws"
+    ws_dir.mkdir()
+    (ws_dir / "note.txt").write_text("hello from note\n", encoding="utf-8")
+    monkeypatch.setattr(agent_main, "WORKSPACE_ROOT", str(ws_dir))
+    monkeypatch.setattr(agent_main, "ENABLE_TOOLS", True)
+    monkeypatch.setattr(agent_main, "AGENT_TOKEN", "")
+    monkeypatch.setattr(agent_main, "ROUTER_PUBLIC_KEY", None)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _AlternatingLoopHandler)
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    try:
+        host, port = srv.server_address
+        cfg = SplitchConfig()
+        cfg.router.max_agent_steps = 8
+        cluster = ClusterState(cfg)
+        cluster._proxy_client = httpx.AsyncClient()
+        cluster.nodes["pc"] = NodeStatus(
+            node_id="pc",
+            display_name="PC",
+            role="gpu",
+            agent_url="http://127.0.0.1:8090",
+            engine_url=f"http://{host}:{port}",
+            online=True,
+            telemetry=NodeTelemetry(
+                node_id="pc",
+                role="gpu",
+                platform="linux",
+                timestamp=1.0,
+                engine="llama-server",
+                engine_healthy=True,
+                tools_enabled=True,
+                models=[LoadedModel(id="qwen3.8", status="loaded")],
+            ),
+        )
+        cluster.aliases["heavy"] = AliasConfig(
+            alias="heavy", primary_node="pc", primary_model="qwen3.8"
+        )
+        app = FastAPI()
+        app.include_router(build_chat_router(cluster, tmp_path, tmp_path / "skills"))
+
+        orig_async_client = httpx.AsyncClient
+
+        class _RoutingClient(orig_async_client):
+            def __init__(self, *args: Any, **kwargs: Any) -> None:
+                super().__init__(*args, **kwargs)
+                self._agent_client = orig_async_client(
+                    transport=httpx.ASGITransport(app=agent_main.app),
+                    base_url="http://127.0.0.1:8090",
+                )
+
+            async def post(self, url: Any, *args: Any, **kwargs: Any) -> httpx.Response:
+                if str(url).startswith("http://127.0.0.1:8090"):
+                    path = str(url).removeprefix("http://127.0.0.1:8090")
+                    return await self._agent_client.post(path, *args, **kwargs)
+                return await super().post(url, *args, **kwargs)
+
+        monkeypatch.setattr(httpx, "AsyncClient", _RoutingClient)
+
+        with TestClient(app) as tc:
+            conv = tc.post(
+                "/api/chat/conversations",
+                json={"model": "heavy", "tools_enabled": True, "auto_approve": True},
+            ).json()
+            res = tc.post(
+                f"/api/chat/conversations/{conv['id']}/send",
+                json={"content": "Inspect workspace"},
+            )
+            assert res.status_code == 200
+            events = _parse_sse_events(res.text)
+            done_events = [data for ev, data in events if ev == "done"]
+            assert len(done_events) == 1
+            done_msg = done_events[0]["message"]
+            assert "<tool_call>" not in done_msg["content"]
+            assert done_msg["content"] == "Final summary based on note.txt."
+
+            msgs = tc.get(f"/api/chat/conversations/{conv['id']}/messages").json()
+            assert "<tool_call>" not in msgs[-1]["content"]
+            assert msgs[-1]["content"] == "Final summary based on note.txt."
+
+        assert len(captured_reqs) == 5
+        final_req = captured_reqs[-1]
+        assert "tools" not in final_req
+        assert final_req["messages"][-1]["role"] == "system"
+        assert "Tool calling is disabled for this final response" in final_req["messages"][-1]["content"]
+        assert "<tool_call>" in final_req["messages"][-1]["content"]
     finally:
         srv.shutdown()
         srv.server_close()

@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import json
 import os
+import re
 import time
 import uuid
 from collections.abc import AsyncGenerator
@@ -142,6 +143,7 @@ async def stream_chat_events(
     seen_tool_calls: dict[str, int] = {}
     seen_file_memories: set[str] = set()
     consecutive_loop_guards = 0
+    total_loop_guard_rounds = 0
     disable_tools_next_round = False
     turn_read_local = False
     blocked_count = 0
@@ -177,8 +179,22 @@ async def stream_chat_events(
                 )
             if req.enable_thinking is not None:
                 req_body["chat_template_kwargs"] = {"enable_thinking": req.enable_thinking}
+            round_messages = openai_msgs
             if tools_payload and not disable_tools_next_round:
                 req_body["tools"] = tools_payload
+            elif disable_tools_next_round:
+                round_messages = [
+                    *openai_msgs,
+                    {
+                        "role": "system",
+                        "content": (
+                            "Tool calling is disabled for this final response. Do NOT emit "
+                            "<tool_call> tags or XML; provide a concise plain-text answer "
+                            "based only on the tool results already observed."
+                        ),
+                    },
+                ]
+                req_body["messages"] = round_messages
 
             exclude_nodes: set[str] = set()
             max_failovers = max(2, len(cluster.nodes) + 1)
@@ -571,11 +587,20 @@ async def stream_chat_events(
                 assistant_meta["max_rounds_reached"] = True
                 assistant_meta["steps_used"] = max_rounds
                 assistant_meta["max_steps"] = max_rounds
+            raw_content = "".join(content_buf)
+            if disable_tools_next_round and "<tool_call>" in raw_content:
+                raw_content = re.sub(
+                    r"<tool_call>[\s\S]*?(?:</tool_call>|$)",
+                    "",
+                    raw_content,
+                ).strip()
+                if not raw_content:
+                    raw_content = "Stopped repeating blocked tool calls. See observed tool results above."
             asst_msg = ChatMessageRecord(
                 id=uuid.uuid4().hex[:12],
                 conversation_id=conv_id,
                 role="assistant",
-                content="".join(content_buf),
+                content=raw_content,
                 reasoning="".join(reasoning_buf),
                 tool_calls=assembled_tools,
                 meta=assistant_meta,
@@ -850,7 +875,8 @@ async def stream_chat_events(
 
             if round_hit_loop_guard:
                 consecutive_loop_guards += 1
-                if consecutive_loop_guards >= 2:
+                total_loop_guard_rounds += 1
+                if consecutive_loop_guards >= 2 or total_loop_guard_rounds >= 2:
                     disable_tools_next_round = True
             else:
                 consecutive_loop_guards = 0

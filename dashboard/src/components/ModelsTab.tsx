@@ -58,6 +58,7 @@ export function ModelsTab({
   const [loadingFiles, setLoadingFiles] = useState(false);
   const [startingPulls, setStartingPulls] = useState<Record<string, boolean>>({});
   const [downloadsOpen, setDownloadsOpen] = useState(true);
+  const [selectedModels, setSelectedModels] = useState<Record<string, boolean>>({});
   const [dismissedDownloads, setDismissedDownloads] = useState<Record<string, boolean>>({});
   const [downloadNotice, setDownloadNotice] = useState("");
   const prevActiveIdsRef = useRef<Set<string>>(new Set());
@@ -396,9 +397,107 @@ export function ModelsTab({
             const body = await res.json().catch(() => ({}));
             throw new Error(body.detail || `HTTP ${res.status}`);
           }
+          setSelectedModels((prev) => {
+            const next = { ...prev };
+            delete next[`${nodeId}\0${filename}`];
+            return next;
+          });
           await fetchInventory();
         } catch (err) {
           onError(err instanceof Error ? err.message : "Delete failed");
+        }
+      }
+    });
+  };
+
+  const managedInventoryEntries = useMemo(
+    () =>
+      inventory.flatMap((inv) =>
+        inv.files
+          .filter((f) => f.managed)
+          .map((f) => ({
+            key: `${inv.node_id}\0${f.filename}`,
+            nodeId: inv.node_id,
+            filename: f.filename,
+            sizeGb: f.size_gb
+          }))
+      ),
+    [inventory]
+  );
+
+  const selectedEntries = useMemo(
+    () => managedInventoryEntries.filter((e) => selectedModels[e.key]),
+    [managedInventoryEntries, selectedModels]
+  );
+
+  const selectedTotalGb = useMemo(
+    () => Math.round(selectedEntries.reduce((acc, e) => acc + e.sizeGb, 0) * 100) / 100,
+    [selectedEntries]
+  );
+
+  const allManagedSelected =
+    managedInventoryEntries.length > 0 &&
+    selectedEntries.length === managedInventoryEntries.length;
+
+  const toggleSelectAllManaged = () => {
+    if (allManagedSelected) {
+      setSelectedModels({});
+    } else {
+      const next: Record<string, boolean> = {};
+      for (const e of managedInventoryEntries) {
+        next[e.key] = true;
+      }
+      setSelectedModels(next);
+    }
+  };
+
+  const bulkDeleteSelected = () => {
+    if (selectedEntries.length === 0) return;
+    const count = selectedEntries.length;
+    onConfirm({
+      title: `Delete ${count} selected model${count === 1 ? "" : "s"}?`,
+      message: `Permanently delete ${count} managed model${count === 1 ? "" : "s"} (${selectedTotalGb} GB) from disk? This cannot be undone.`,
+      confirmLabel: `Delete ${count}`,
+      danger: true,
+      onConfirm: async () => {
+        try {
+          const byNode = new Map<string, string[]>();
+          for (const e of selectedEntries) {
+            const list = byNode.get(e.nodeId) ?? [];
+            list.push(e.filename);
+            byNode.set(e.nodeId, list);
+          }
+          const errs: string[] = [];
+          for (const [nodeId, filenames] of byNode.entries()) {
+            const res = await fetch(
+              `/api/models/${encodeURIComponent(nodeId)}/bulk-delete`,
+              {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ filenames })
+              }
+            );
+            if (!res.ok) {
+              const body = await res.json().catch(() => ({}));
+              errs.push(`${nodeId}: ${body.detail || `HTTP ${res.status}`}`);
+            } else {
+              const body = (await res.json().catch(() => ({}))) as {
+                errors?: Record<string, string>;
+              };
+              if (body.errors && Object.keys(body.errors).length > 0) {
+                for (const [fn, msg] of Object.entries(body.errors)) {
+                  errs.push(`${nodeId}/${fn}: ${msg}`);
+                }
+              }
+            }
+          }
+          setSelectedModels({});
+          await fetchInventory();
+          if (errs.length > 0) {
+            onError(errs.join("; "));
+          }
+        } catch (err) {
+          onError(err instanceof Error ? err.message : "Bulk delete failed");
         }
       }
     });
@@ -609,10 +708,59 @@ export function ModelsTab({
           </button>
         </div>
 
+        {selectedEntries.length > 0 && (
+          <div
+            className="bulk-action-bar"
+            role="region"
+            aria-label="Selected models actions"
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: "0.75rem",
+              padding: "0.45rem 0.75rem",
+              marginBottom: "0.5rem",
+              border: "1px solid var(--border)",
+              borderRadius: "8px",
+              background: "var(--surface-2)"
+            }}
+          >
+            <span style={{ fontSize: "0.82rem" }}>
+              <strong>{selectedEntries.length}</strong> selected ·{" "}
+              <span className="muted">{selectedTotalGb} GB</span>
+            </span>
+            <div className="row-actions">
+              <button
+                type="button"
+                className="btn btn--sm btn--danger"
+                onClick={bulkDeleteSelected}
+              >
+                <Trash2 size={12} aria-hidden="true" /> Delete Selected ({selectedEntries.length})
+              </button>
+              <button
+                type="button"
+                className="btn btn--sm"
+                onClick={() => setSelectedModels({})}
+              >
+                Clear
+              </button>
+            </div>
+          </div>
+        )}
+
         <div tabIndex={0} role="region" aria-labelledby={invCaptionId} className="table-wrapper">
           <table className="data-table inventory-table">
             <thead>
               <tr>
+                <th scope="col" style={{ width: "2rem" }}>
+                  <input
+                    type="checkbox"
+                    aria-label="Select all managed models"
+                    checked={allManagedSelected}
+                    disabled={managedInventoryEntries.length === 0}
+                    onChange={toggleSelectAllManaged}
+                  />
+                </th>
                 <th scope="col">Node</th>
                 <th scope="col">Filename</th>
                 <th scope="col">Engine</th>
@@ -644,14 +792,54 @@ export function ModelsTab({
                         : invNode?.telemetry?.strata_installed
                           ? "llama.cpp / Strata"
                           : "llama.cpp";
+                  const caps =
+                    f.capabilities && f.capabilities.length > 0
+                      ? f.capabilities
+                      : (engineModel?.capabilities ?? []);
+                  const selKey = `${inv.node_id}\0${f.filename}`;
 
                   return (
                     <tr key={`${inv.node_id}:${f.path}`}>
+                      <td>
+                        {f.managed ? (
+                          <input
+                            type="checkbox"
+                            aria-label={`Select ${f.filename} on ${inv.node_id}`}
+                            checked={Boolean(selectedModels[selKey])}
+                            onChange={(e) =>
+                              setSelectedModels((prev) => ({
+                                ...prev,
+                                [selKey]: e.target.checked
+                              }))
+                            }
+                          />
+                        ) : (
+                          <span className="muted" title="Read-only HF cache">—</span>
+                        )}
+                      </td>
                       <th scope="row">
                         <span className="node-tag">{inv.node_id}</span>
                       </th>
                       <td>
                         <code>{f.filename}</code>
+                        {caps.length > 0 && (
+                          <span className="repo-slice__badges" style={{ marginLeft: "0.4rem" }}>
+                            {caps.slice(0, 4).map((cap) => (
+                              <span
+                                key={cap}
+                                className={`pill ${
+                                  cap === "vision"
+                                    ? "pill--accent"
+                                    : cap === "uncen"
+                                      ? "pill--warn"
+                                      : ""
+                                }`}
+                              >
+                                {cap}
+                              </span>
+                            ))}
+                          </span>
+                        )}
                         {(f.shard_count ?? 1) > 1 && (
                           <span
                             className={`pill ${f.incomplete_shards ? "pill--warn" : ""}`}
@@ -758,7 +946,7 @@ export function ModelsTab({
               )}
               {inventory.every((inv) => inv.files.length === 0) && (
                 <tr>
-                  <td colSpan={7} className="muted empty-cell">
+                  <td colSpan={8} className="muted empty-cell">
                     No models on disk.
                   </td>
                 </tr>

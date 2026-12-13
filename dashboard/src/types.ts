@@ -18,6 +18,7 @@ export type GpuVendor = "nvidia" | "amd" | "intel" | "apple" | "other";
 export interface LoadedModel {
   id: string;
   status: "loaded" | "loading" | "unloaded";
+  capabilities?: string[];
 }
 
 export interface GpuProcess {
@@ -213,6 +214,7 @@ export interface LocalModelFile {
   shards_present?: number;
   incomplete_shards?: boolean;
   shard_files?: string[];
+  capabilities?: string[];
 }
 
 export interface DownloadJob {

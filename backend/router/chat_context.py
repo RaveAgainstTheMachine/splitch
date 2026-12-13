@@ -308,15 +308,31 @@ def resolve_effective_extensions(
     return eff_skills, eff_mcps
 
 
-def load_selected_skills(skills_dir: Path, skill_ids: list[str]) -> str:
+def load_selected_skills(
+    skills_dir: Path,
+    skill_ids: list[str],
+    *,
+    invoked_ids: set[str] | None = None,
+) -> str:
     if not skill_ids or not skills_dir.exists():
         return ""
+    invoked = invoked_ids or set()
     blocks: list[str] = []
+    bg_chars = 0
+    bg_budget = 6000
     for sid in skill_ids:
         md = (skills_dir / sid / "SKILL.md").resolve()
         if md.is_relative_to(skills_dir.resolve()) and md.is_file():
             with contextlib.suppress(OSError):
-                blocks.append(f'<skill id="{sid}">\n{md.read_text(encoding="utf-8")[:8000]}\n</skill>')
+                raw = md.read_text(encoding="utf-8")
+                if sid in invoked:
+                    blocks.append(f'<skill id="{sid}" invoked="true">\n{raw[:6000]}\n</skill>')
+                else:
+                    if bg_chars >= bg_budget:
+                        continue
+                    excerpt = raw[:1200]
+                    bg_chars += len(excerpt)
+                    blocks.append(f'<skill id="{sid}">\n{excerpt}\n</skill>')
     return "\n\n".join(blocks)
 
 
@@ -959,7 +975,12 @@ async def prepare_chat_turn(
                 if clean_sid not in eff_skills:
                     eff_skills.append(clean_sid)
 
-    skills_text = await asyncio.to_thread(load_selected_skills, skills_dir, eff_skills)
+    skills_text = await asyncio.to_thread(
+        load_selected_skills,
+        skills_dir,
+        eff_skills,
+        invoked_ids=set(invoked_valid),
+    )
     if skills_text:
         sys_parts.append(f"Active Skills:\n{skills_text}")
     if invoked_valid:
@@ -1106,7 +1127,6 @@ async def prepare_chat_turn(
                 )
 
     mcp_map = await asyncio.to_thread(load_mcp_configs, data_dir, eff_mcps)
-    all_installed_mcps = await asyncio.to_thread(load_all_mcp_configs, data_dir)
     tools_payload: list[dict[str, Any]] = []
     mcp_tools_only: list[dict[str, Any]] = []
     active_mcp_lines: list[str] = []
@@ -1129,14 +1149,24 @@ async def prepare_chat_turn(
         tools_payload.extend(SKILL_DISCOVERY_TOOLS_SCHEMA)
         if exec_node is not None and exec_node.telemetry is not None:
             sb = exec_node.telemetry.cmd_sandbox
-            ws = exec_node.telemetry.workspace_root
-            if sb in ("bwrap", "seatbelt"):
-                sys_parts.append(
-                    f"Workspace Execution Environment (`{exec_node.node_id}`): "
-                    f"root=`{ws or '.'}`, `run_command` sandbox=`{sb}` "
-                    "(outbound network disabled and `$HOME` masked — do not run `uvx`/`pip`/`curl` "
-                    "or probe `~/.local/bin` inside `run_command`)."
-                )
+            ws = (exec_node.telemetry.workspace_root or ".").rstrip("/\\") or "."
+            sub = active_conv.workspace_subpath.strip().strip("/\\")
+            cwd_str = f"{ws}/{sub}" if sub else ws
+            sb_note = (
+                f"`run_command` sandbox=`{sb}` (outbound network disabled and `$HOME` masked — "
+                "do not run `uvx`/`pip`/`npm install`/`curl` or probe `~/.local/bin` inside `run_command`)."
+                if sb in ("bwrap", "seatbelt")
+                else f"`run_command` sandbox=`{sb}`."
+            )
+            sys_parts.append(
+                "<workspace_environment>\n"
+                f"node={exec_node.node_id}, workspace_root={ws}, cwd={cwd_str}\n"
+                "Use relative paths (e.g. `.`, `backend/...`, `dashboard/...`) in workspace tools and `run_command`.\n"
+                f"{sb_note}\n"
+                "`run_command` defaults to 20s timeout; pass `timeout_s` (up to 180) for test/build commands.\n"
+                "Strict grounding: Never invent test counts, file contents, or tool outputs not directly observed.\n"
+                "</workspace_environment>"
+            )
         for srv in mcp_map.values():
             srv_tools = await fetch_mcp_tools(
                 srv,
@@ -1156,32 +1186,14 @@ async def prepare_chat_turn(
                 f"- `{srv.id}` ({srv.name}): {srv.description or 'MCP server'}"
                 + (f" — tools: {', '.join(t_names[:8])}" if t_names else " — (0 tools discovered)")
             )
-        inactive_mcps = [s for s in all_installed_mcps if s.id not in mcp_map]
         mcp_ctx_lines: list[str] = []
         if active_mcp_lines:
             mcp_ctx_lines.append(
-                "Enabled MCP Servers (use `mcp__<id>__<tool>` directly):\n" + "\n".join(active_mcp_lines)
-            )
-        if inactive_mcps:
-            mcp_ctx_lines.append(
-                "Installed-but-Inactive MCP Servers (not enabled in this chat): "
-                + ", ".join(f"`{s.id}` ({s.name})" for s in inactive_mcps[:12])
+                "Enabled MCP Servers (call `mcp__<id>__<tool>` directly):\n" + "\n".join(active_mcp_lines)
             )
         mcp_ctx_lines.append(
-            "If a task would benefit from an inactive or uninstalled MCP integration, call "
-            "`suggest_mcp(query, reason)` to search local + registry MCPs and surface a 1-click recommendation card."
-        )
-        all_installed_skills = await asyncio.to_thread(scan_installed_skills, skills_dir)
-        active_skill_set = set(eff_skills)
-        inactive_skills = [s for s in all_installed_skills if s.id not in active_skill_set]
-        if inactive_skills:
-            mcp_ctx_lines.append(
-                "Installed-but-Inactive Skills (not enabled in this chat): "
-                + ", ".join(f"`{s.id}` ({s.name})" for s in inactive_skills[:12])
-            )
-        mcp_ctx_lines.append(
-            "If a task would benefit from an inactive or uninstalled workflow skill, call "
-            "`suggest_skill(query, reason)` to search local + skills.sh skills and surface a 1-click recommendation card."
+            "Only call tools listed in your active tool schemas. If a task needs an unavailable MCP or skill, "
+            "call `suggest_mcp(query, reason)` or `suggest_skill(query, reason)` instead of guessing tool names."
         )
         sys_parts.append("\n".join(mcp_ctx_lines))
     if active_conv.tools_enabled:

@@ -653,8 +653,8 @@ def test_discovery_tool_and_prepare_chat_turn(
         assert '<skill id="beta-skill">' in sys_msg
         assert "../escape" not in sys_msg
         assert "<conversation_summary>\n- Prior goal: refactor\n</conversation_summary>" in sys_msg
-        assert "gamma-skill" in sys_msg  # listed under Installed-but-Inactive Skills
-        assert "docs-search" in sys_msg  # listed under Installed-but-Inactive MCP Servers
+        assert "gamma-skill" not in sys_msg  # inactive skills not poisoned into prompt
+        assert "docs-search" not in sys_msg  # inactive MCPs not poisoned into prompt
         assert "Swarm orchestration is enabled." in sys_msg
         assert "Web search is enabled." in sys_msg
 

@@ -11,6 +11,7 @@ from pathlib import Path
 
 import httpx
 
+from backend.shared.model_capabilities import infer_model_capabilities
 from backend.shared.models import EngineKind, LoadedModel, MediaEngineKind
 
 logger = logging.getLogger("splitch.agent")
@@ -53,7 +54,14 @@ def _normalize_models(payload: dict) -> list[LoadedModel]:
             val = raw_status.lower()
             if val in ("loaded", "loading", "unloaded"):
                 status_val = val
-        models.append(LoadedModel(id=str(item["id"]), status=status_val))  # type: ignore[arg-type]
+        mid = str(item["id"])
+        models.append(
+            LoadedModel(
+                id=mid,
+                status=status_val,  # type: ignore[arg-type]
+                capabilities=infer_model_capabilities(mid),
+            )
+        )
     return models
 
 
@@ -68,7 +76,13 @@ def _normalize_ollama_models(tags_payload: dict, ps_payload: dict | None = None)
         if not isinstance(item, dict) or not item.get("name"):
             continue
         mid = str(item["name"])
-        models.append(LoadedModel(id=mid, status="loaded" if mid in running else "unloaded"))
+        models.append(
+            LoadedModel(
+                id=mid,
+                status="loaded" if mid in running else "unloaded",
+                capabilities=infer_model_capabilities(mid),
+            )
+        )
     return models
 
 
@@ -183,7 +197,17 @@ async def _probe_strata_sidecar(
         if hr.status_code == 200:
             hb = hr.json()
             active = str(hb.get("model") or hb.get("active_model") or "") if isinstance(hb, dict) else ""
-            models = [LoadedModel(id=active, status="loaded")] if active else []
+            models = (
+                [
+                    LoadedModel(
+                        id=active,
+                        status="loaded",
+                        capabilities=infer_model_capabilities(active),
+                    )
+                ]
+                if active
+                else []
+            )
             return True, active, models
     except (httpx.HTTPError, ValueError):
         pass

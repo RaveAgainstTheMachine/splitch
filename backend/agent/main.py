@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hmac
+import json
 import logging
 import os
 import platform
@@ -29,6 +30,7 @@ import httpx
 import psutil
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
 
 from backend.agent.downloads import (
     DownloadSpeedTracker as _DownloadSpeedTracker,  # noqa: F401
@@ -154,6 +156,7 @@ from backend.shared.mcp_stdio import (
     run_stdio_mcp_call,
     run_stdio_mcp_list_tools,
 )
+from backend.shared.model_capabilities import infer_model_capabilities, is_mmproj_filename
 from backend.shared.models import (
     AgentMcpExecRequest,
     AgentMcpExecResponse,
@@ -253,7 +256,20 @@ STRATA_PORT = int(os.getenv("SPLITCH_STRATA_PORT", "8085"))
 STRATA_URL = os.getenv("SPLITCH_STRATA_URL", f"http://127.0.0.1:{STRATA_PORT}").rstrip("/")
 JEVERATION_PORT = int(os.getenv("SPLITCH_JEVERATION_PORT", "8084"))
 MEDIA_URL = os.getenv("SPLITCH_MEDIA_URL", "").strip().rstrip("/")
-STORAGE_PATH = os.getenv("SPLITCH_STORAGE_PATH", str(default_data_root() / "models"))
+def _default_storage_path() -> str:
+    env_val = os.getenv("SPLITCH_STORAGE_PATH", "").strip()
+    if env_val:
+        return env_val
+    meta_file = default_data_root() / "install_meta.json"
+    if meta_file.is_file():
+        with contextlib.suppress(OSError, ValueError):
+            meta = json.loads(meta_file.read_text(encoding="utf-8"))
+            if isinstance(meta, dict) and str(meta.get("storage_path") or "").strip():
+                return str(meta["storage_path"]).strip()
+    return str(default_data_root() / "models")
+
+
+STORAGE_PATH = _default_storage_path()
 WORKSPACE_ROOT = os.getenv("SPLITCH_WORKSPACE_ROOT", str(Path.home()))
 EXTRA_MODEL_DIRS = [
     p.strip()
@@ -333,6 +349,11 @@ _GGUF_SHARD_RE = re.compile(
 
 def _collapse_gguf_shards(raw_entries: list[tuple[Path, float, bool]]) -> list[LocalModelFile]:
     files: list[LocalModelFile] = []
+    mmproj_dirs = {
+        str(entry.parent)
+        for entry, _, _ in raw_entries
+        if is_mmproj_filename(entry.name)
+    }
     shard_groups: dict[tuple[str, str, int, bool], list[tuple[int, Path, float]]] = {}
     for entry, size_gb, managed in raw_entries:
         m = _GGUF_SHARD_RE.match(entry.name)
@@ -343,9 +364,14 @@ def _collapse_gguf_shards(raw_entries: list[tuple[Path, float, bool]]) -> list[L
                 key = (str(entry.parent), m.group("prefix").lower(), total_shards, managed)
                 shard_groups.setdefault(key, []).append((idx, entry, size_gb))
                 continue
+        has_mmproj = str(entry.parent) in mmproj_dirs and not is_mmproj_filename(entry.name)
         files.append(
             LocalModelFile(
-                filename=entry.name, path=str(entry), size_gb=size_gb, managed=managed
+                filename=entry.name,
+                path=str(entry),
+                size_gb=size_gb,
+                managed=managed,
+                capabilities=infer_model_capabilities(entry.name, has_mmproj=has_mmproj),
             )
         )
     for (_parent, _prefix_lo, total_shards, managed), parts in shard_groups.items():
@@ -353,6 +379,7 @@ def _collapse_gguf_shards(raw_entries: list[tuple[Path, float, bool]]) -> list[L
         primary = parts[0][1]
         has_first = parts[0][0] == 1
         present = len(parts)
+        has_mmproj = str(primary.parent) in mmproj_dirs
         files.append(
             LocalModelFile(
                 filename=primary.name,
@@ -363,6 +390,7 @@ def _collapse_gguf_shards(raw_entries: list[tuple[Path, float, bool]]) -> list[L
                 shards_present=present,
                 incomplete_shards=(present != total_shards or not has_first),
                 shard_files=[p.name for _, p, _ in parts],
+                capabilities=infer_model_capabilities(primary.name, has_mmproj=has_mmproj),
             )
         )
     files.sort(key=lambda f: f.filename.lower())
@@ -707,6 +735,9 @@ def _scan_local_mlx_models() -> list[LocalModelFile]:
             if child.is_file():
                 with contextlib.suppress(OSError):
                     total_bytes += child.stat().st_size
+        has_vision_cfg = (entry / "preprocessor_config.json").is_file() or (
+            entry / "video_preprocessor_config.json"
+        ).is_file()
         files.append(
             LocalModelFile(
                 filename=entry.name,
@@ -714,6 +745,7 @@ def _scan_local_mlx_models() -> list[LocalModelFile]:
                 size_gb=round(total_bytes / (1024**3), 2),
                 managed=True,
                 format="mlx",
+                capabilities=infer_model_capabilities(entry.name, has_mmproj=has_vision_cfg),
             )
         )
     return files
@@ -931,8 +963,11 @@ app.include_router(
 )
 
 
-@app.delete("/files/models/{filename}")
-async def delete_model_file(filename: str) -> dict:
+class BulkDeleteModelsRequest(BaseModel):
+    filenames: list[str] = Field(default_factory=list)
+
+
+async def _delete_single_model_file(filename: str, *, refresh_index: bool = True) -> dict:
     if Path(filename).name != filename or ".." in filename:
         raise HTTPException(status_code=400, detail="Invalid model filename")
     root = Path(STORAGE_PATH).resolve()
@@ -958,12 +993,14 @@ async def delete_model_file(filename: str) -> dict:
             for p in siblings or [target]:
                 await asyncio.to_thread(p.unlink)
                 deleted_names.append(p.name)
-            state.schedule_poll(_refresh_engine_model_index)
+            if refresh_index:
+                state.schedule_poll(_refresh_engine_model_index)
             return {"ok": True, "deleted": filename, "deleted_shards": deleted_names}
         if not target.exists():
             raise HTTPException(status_code=404, detail="Model file not found")
         await asyncio.to_thread(target.unlink)
-        state.schedule_poll(_refresh_engine_model_index)
+        if refresh_index:
+            state.schedule_poll(_refresh_engine_model_index)
         return {"ok": True, "deleted": filename}
 
     mlx_root = (root / "mlx").resolve()
@@ -973,8 +1010,42 @@ async def delete_model_file(filename: str) -> dict:
     if not mlx_target.is_dir():
         raise HTTPException(status_code=404, detail="Model file or MLX directory not found")
     await asyncio.to_thread(shutil.rmtree, mlx_target)
-    spawn_bg(state.poll_once())
+    if refresh_index:
+        spawn_bg(state.poll_once())
     return {"ok": True, "deleted": filename}
+
+
+@app.delete("/files/models/{filename}")
+async def delete_model_file(filename: str) -> dict:
+    return await _delete_single_model_file(filename, refresh_index=True)
+
+
+@app.post("/files/models/bulk-delete")
+async def bulk_delete_model_files(req: BulkDeleteModelsRequest) -> dict:
+    unique_names = list(dict.fromkeys(n.strip() for n in req.filenames if n.strip()))
+    if not unique_names:
+        raise HTTPException(status_code=400, detail="No filenames provided")
+    deleted: list[str] = []
+    errors: dict[str, str] = {}
+    need_gguf_refresh = False
+    need_mlx_poll = False
+    for fname in unique_names:
+        try:
+            await _delete_single_model_file(fname, refresh_index=False)
+            deleted.append(fname)
+            if fname.lower().endswith(".gguf"):
+                need_gguf_refresh = True
+            else:
+                need_mlx_poll = True
+        except HTTPException as exc:
+            errors[fname] = str(exc.detail)
+        except OSError as exc:
+            errors[fname] = str(exc)
+    if need_gguf_refresh:
+        state.schedule_poll(_refresh_engine_model_index)
+    elif need_mlx_poll:
+        spawn_bg(state.poll_once())
+    return {"ok": len(errors) == 0, "deleted": deleted, "errors": errors}
 
 
 # ── Skills & Client Config Sync ──────────────────────────────────────────────
@@ -1260,11 +1331,19 @@ async def execute_workspace_tool(req: ToolExecRequest, request: Request) -> Tool
     if not cwd.exists() or not cwd.is_dir():
         return ToolExecResponse(ok=False, output=f"Working dir not found: {cwd}", exit_code=1)
 
+    raw_timeout = req.arguments.get("timeout_s")
+    eff_timeout = _CMD_TIMEOUT_S
+    if raw_timeout is not None:
+        try:
+            eff_timeout = max(1.0, min(180.0, float(raw_timeout)))
+        except (TypeError, ValueError):
+            eff_timeout = _CMD_TIMEOUT_S
+
     return await run_sandboxed_shell_command(
         cmd,
         ws_root,
         cwd,
-        timeout_s=_CMD_TIMEOUT_S,
+        timeout_s=eff_timeout,
         sandbox_mode=CMD_SANDBOX,
         allow_net=CMD_SANDBOX_ALLOW_NET,
     )

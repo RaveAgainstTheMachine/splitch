@@ -17,6 +17,7 @@ SPLITCH_BRANCH="${SPLITCH_BRANCH:-main}"
 SPLITCH_DATA_ROOT="${SPLITCH_DATA_ROOT:-$HOME/.local/share/splitch}"
 SPLITCH_HOME="${SPLITCH_HOME:-$SPLITCH_DATA_ROOT/app}"
 SPLITCH_BIN_DIR="${SPLITCH_BIN_DIR:-$HOME/.local/bin}"
+SPLITCH_STORAGE_PATH="${SPLITCH_STORAGE_PATH:-}"
 SPLITCH_PYTHON="${SPLITCH_PYTHON:-3.12}"
 SPLITCH_UV_VERSION="${SPLITCH_UV_VERSION:-0.13.5}"
 SPLITCH_NODE_VERSION="${SPLITCH_NODE_VERSION:-22.14.0}"
@@ -57,6 +58,7 @@ Options:
   --with-media             Also install/update managed stable-diffusion.cpp (`sd-server`) for image/video gen
   --dir <path>             Target installation directory (default: ~/.local/share/splitch/app)
   --bin-dir <path>         Directory for global `splitch` & `llama-server` shims (default: ~/.local/bin)
+  --models-dir <path>      Directory for model storage (`SPLITCH_STORAGE_PATH`, default: ~/.local/share/splitch/models)
   --repo <url>             Git repository URL to clone/update from
   --branch <name>          Git branch or ref to track (default: main)
   --python <version>       Python version managed via uv (default: 3.12)
@@ -66,7 +68,7 @@ Options:
 
 Environment overrides:
   SPLITCH_REPO, SPLITCH_BRANCH, SPLITCH_HOME, SPLITCH_DATA_ROOT, SPLITCH_BIN_DIR,
-  SPLITCH_PYTHON, SPLITCH_ENGINE, SPLITCH_ENGINE_BACKEND, SPLITCH_AGENT_ONLY=1, SPLITCH_NO_UI_BUILD=1
+  SPLITCH_STORAGE_PATH, SPLITCH_PYTHON, SPLITCH_ENGINE, SPLITCH_ENGINE_BACKEND, SPLITCH_AGENT_ONLY=1, SPLITCH_NO_UI_BUILD=1
 EOF
 }
 
@@ -176,6 +178,7 @@ while [ "$#" -gt 0 ]; do
     --with-media) SPLITCH_WITH_MEDIA=1; shift ;;
     --dir) [ "$#" -ge 2 ] || die "--dir requires a path"; SPLITCH_HOME="$2"; shift 2 ;;
     --bin-dir) [ "$#" -ge 2 ] || die "--bin-dir requires a path"; SPLITCH_BIN_DIR="$2"; shift 2 ;;
+    --models-dir) [ "$#" -ge 2 ] || die "--models-dir requires a path"; SPLITCH_STORAGE_PATH="$2"; shift 2 ;;
     --repo) [ "$#" -ge 2 ] || die "--repo requires a URL"; SPLITCH_REPO="$2"; shift 2 ;;
     --branch) [ "$#" -ge 2 ] || die "--branch requires a name"; SPLITCH_BRANCH="$2"; shift 2 ;;
     --python) [ "$#" -ge 2 ] || die "--python requires a version"; SPLITCH_PYTHON="$2"; shift 2 ;;
@@ -491,11 +494,22 @@ fi
 # ── 6. Install Global `splitch` CLI Shim & Metadata ──────────────────────────
 step_bar 5 "$TOTAL_STEPS" "Installing CLI shim"
 mkdir -p "$SPLITCH_BIN_DIR" "$SPLITCH_DATA_ROOT"
+if [ -n "$SPLITCH_STORAGE_PATH" ]; then
+  mkdir -p "$SPLITCH_STORAGE_PATH"
+fi
 SHIM_PATH="$SPLITCH_BIN_DIR/splitch"
-cat > "$SHIM_PATH" <<EOF
+if [ -n "$SPLITCH_STORAGE_PATH" ]; then
+  cat > "$SHIM_PATH" <<EOF
+#!/usr/bin/env sh
+export SPLITCH_STORAGE_PATH="\${SPLITCH_STORAGE_PATH:-$SPLITCH_STORAGE_PATH}"
+exec "$SPLITCH_HOME/.venv/bin/splitch" "\$@"
+EOF
+else
+  cat > "$SHIM_PATH" <<EOF
 #!/usr/bin/env sh
 exec "$SPLITCH_HOME/.venv/bin/splitch" "\$@"
 EOF
+fi
 chmod +x "$SHIM_PATH"
 ok "Installed global CLI command: $SHIM_PATH"
 
@@ -507,6 +521,7 @@ _META_REPO="$SPLITCH_REPO" \
 _META_BRANCH="$SPLITCH_BRANCH" \
 _META_PYTHON="$SPLITCH_PYTHON" \
 _META_AGENT="$SPLITCH_AGENT_ONLY" \
+_META_STORAGE="$SPLITCH_STORAGE_PATH" \
 "$SPLITCH_HOME/.venv/bin/python" - <<'PY'
 import json, os, time
 from pathlib import Path
@@ -518,6 +533,7 @@ if meta_path.exists():
     except Exception:
         existing = {}
 now = time.time()
+storage_val = os.environ.get("_META_STORAGE", "").strip()
 existing.update({
     "install_dir": os.environ["_META_HOME"],
     "bin_path": os.environ["_META_SHIM"],
@@ -529,6 +545,8 @@ existing.update({
     "installed_at": existing.get("installed_at", now),
     "updated_at": now,
 })
+if storage_val:
+    existing["storage_path"] = storage_val
 meta_path.write_text(json.dumps(existing, indent=2), encoding="utf-8")
 PY
 

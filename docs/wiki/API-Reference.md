@@ -139,6 +139,7 @@ curl -X POST "http://localhost:8080/api/chat/conversations/<conv_id>/compact?kee
 | `GET` | `/api/models/inventory` | Aggregate on-disk GGUF inventory and active download jobs across online nodes. |
 | `POST` | `/api/models/pull` | Start streaming GGUF download on target node (`node_id`, `repo_id`, `filename`). |
 | `DELETE` | `/api/models/{node_id}/{filename}` | Delete a managed GGUF file from a node (auto-refreshes `llama-server` index). |
+| `POST` | `/api/models/{node_id}/bulk-delete` | Bulk-delete multiple managed GGUF/MLX models on a node (`{"filenames": [...]}`). |
 | `GET` | `/api/aliases` | List all configured routing aliases. |
 | `PUT` | `/api/aliases/{alias_name}` | Create or update an alias (hot-reloaded immediately). |
 | `DELETE` | `/api/aliases/{alias_name}` | Delete an alias. |

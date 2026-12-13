@@ -504,14 +504,26 @@ export function ChatTab({
   }, [mcps, effectiveMcpIds]);
 
   const modelOptions = useMemo(() => {
-    const opts: Array<{ value: string; label: string; group: string }> = [
-      { value: "auto", label: "auto", group: "Routing" }
-    ];
+    const opts: Array<{
+      value: string;
+      label: string;
+      group: string;
+      capabilities?: string[];
+    }> = [{ value: "auto", label: "auto", group: "Routing" }];
+    const capLookup = new Map<string, string[]>();
+    for (const n of snapshot?.nodes ?? []) {
+      for (const m of n.telemetry?.models ?? []) {
+        if (m.capabilities && m.capabilities.length > 0) {
+          capLookup.set(`${n.node_id}:${m.id}`, m.capabilities);
+        }
+      }
+    }
     for (const a of snapshot?.aliases ?? []) {
       opts.push({
         value: a.alias,
         label: `${a.alias} → ${a.primary_node}/${a.primary_model}`,
-        group: "Aliases"
+        group: "Aliases",
+        capabilities: capLookup.get(`${a.primary_node}:${a.primary_model}`)
       });
     }
     for (const n of snapshot?.nodes ?? []) {
@@ -519,12 +531,18 @@ export function ChatTab({
         opts.push({
           value: `${n.node_id}/${m.id}`,
           label: `${n.node_id}/${m.id} (${m.status})`,
-          group: n.display_name
+          group: n.display_name,
+          capabilities: m.capabilities
         });
       }
     }
     return opts;
   }, [snapshot]);
+
+  const selectedModelCaps = useMemo(
+    () => modelOptions.find((o) => o.value === effectiveConfig.model)?.capabilities ?? [],
+    [modelOptions, effectiveConfig.model]
+  );
 
   const loadMessages = async (convId: string) => {
     try {
@@ -1468,6 +1486,7 @@ export function ChatTab({
           textareaRef={textareaRef}
           fileInputRef={fileInputRef}
           composerId={composerId}
+          selectedModelCapabilities={selectedModelCaps}
           dragActive={dragActive}
           setDragActive={setDragActive}
           attachedImages={attachedImages}

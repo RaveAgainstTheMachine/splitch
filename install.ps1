@@ -1,4 +1,4 @@
-# Splitch Universal Installer & Updater for Windows (PowerShell)
+﻿# Splitch Universal Installer & Updater for Windows (PowerShell)
 #
 # Install or update in one command:
 #   irm https://raw.githubusercontent.com/RaveAgainstTheMachine/splitch/main/install.ps1 | iex
@@ -31,12 +31,14 @@ param(
     [switch]$YieldOnGaming,
     [string]$YieldGpus = "",
     [switch]$EnableTools,
-    [switch]$NoDesktop
+    [switch]$NoDesktop,
+    [string]$ModelsDir = ""
 )
 
 $ErrorActionPreference = "Stop"
 
 $DataRoot = if ($env:SPLITCH_DATA_ROOT) { $env:SPLITCH_DATA_ROOT } else { Join-Path $env:LOCALAPPDATA "splitch" }
+$StoragePath = if ($ModelsDir) { $ModelsDir } elseif ($env:SPLITCH_STORAGE_PATH) { $env:SPLITCH_STORAGE_PATH } else { "" }
 $AppDir = if ($Dir) { $Dir } elseif ($env:SPLITCH_HOME) { $env:SPLITCH_HOME } else { Join-Path $DataRoot "app" }
 $BinDir = Join-Path $DataRoot "bin"
 $RepoUrl = if ($Repo) { $Repo } elseif ($env:SPLITCH_REPO) { $env:SPLITCH_REPO } else { "https://github.com/RaveAgainstTheMachine/splitch.git" }
@@ -353,9 +355,17 @@ function Test-SmartAppControlEnabled {
 # 6. Install Global `splitch.cmd` Shim & Update User PATH
 Show-StepBar 5 $TotalSteps "Installing CLI shim"
 New-Item -ItemType Directory -Force -Path $BinDir, $DataRoot | Out-Null
+if ($StoragePath) {
+    New-Item -ItemType Directory -Force -Path $StoragePath | Out-Null
+    $env:SPLITCH_STORAGE_PATH = $StoragePath
+}
 $VenvPython = Join-Path $AppDir ".venv\Scripts\python.exe"
 $ShimPath = Join-Path $BinDir "splitch.cmd"
-"@echo off`r`n`"$VenvPython`" -m backend.cli %*`r`n" | Set-Content -Path $ShimPath -Encoding ASCII
+if ($StoragePath) {
+    "@echo off`r`nif not defined SPLITCH_STORAGE_PATH set `"SPLITCH_STORAGE_PATH=$StoragePath`"`r`n`"$VenvPython`" -m backend.cli %*`r`n" | Set-Content -Path $ShimPath -Encoding ASCII
+} else {
+    "@echo off`r`n`"$VenvPython`" -m backend.cli %*`r`n" | Set-Content -Path $ShimPath -Encoding ASCII
+}
 Write-Ok "Installed CLI shim: $ShimPath"
 
 $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
@@ -379,6 +389,9 @@ $Meta = @{
     agent_only   = [bool]$AgentOnly
     installed_at = $NowTs
     updated_at   = $NowTs
+}
+if ($StoragePath) {
+    $Meta["storage_path"] = $StoragePath
 }
 $Meta | ConvertTo-Json -Depth 4 | Set-Content -Path $MetaPath -Encoding UTF8
 

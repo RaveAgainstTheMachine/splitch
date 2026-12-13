@@ -28,6 +28,7 @@ import type {
 export interface ModelOption {
   value: string;
   label: string;
+  capabilities?: string[];
 }
 
 export interface ChatToolbarProps {
@@ -136,6 +137,17 @@ export function ChatToolbar({
             ))}
           </select>
         </label>
+        {(modelOptions.find((o) => o.value === effectiveConfig.model)?.capabilities ?? []).length > 0 && (
+          <span className="repo-slice__badges" aria-label="Selected model capabilities">
+            {(modelOptions.find((o) => o.value === effectiveConfig.model)?.capabilities ?? [])
+              .slice(0, 3)
+              .map((cap) => (
+                <span key={cap} className={`pill ${cap === "uncen" ? "pill--warn" : ""}`}>
+                  {cap}
+                </span>
+              ))}
+          </span>
+        )}
 
         <label htmlFor={execNodeId} className="toolbar-pill">
           <Cpu size={12} aria-hidden="true" className="toolbar-pill__icon" />

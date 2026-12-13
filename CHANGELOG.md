@@ -3,6 +3,20 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.44.0] - 2026-12-13
+
+### Agent Grounding, Model Capability Badges & Model Organization
+- **Chat Agent Harness & Local-Model Grounding (`backend/router/chat_context.py`, `chat_stream_runner.py`, `chat_tool_schemas.py`, `backend/agent/main.py`):**
+  - Always inject `<workspace_environment>` with exact `cwd` (`workspace_root/workspace_subpath`), relative-path guidance, sandbox/network state, `timeout_s` note, and strict non-fabrication grounding.
+  - Removed `Installed-but-Inactive MCP Servers` and `Installed-but-Inactive Skills` lists from system prompts so local models stop hallucinating unavailable tools, and added progressive skill budgeting (`load_selected_skills()` caps invoked skills at 6,000 chars and background skills at 1,200 chars each / 6,000 chars total).
+  - Hardened loop protection (`total_loop_guard_rounds >= 2` trips `disable_tools_next_round` even across alternating tool calls), injected a no-`<tool_call>` wrap-up system instruction, and stripped leaked `<tool_call>...</tool_call>` XML from final responses.
+  - Added bounded optional `timeout_s` (`1–180s`, default `20s`) to `run_command`.
+- **Local Model Capability Badges & Chat Vision Indicator (`backend/shared/model_capabilities.py`, `backend/agent/main.py`, `telemetry_poller.py`, `ModelsTab.tsx`, `ChatToolbar.tsx`, `ChatComposer.tsx`):**
+  - Added `infer_model_capabilities()` (`vision` including companion `mmproj*.gguf` / MLX preprocessor detection, `coder`, `reasoning`, `moe`, `embed`, `uncen`), surfaced badges on installed models in `ModelsTab` and the Chat toolbar, and added a non-blocking Chat warning when attaching images to a non-vision model.
+- **Model Storage Organization & Multi-Select Bulk Delete (`install.sh`, `install.ps1`, `backend/agent/main.py`, `models_api.py`, `ModelsTab.tsx`):**
+  - Added `--models-dir <path>` (`install.sh`) and `-ModelsDir <path>` (`install.ps1`) persisted in `install_meta.json` (`storage_path`) and `SPLITCH_STORAGE_PATH` shims.
+  - Added `POST /api/models/{node_id}/bulk-delete` (`POST /files/models/bulk-delete`) and multi-select checkboxes + bulk `Delete Selected` action bar in `ModelsTab`.
+
 ## [0.43.1] - 2026-12-13
 
 ### Subprocess Timeout Precision & Windows Release Policy Cleanup

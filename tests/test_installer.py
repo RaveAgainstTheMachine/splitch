@@ -1009,3 +1009,78 @@ def test_windows_release_workflow_valid() -> None:
         assert "splitch.exe" in wf_text and "version" in wf_text
         assert "gh release upload" in wf_text
 
+
+def test_install_sh_models_dir_and_ps1_storage_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install_sh = REPO_ROOT / "install.sh"
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+    bin_dir = tmp_path / "bin"
+    data_root = tmp_path / "data_root"
+    models_dir = tmp_path / "custom-models"
+    env = {
+        **os.environ,
+        "HOME": str(fake_home),
+        "XDG_CONFIG_HOME": str(fake_home / ".config"),
+        "XDG_DATA_HOME": str(fake_home / ".local" / "share"),
+        "XDG_RUNTIME_DIR": str(tmp_path / "runtime"),
+        "DBUS_SESSION_BUS_ADDRESS": "",
+        "SPLITCH_DATA_ROOT": str(data_root),
+    }
+
+    inst = subprocess.run(
+        [
+            "sh",
+            str(install_sh),
+            "--local",
+            "--no-ui-build",
+            "--no-desktop",
+            "--engine",
+            "none",
+            "--bin-dir",
+            str(bin_dir),
+            "--models-dir",
+            str(models_dir),
+        ],
+        cwd=str(REPO_ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert inst.returncode == 0, inst.stdout + "\n" + inst.stderr
+    assert models_dir.is_dir()
+
+    meta_path = data_root / "install_meta.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    assert meta["storage_path"] == str(models_dir)
+
+    shim_text = (bin_dir / "splitch").read_text(encoding="utf-8")
+    assert "SPLITCH_STORAGE_PATH" in shim_text
+    assert str(models_dir) in shim_text
+
+    # Agent _default_storage_path() resolves storage_path from install_meta.json when env var unset
+    from backend.agent import main as agent_mod
+
+    monkeypatch.delenv("SPLITCH_STORAGE_PATH", raising=False)
+    monkeypatch.setenv("SPLITCH_DATA_ROOT", str(data_root))
+    assert agent_mod._default_storage_path() == str(models_dir)
+
+    uninst = subprocess.run(
+        ["sh", str(install_sh), "--uninstall", "--bin-dir", str(bin_dir)],
+        cwd=str(REPO_ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    assert uninst.returncode == 0, uninst.stderr
+
+    ps1_text = (REPO_ROOT / "install.ps1").read_text(encoding="utf-8")
+    assert "[string]$ModelsDir" in ps1_text
+    assert "SPLITCH_STORAGE_PATH" in ps1_text
+    assert '$Meta["storage_path"]' in ps1_text
+

@@ -7,6 +7,7 @@ import json
 import os
 import re
 from pathlib import Path
+from typing import Any
 
 import httpx
 from fastapi import APIRouter, HTTPException
@@ -733,6 +734,32 @@ def build_models_router(cluster: ClusterState, data_dir: Path) -> APIRouter:
                 verify=cluster.httpx_verify,
             ) as client:
                 r = await client.delete(f"{node.agent_url}/files/models/{filename}")
+                if r.status_code >= 400:
+                    raise HTTPException(status_code=r.status_code, detail=r.text[:300])
+                return r.json()
+        except HTTPException:
+            raise
+        except httpx.HTTPError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @router.post("/models/{node_id}/bulk-delete")
+    async def bulk_delete_models(node_id: str, payload: dict[str, Any]) -> dict:
+        node = cluster.nodes.get(node_id)
+        if not node or not node.online:
+            raise HTTPException(status_code=503, detail=f"Node '{node_id}' is offline")
+        filenames = payload.get("filenames") if isinstance(payload, dict) else None
+        if not isinstance(filenames, list) or not filenames:
+            raise HTTPException(status_code=400, detail="filenames list is required")
+        try:
+            async with httpx.AsyncClient(
+                timeout=30.0,
+                auth=cluster.agent_auth(),
+                verify=cluster.httpx_verify,
+            ) as client:
+                r = await client.post(
+                    f"{node.agent_url}/files/models/bulk-delete",
+                    json={"filenames": [str(f) for f in filenames]},
+                )
                 if r.status_code >= 400:
                     raise HTTPException(status_code=r.status_code, detail=r.text[:300])
                 return r.json()

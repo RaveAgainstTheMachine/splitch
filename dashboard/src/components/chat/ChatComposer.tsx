@@ -53,6 +53,7 @@ export interface ChatComposerProps {
   textareaRef: React.RefObject<HTMLTextAreaElement | null>;
   fileInputRef: React.RefObject<HTMLInputElement | null>;
   composerId: string;
+  selectedModelCapabilities?: string[];
   dragActive: boolean;
   setDragActive: (val: boolean) => void;
   attachedImages: string[];
@@ -91,6 +92,7 @@ export function ChatComposer({
   textareaRef,
   fileInputRef,
   composerId,
+  selectedModelCapabilities = [],
   dragActive,
   setDragActive,
   attachedImages,
@@ -509,6 +511,18 @@ export function ChatComposer({
             ))}
           </div>
         )}
+
+        {attachedImages.length > 0 &&
+          effectiveConfig.model !== "auto" &&
+          !selectedModelCapabilities.includes("vision") && (
+            <div
+              className="composer-vision-warn muted"
+              role="status"
+              style={{ fontSize: "0.75rem", padding: "0.25rem 0.5rem 0", color: "var(--warn)" }}
+            >
+              Selected model may not support vision — switch to a vision-capable model (e.g. VL / Qwen4 + mmproj) or <code>auto</code>.
+            </div>
+          )}
 
         <label htmlFor={composerId} className="visually-hidden">
           Message Splitch

@@ -1957,3 +1957,100 @@ def test_login_failures_prunes_and_caps_tracked_ips(monkeypatch: pytest.MonkeyPa
         assert r3.status_code == 429
     finally:
         router_mod._LOGIN_FAILURES.clear()
+
+
+def test_run_command_timeout_s_clamped_to_bounds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+    import time
+
+    from backend.router.chat_tool_schemas import WORKSPACE_TOOLS_SCHEMA
+
+    run_cmd_schema = next(
+        t for t in WORKSPACE_TOOLS_SCHEMA if t.get("function", {}).get("name") == "run_command"
+    )
+    assert "timeout_s" in run_cmd_schema["function"]["parameters"]["properties"]
+
+    monkeypatch.setattr(agent_mod, "WORKSPACE_ROOT", str(tmp_path))
+    monkeypatch.setattr(agent_mod, "ENABLE_TOOLS", True)
+    monkeypatch.setattr(agent_mod, "AGENT_TOKEN", "")
+    monkeypatch.setattr(agent_mod, "ROUTER_PUBLIC_KEY", None)
+    monkeypatch.setattr(agent_mod, "ALLOW_UNAUTH_TOOLS", True)
+    monkeypatch.setattr(agent_mod, "CMD_SANDBOX", "none")
+    monkeypatch.setattr(agent_mod, "_CMD_TIMEOUT_S", 0.3)
+
+    tc = TestClient(agent_mod.app)
+
+    # 1. Lower-bound clamp: timeout_s=0.05 must clamp up to 1.0s (a 0.35s sleep completes)
+    r_ok = tc.post(
+        "/tools/execute",
+        headers={"X-Splitch-Router-Approved": "1"},
+        json={
+            "tool": "run_command",
+            "arguments": {
+                "command": f'"{sys.executable}" -c "import time; time.sleep(0.35); print(\'CLAMPED_MIN_OK\')"',
+                "timeout_s": 0.05,
+            },
+        },
+    )
+    assert r_ok.status_code == 200
+    assert r_ok.json()["ok"] is True
+    assert "CLAMPED_MIN_OK" in r_ok.json()["output"]
+
+    # And a 2.5s sleep with timeout_s=0.05 reports timeout at 1s (not 0.05s)
+    r_min_to = tc.post(
+        "/tools/execute",
+        headers={"X-Splitch-Router-Approved": "1"},
+        json={
+            "tool": "run_command",
+            "arguments": {
+                "command": f'"{sys.executable}" -c "import time; time.sleep(2.5)"',
+                "timeout_s": 0.05,
+            },
+        },
+    )
+    assert r_min_to.status_code == 200
+    assert r_min_to.json()["exit_code"] == 124
+    assert "after 1s" in r_min_to.json()["output"]
+
+    # 2. Invalid timeout_s falls back to _CMD_TIMEOUT_S (0.3s)
+    r_bad = tc.post(
+        "/tools/execute",
+        headers={"X-Splitch-Router-Approved": "1"},
+        json={
+            "tool": "run_command",
+            "arguments": {
+                "command": f'"{sys.executable}" -c "import time; time.sleep(1.5)"',
+                "timeout_s": "not-a-number",
+            },
+        },
+    )
+    assert r_bad.status_code == 200
+    assert r_bad.json()["exit_code"] == 124
+    assert "after 0.3s" in r_bad.json()["output"]
+
+    # 3. Upper-bound clamp: timeout_s=9999 must clamp down to 180.0s (spy on stdlib asyncio.wait_for)
+    seen_timeouts: list[float | None] = []
+    orig_wait_for = asyncio.wait_for
+
+    async def _capturing_wait_for(aw, timeout=None):
+        seen_timeouts.append(timeout)
+        return await orig_wait_for(aw, timeout=timeout)
+
+    monkeypatch.setattr(asyncio, "wait_for", _capturing_wait_for)
+    t0 = time.monotonic()
+    r_max = tc.post(
+        "/tools/execute",
+        headers={"X-Splitch-Router-Approved": "1"},
+        json={
+            "tool": "run_command",
+            "arguments": {
+                "command": f'"{sys.executable}" -c "print(\'CLAMPED_MAX_OK\')"',
+                "timeout_s": 9999,
+            },
+        },
+    )
+    assert r_max.status_code == 200
+    assert r_max.json()["ok"] is True
+    assert "CLAMPED_MAX_OK" in r_max.json()["output"]
+    assert 180.0 in seen_timeouts
+    assert time.monotonic() - t0 < 5.0

@@ -253,9 +253,9 @@ diff_proc = subprocess.run(
 )
 allowed_attr_re = re.compile(
     r"(?:API_KEY|API_KEY_HASH|SESSION_SECRET|AGENT_TOKEN|ROUTER_PUBLIC_KEY|"
-    r"ALLOW_UNAUTH_TOOLS|WORKSPACE_ROOT|ENABLE_TOOLS|STORAGE_PATH|ENGINE_URL|_CMD_TIMEOUT_S|"
+    r"ALLOW_UNAUTH_TOOLS|WORKSPACE_ROOT|ENABLE_TOOLS|STORAGE_PATH|ENGINE_URL|_CMD_TIMEOUT_S|CMD_SANDBOX|"
     r"data_dir|trusted_proxies|login_max_attempts|login_window_s|"
-    r"httpx|websockets|subprocess|socket|Path|sys|platform|asyncio\.sleep|shutil|webbrowser)"
+    r"httpx|websockets|subprocess|socket|Path|sys|platform|asyncio\.sleep|wait_for|shutil|webbrowser)"
 )
 cur_file = ""
 diff_lines = diff_proc.stdout.splitlines()

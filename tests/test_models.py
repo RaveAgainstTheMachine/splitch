@@ -727,3 +727,139 @@ def test_agent_pull_rejects_shard_traversal_and_missing_shard1(
         assert inv["files"][0]["shards_present"] == 2
         assert inv["files"][0]["incomplete_shards"] is True
 
+
+def test_infer_model_capabilities_and_mmproj_collapse(tmp_path: Path) -> None:
+    from backend.shared.model_capabilities import infer_model_capabilities
+
+    assert "vision" in infer_model_capabilities("Qwen2.5-VL-7B-Instruct-Q4_K_M.gguf")
+    assert set(infer_model_capabilities("Qwen3-Coder-30B-A3B-Instruct.gguf")) >= {"coder", "moe"}
+    assert "reasoning" in infer_model_capabilities("DeepSeek-R1-Distill-Qwen-32B-Q4_K_M.gguf")
+    assert "embed" in infer_model_capabilities("nomic-embed-text-v1.5.Q8_0.gguf")
+    assert "uncen" in infer_model_capabilities("Llama-3-8B-abliterated-Q4_K_M.gguf")
+    assert infer_model_capabilities("Plain-Model-7B-Q4_K_M.gguf") == []
+    assert "vision" in infer_model_capabilities("Plain-Model-7B-Q4_K_M.gguf", has_mmproj=True)
+    assert set(
+        infer_model_capabilities("Custom-Model", extra_tags=["image-text-to-text", "thinking"])
+    ) >= {"vision", "reasoning"}
+
+    # Companion mmproj*.gguf in same directory grants "vision" to sibling & sharded GGUFs, but not across dirs
+    vis_dir = tmp_path / "vis"
+    vis_dir.mkdir()
+    plain_dir = tmp_path / "plain"
+    plain_dir.mkdir()
+    raw = [
+        (vis_dir / "Gemma2-9B-Q4_K_M.gguf", 5.0, True),
+        (vis_dir / "mmproj-model-f16.gguf", 0.6, True),
+        (vis_dir / "Sharded-00001-of-00002.gguf", 4.0, True),
+        (vis_dir / "Sharded-00002-of-00002.gguf", 4.0, True),
+        (plain_dir / "Gemma2-9B-Other-Q4_K_M.gguf", 5.0, True),
+    ]
+    collapsed = {f.filename: f for f in agent_mod._collapse_gguf_shards(raw)}
+    assert "vision" in collapsed["Gemma2-9B-Q4_K_M.gguf"].capabilities
+    assert "vision" in collapsed["Sharded-00001-of-00002.gguf"].capabilities
+    assert "vision" not in collapsed["mmproj-model-f16.gguf"].capabilities
+    assert "vision" not in collapsed["Gemma2-9B-Other-Q4_K_M.gguf"].capabilities
+
+
+def test_bulk_delete_models_router_and_agent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from backend.router.config import SplitchConfig
+    from backend.router.models_api import build_models_router
+    from backend.router.telemetry import ClusterState
+    from backend.shared.models import NodeStatus
+
+    monkeypatch.setattr(agent_mod, "STORAGE_PATH", str(tmp_path))
+    monkeypatch.setattr(agent_mod, "AGENT_TOKEN", "")
+    monkeypatch.setattr(agent_mod, "ROUTER_PUBLIC_KEY", None)
+
+    (tmp_path / "alpha.gguf").write_bytes(b"a")
+    (tmp_path / "beta.gguf").write_bytes(b"b")
+    (tmp_path / "keep.gguf").write_bytes(b"k")
+    (tmp_path / "shard-00001-of-00002.gguf").write_bytes(b"s1")
+    (tmp_path / "shard-00002-of-00002.gguf").write_bytes(b"s2")
+    mlx_dir = tmp_path / "mlx" / "qwen-mlx"
+    mlx_dir.mkdir(parents=True)
+    (mlx_dir / "config.json").write_text("{}", encoding="utf-8")
+
+    # Route http://127.0.0.1:18090 directly to agent_mod.app via httpx.AsyncClient
+    orig_async_client = httpx.AsyncClient
+
+    class _AgentRoutingClient(orig_async_client):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            self._agent_client = orig_async_client(
+                transport=httpx.ASGITransport(app=agent_mod.app),
+                base_url="http://127.0.0.1:18090",
+            )
+
+        async def post(self, url: Any, *args: Any, **kwargs: Any) -> httpx.Response:
+            if str(url).startswith("http://127.0.0.1:18090"):
+                path = str(url).removeprefix("http://127.0.0.1:18090")
+                return await self._agent_client.post(path, *args, **kwargs)
+            return await super().post(url, *args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", _AgentRoutingClient)
+
+    cluster = ClusterState(SplitchConfig())
+    cluster.nodes["pc"] = NodeStatus(
+        node_id="pc",
+        display_name="PC",
+        role="gpu",
+        agent_url="http://127.0.0.1:18090",
+        engine_url="http://127.0.0.1:8081",
+        online=True,
+    )
+    router_app = FastAPI()
+    router_app.include_router(build_models_router(cluster, tmp_path))
+
+    with TestClient(router_app) as tc:
+        # Empty filenames -> 400
+        assert tc.post("/api/models/pc/bulk-delete", json={"filenames": []}).status_code == 400
+        # Offline/unknown node -> 503
+        assert (
+            tc.post("/api/models/missing-node/bulk-delete", json={"filenames": ["alpha.gguf"]}).status_code
+            == 503
+        )
+
+        # Partial multi-file delete: deletes existing files, reports missing & traversal errors
+        r_partial = tc.post(
+            "/api/models/pc/bulk-delete",
+            json={
+                "filenames": [
+                    "alpha.gguf",
+                    "beta.gguf",
+                    "missing.gguf",
+                    "../escape.gguf",
+                ]
+            },
+        )
+        assert r_partial.status_code == 200
+        body = r_partial.json()
+        assert body["ok"] is False
+        assert set(body["deleted"]) == {"alpha.gguf", "beta.gguf"}
+        assert "missing.gguf" in body["errors"]
+        assert "../escape.gguf" in body["errors"]
+        assert "Invalid model filename" in body["errors"]["../escape.gguf"]
+        assert not (tmp_path / "alpha.gguf").exists()
+        assert not (tmp_path / "beta.gguf").exists()
+        assert (tmp_path / "keep.gguf").exists()
+
+        # Clean multi-delete of sharded GGUF + MLX directory
+        r_clean = tc.post(
+            "/api/models/pc/bulk-delete",
+            json={"filenames": ["shard-00001-of-00002.gguf", "qwen-mlx"]},
+        )
+        assert r_clean.status_code == 200
+        clean_body = r_clean.json()
+        assert clean_body["ok"] is True
+        assert set(clean_body["deleted"]) == {"shard-00001-of-00002.gguf", "qwen-mlx"}
+        assert clean_body["errors"] == {}
+        assert not (tmp_path / "shard-00001-of-00002.gguf").exists()
+        assert not (tmp_path / "shard-00002-of-00002.gguf").exists()
+        assert not mlx_dir.exists()
+        assert (tmp_path / "keep.gguf").exists()
+

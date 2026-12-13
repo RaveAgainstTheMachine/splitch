@@ -145,12 +145,16 @@ WORKSPACE_TOOLS_SCHEMA: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "run_command",
-            "description": "Run a shell command inside the workspace (20s timeout; OS-sandboxed when available).",
+            "description": "Run a shell command inside the workspace (default 20s timeout; OS-sandboxed when available).",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "command": {"type": "string", "description": "Shell command to run"},
                     "cwd": {"type": "string", "description": "Optional relative working dir"},
+                    "timeout_s": {
+                        "type": "number",
+                        "description": "Optional timeout in seconds (1-180, default 20). Use 60-120 for test/build commands.",
+                    },
                 },
                 "required": ["command"],
             },

@@ -19,6 +19,7 @@ GpuVendor = Literal["nvidia", "amd", "intel", "apple", "other"]
 class LoadedModel(BaseModel):
     id: str
     status: Literal["loaded", "loading", "unloaded"] = "unloaded"
+    capabilities: list[str] = Field(default_factory=list)
 
 
 class GpuProcess(BaseModel):
@@ -256,6 +257,7 @@ class LocalModelFile(BaseModel):
     shards_present: int = 1
     incomplete_shards: bool = False
     shard_files: list[str] = Field(default_factory=list)
+    capabilities: list[str] = Field(default_factory=list)
 
 
 class DownloadJob(BaseModel):

@@ -105,31 +105,53 @@ def _build_test_spa_app(tmp_path: Path) -> tuple[FastAPI, dict]:
     app = FastAPI()
     jtm = JoinTokenManager()
 
+    model_files: list[dict] = [
+        {
+            "filename": "Qwen3.8-Flash-Next-UD-Q3_K_XL-00001-of-00004.gguf",
+            "path": "/tmp/models/Qwen3.8-Flash-Next-UD-Q3_K_XL-00001-of-00004.gguf",
+            "size_gb": 22.5,
+            "managed": True,
+            "format": "gguf",
+            "shard_count": 4,
+            "shards_present": 2,
+            "incomplete_shards": True,
+            "shard_files": [
+                "Qwen3.8-Flash-Next-UD-Q3_K_XL-00001-of-00004.gguf",
+                "Qwen3.8-Flash-Next-UD-Q3_K_XL-00003-of-00004.gguf",
+            ],
+            "capabilities": ["moe"],
+        },
+        {
+            "filename": "Qwen2.5-VL-7B-Q4_K_M.gguf",
+            "path": "/tmp/models/Qwen2.5-VL-7B-Q4_K_M.gguf",
+            "size_gb": 4.8,
+            "managed": True,
+            "format": "gguf",
+            "shard_count": 1,
+            "shards_present": 1,
+            "incomplete_shards": False,
+            "shard_files": ["Qwen2.5-VL-7B-Q4_K_M.gguf"],
+            "capabilities": ["vision"],
+        },
+    ]
+
     @app.get("/api/models/inventory")
     async def models_inventory():
         return [
             {
                 "node_id": "dual-rig",
                 "storage_path": "/tmp/models",
-                "files": [
-                    {
-                        "filename": "Qwen3.8-Flash-Next-UD-Q3_K_XL-00001-of-00004.gguf",
-                        "path": "/tmp/models/Qwen3.8-Flash-Next-UD-Q3_K_XL-00001-of-00004.gguf",
-                        "size_gb": 22.5,
-                        "managed": True,
-                        "format": "gguf",
-                        "shard_count": 4,
-                        "shards_present": 2,
-                        "incomplete_shards": True,
-                        "shard_files": [
-                            "Qwen3.8-Flash-Next-UD-Q3_K_XL-00001-of-00004.gguf",
-                            "Qwen3.8-Flash-Next-UD-Q3_K_XL-00003-of-00004.gguf",
-                        ],
-                    }
-                ],
+                "files": list(model_files),
                 "downloads": [],
             }
         ]
+
+    @app.post("/api/models/{node_id}/bulk-delete")
+    async def models_bulk_delete(node_id: str, payload: dict):
+        names = set(payload.get("filenames") or [])
+        deleted = [f["filename"] for f in model_files if f["filename"] in names]
+        model_files[:] = [f for f in model_files if f["filename"] not in names]
+        return {"ok": True, "deleted": deleted, "errors": {}}
 
     from backend.router.chat_store import ChatStore
     from backend.router.memory_api import build_memory_router
@@ -800,7 +822,7 @@ async def test_ui_overview_settings_media_models_memory_e2e(tmp_path: Path) -> N
                 assert "ComfyUI Workflow JSON" not in form_text
                 assert "CFG Scale" not in form_text
 
-                # Switch to Models & Aliases tab and verify incomplete sharded GGUF badge renders
+                # Switch to Models & Aliases tab and verify incomplete sharded GGUF badge, capability pills, and bulk delete bar
                 await eval_js(
                     "Array.from(document.querySelectorAll('[role=\"tab\"]'))"
                     ".find(t => (t.textContent || '').includes('Models & Aliases')).click()"
@@ -812,6 +834,50 @@ async def test_ui_overview_settings_media_models_memory_e2e(tmp_path: Path) -> N
                 except AssertionError as exc:
                     actual = await eval_js("document.querySelector('.inventory-table')?.textContent || ''")
                     raise AssertionError(f"{exc} (actual inventory={actual[:300]!r})") from exc
+
+                await wait_until(
+                    "Array.from(document.querySelectorAll('.inventory-table .pill')).some(p => p.textContent.trim() === 'vision') && "
+                    "Array.from(document.querySelectorAll('.inventory-table .pill')).some(p => p.textContent.trim() === 'moe')"
+                )
+                assert not await eval_js("Boolean(document.querySelector('.bulk-action-bar'))")
+
+                await eval_js(
+                    "document.querySelector('input[aria-label=\"Select Qwen2.5-VL-7B-Q4_K_M.gguf on dual-rig\"]').click()"
+                )
+                await wait_until(
+                    "Boolean(document.querySelector('.bulk-action-bar')) && "
+                    "(document.querySelector('.bulk-action-bar')?.textContent || '').includes('Delete Selected (1)')"
+                )
+                await eval_js(
+                    "document.querySelector('input[aria-label=\"Select all managed models\"]').click()"
+                )
+                await wait_until(
+                    "(document.querySelector('.bulk-action-bar')?.textContent || '').includes('Delete Selected (2)')"
+                )
+                await eval_js(
+                    "Array.from(document.querySelectorAll('.bulk-action-bar button'))"
+                    ".find(b => (b.textContent || '').includes('Clear')).click()"
+                )
+                await wait_until("!document.querySelector('.bulk-action-bar')")
+
+                await eval_js(
+                    "document.querySelector('input[aria-label=\"Select Qwen2.5-VL-7B-Q4_K_M.gguf on dual-rig\"]').click()"
+                )
+                await wait_until(
+                    "(document.querySelector('.bulk-action-bar')?.textContent || '').includes('Delete Selected (1)')"
+                )
+                await eval_js(
+                    "Array.from(document.querySelectorAll('.bulk-action-bar button'))"
+                    ".find(b => (b.textContent || '').includes('Delete Selected')).click()"
+                )
+                await wait_until("Boolean(document.querySelector('dialog.confirm-dialog[open]'))")
+                await eval_js(
+                    "document.querySelector('dialog.confirm-dialog button[value=\"confirm\"]').click()"
+                )
+                await wait_until(
+                    "!document.querySelector('.bulk-action-bar') && "
+                    "!(document.querySelector('.inventory-table')?.textContent || '').includes('Qwen2.5-VL-7B-Q4_K_M.gguf')"
+                )
 
                 # Switch back to Agent Chat, open Context & Memory -> Long-Term Memory, create/promote/delete
                 await eval_js(
