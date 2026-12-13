@@ -1,0 +1,219 @@
+"""Capability-based multi-node automatic alias scoring and synchronization."""
+
+from __future__ import annotations
+
+from typing import Literal
+
+from backend.shared.model_capabilities import (
+    infer_model_capabilities,
+    parse_param_billions,
+    parse_quant_score,
+)
+from backend.shared.models.telemetry import AliasConfig, LoadedModel, NodeStatus
+
+CANONICAL_AUTO_ROLES: tuple[str, ...] = (
+    "fast",
+    "heavy",
+    "coder",
+    "vision",
+    "reasoning",
+    "embed",
+)
+
+ROLE_TASK_KIND: dict[str, Literal["chat", "code", "fim", "embed", "vision", "image", "video"]] = {
+    "fast": "chat",
+    "heavy": "chat",
+    "coder": "code",
+    "vision": "vision",
+    "reasoning": "chat",
+    "embed": "embed",
+}
+
+HYSTERESIS_MARGIN = 5.0
+_SKIP_ID_TOKENS = ("mmproj", "imatrix")
+
+
+def inventory_signature(
+    nodes: dict[str, NodeStatus],
+) -> tuple[tuple[str, bool, tuple[tuple[str, str, tuple[str, ...]], ...]], ...]:
+    """Build a lightweight deterministic signature of node online state + model inventories."""
+    sig: list[tuple[str, bool, tuple[tuple[str, str, tuple[str, ...]], ...]]] = []
+    for node_id in sorted(nodes):
+        node = nodes[node_id]
+        models_sig: tuple[tuple[str, str, tuple[str, ...]], ...] = ()
+        if node.online and node.telemetry and node.telemetry.models:
+            models_sig = tuple(
+                (m.id, m.status, tuple(sorted(m.capabilities or ())))
+                for m in sorted(node.telemetry.models, key=lambda x: x.id)
+            )
+        sig.append((node_id, node.online, models_sig))
+    return tuple(sig)
+
+
+def score_candidate(role: str, node: NodeStatus, model: LoadedModel) -> tuple[float, str] | None:
+    """Score a (node, model) candidate for a canonical alias role, or None if ineligible."""
+    if not node.online or node.telemetry is None or not model.id:
+        return None
+    low_id = model.id.lower()
+    if any(tok in low_id for tok in _SKIP_ID_TOKENS):
+        return None
+
+    caps = set(model.capabilities or ()) | set(infer_model_capabilities(model.id))
+    params_b = parse_param_billions(model.id)
+    quant = parse_quant_score(model.id)
+    is_loaded = model.status == "loaded"
+    vram_gb = max(0.0, float(node.telemetry.vram_total_mb or 0.0) / 1024.0)
+    is_gpu = node.role == "gpu"
+    loaded_bonus = 25.0 if is_loaded else 0.0
+
+    if role == "embed":
+        if "embed" not in caps:
+            return None
+        score = 50.0 + loaded_bonus + quant * 10.0 + min(vram_gb, 32.0) * 0.2 - min(node.latency_ms, 200.0) * 0.02
+        reason = f"embed cap; {'loaded' if is_loaded else 'on-disk'}; q={quant:.2f}"
+        return round(score, 2), reason
+
+    if "embed" in caps:
+        return None
+
+    if role == "vision":
+        if "vision" not in caps:
+            return None
+        size_pts = min(params_b or 7.0, 100.0) * 0.6
+        score = 40.0 + size_pts + quant * 15.0 + loaded_bonus + (8.0 if is_gpu else 0.0) + min(vram_gb, 128.0) * 0.15
+        reason = f"vision cap; {params_b or '?'}B; {'loaded' if is_loaded else 'on-disk'}; vram={vram_gb:.0f}GB"
+        return round(score, 2), reason
+
+    if role == "reasoning":
+        if "reasoning" not in caps:
+            return None
+        size_pts = min(params_b or 8.0, 120.0) * 0.65
+        score = 40.0 + size_pts + quant * 15.0 + loaded_bonus + min(vram_gb, 128.0) * 0.15
+        reason = f"reasoning cap; {params_b or '?'}B; {'loaded' if is_loaded else 'on-disk'}"
+        return round(score, 2), reason
+
+    if role == "coder":
+        if "coder" not in caps:
+            return None
+        size_pts = min(params_b or 14.0, 120.0) * 0.6
+        score = 45.0 + size_pts + quant * 15.0 + loaded_bonus + min(vram_gb, 128.0) * 0.15
+        reason = f"coder cap; {params_b or '?'}B; {'loaded' if is_loaded else 'on-disk'}"
+        return round(score, 2), reason
+
+    if role == "heavy":
+        size_pts = min(params_b or 8.0, 120.0) * 0.9
+        spec_bonus = 6.0 if ("coder" in caps or "reasoning" in caps) else 0.0
+        score = size_pts + quant * 20.0 + loaded_bonus + (8.0 if is_gpu else 0.0) + min(vram_gb, 128.0) * 0.25 + spec_bonus
+        reason = f"{params_b or '?'}B; q={quant:.2f}; {'loaded' if is_loaded else 'on-disk'}; vram={vram_gb:.0f}GB"
+        return round(score, 2), reason
+
+    if role == "fast":
+        is_moe = "moe" in caps
+        if params_b is None:
+            size_pts = 18.0
+        elif params_b <= 9.0:
+            size_pts = 34.0
+        elif params_b <= 15.0:
+            size_pts = 28.0
+        elif params_b <= 35.0:
+            size_pts = 16.0 if is_moe else 6.0
+        else:
+            size_pts = 10.0 if is_moe else -10.0
+        moe_bonus = 20.0 if is_moe else 0.0
+        score = size_pts + moe_bonus + loaded_bonus + quant * 12.0 + min(vram_gb, 64.0) * 0.1
+        reason = f"{params_b or '?'}B{' MoE' if is_moe else ''}; {'loaded' if is_loaded else 'on-disk'}"
+        return round(score, 2), reason
+
+    return None
+
+
+def recompute_auto_aliases(
+    nodes: dict[str, NodeStatus],
+    aliases: dict[str, AliasConfig],
+) -> tuple[bool, list[str]]:
+    """
+    Recompute canonical auto-managed aliases across all online nodes.
+
+    Manual aliases (`managed_by == "manual"`) are never overwritten.
+    Returns `(changed, updated_alias_names)`.
+    """
+    changed = False
+    updated: list[str] = []
+
+    for role in CANONICAL_AUTO_ROLES:
+        existing = aliases.get(role)
+        if existing is not None and existing.managed_by == "manual":
+            continue
+
+        candidates: list[tuple[float, str, str, str]] = []
+        seen_pairs: set[tuple[str, str]] = set()
+        for node_id in sorted(nodes):
+            node = nodes[node_id]
+            if not node.online or node.telemetry is None:
+                continue
+            for m in node.telemetry.models:
+                pair = (node.node_id, m.id)
+                if pair in seen_pairs:
+                    continue
+                scored = score_candidate(role, node, m)
+                if scored is not None:
+                    seen_pairs.add(pair)
+                    candidates.append((scored[0], scored[1], node.node_id, m.id))
+
+        if not candidates:
+            if existing is not None and existing.managed_by == "auto":
+                del aliases[role]
+                changed = True
+                updated.append(role)
+            continue
+
+        candidates.sort(key=lambda c: (-c[0], c[2], c[3]))
+        best_score, best_reason, primary_node, primary_model = candidates[0]
+
+        if existing is not None and existing.managed_by == "auto":
+            for c_score, c_reason, c_nid, c_mid in candidates:
+                if c_nid == existing.primary_node and c_mid == existing.primary_model:
+                    if best_score - c_score < HYSTERESIS_MARGIN:
+                        best_score, best_reason, primary_node, primary_model = (
+                            c_score,
+                            c_reason,
+                            c_nid,
+                            c_mid,
+                        )
+                    break
+
+        fallback_node: str | None = None
+        fallback_model: str | None = None
+        for _, _, c_nid, c_mid in candidates:
+            if c_nid != primary_node:
+                fallback_node = c_nid
+                fallback_model = c_mid
+                break
+
+        next_cfg = AliasConfig(
+            alias=role,
+            task_kind=ROLE_TASK_KIND[role],
+            primary_node=primary_node,
+            primary_model=primary_model,
+            fallback_node=fallback_node,
+            fallback_model=fallback_model,
+            managed_by="auto",
+            auto_score=best_score,
+            auto_reason=best_reason,
+        )
+
+        if (
+            existing is None
+            or existing.managed_by != "auto"
+            or existing.task_kind != next_cfg.task_kind
+            or existing.primary_node != next_cfg.primary_node
+            or existing.primary_model != next_cfg.primary_model
+            or existing.fallback_node != next_cfg.fallback_node
+            or existing.fallback_model != next_cfg.fallback_model
+            or existing.auto_reason != next_cfg.auto_reason
+        ):
+            aliases[role] = next_cfg
+            changed = True
+            updated.append(role)
+
+    return changed, updated

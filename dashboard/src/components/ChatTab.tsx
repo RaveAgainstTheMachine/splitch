@@ -504,12 +504,6 @@ export function ChatTab({
   }, [mcps, effectiveMcpIds]);
 
   const modelOptions = useMemo(() => {
-    const opts: Array<{
-      value: string;
-      label: string;
-      group: string;
-      capabilities?: string[];
-    }> = [{ value: "auto", label: "auto", group: "Routing" }];
     const capLookup = new Map<string, string[]>();
     for (const n of snapshot?.nodes ?? []) {
       for (const m of n.telemetry?.models ?? []) {
@@ -518,10 +512,38 @@ export function ChatTab({
         }
       }
     }
+    const autoCaps = new Set<string>();
+    const activeRoleNames: string[] = [];
+    for (const a of snapshot?.aliases ?? []) {
+      activeRoleNames.push(a.alias);
+      for (const c of capLookup.get(`${a.primary_node}:${a.primary_model}`) ?? []) {
+        autoCaps.add(c);
+      }
+      if (a.task_kind === "vision") autoCaps.add("vision");
+      if (a.task_kind === "code") autoCaps.add("coder");
+      if (a.task_kind === "embed") autoCaps.add("embed");
+    }
+    const autoPreview =
+      activeRoleNames.length > 0
+        ? `auto (${activeRoleNames.slice(0, 4).join("/")}${activeRoleNames.length > 4 ? "…" : ""})`
+        : "auto";
+    const opts: Array<{
+      value: string;
+      label: string;
+      group: string;
+      capabilities?: string[];
+    }> = [
+      {
+        value: "auto",
+        label: autoPreview,
+        group: "Routing",
+        capabilities: Array.from(autoCaps)
+      }
+    ];
     for (const a of snapshot?.aliases ?? []) {
       opts.push({
         value: a.alias,
-        label: `${a.alias} → ${a.primary_node}/${a.primary_model}`,
+        label: `${a.alias}${a.managed_by === "auto" ? " [auto]" : ""} → ${a.primary_node}/${a.primary_model}`,
         group: "Aliases",
         capabilities: capLookup.get(`${a.primary_node}:${a.primary_model}`)
       });

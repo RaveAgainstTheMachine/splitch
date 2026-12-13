@@ -199,6 +199,27 @@ def check_node_eligibility(
     return None
 
 
+def _request_has_images(body: dict[str, Any]) -> bool:
+    """Return True when the OpenAI chat payload contains any image content parts."""
+    messages = body.get("messages")
+    if not isinstance(messages, list):
+        return False
+    for msg in messages:
+        if not isinstance(msg, dict):
+            continue
+        content = msg.get("content")
+        if not isinstance(content, list):
+            continue
+        for part in content:
+            if isinstance(part, dict) and part.get("type") in (
+                "image_url",
+                "image",
+                "input_image",
+            ):
+                return True
+    return False
+
+
 def _select_auto_alias(
     endpoint: str,
     body: dict[str, Any],
@@ -208,9 +229,23 @@ def _select_auto_alias(
     if endpoint == "/v1/embeddings":
         return "embed" if "embed" in aliases else next(iter(aliases), "fast")
     if endpoint == "/infill":
-        return "fim" if "fim" in aliases else next(iter(aliases), "fast")
+        if "fim" in aliases:
+            return "fim"
+        if "coder" in aliases:
+            return "coder"
+        return next(iter(aliases), "fast")
+
+    if _request_has_images(body) and "vision" in aliases:
+        return "vision"
+
+    reasoning_effort = str(body.get("reasoning_effort") or "").strip().lower()
+    if reasoning_effort and reasoning_effort not in ("off", "none") and "reasoning" in aliases:
+        return "reasoning"
 
     has_tools = bool(body.get("tools") or body.get("functions"))
+    if has_tools and "coder" in aliases:
+        return "coder"
+
     prompt_chars = estimate_prompt_chars(body)
     if (has_tools or prompt_chars >= heavy_char_threshold) and "heavy" in aliases:
         return "heavy"

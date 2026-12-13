@@ -3,6 +3,19 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.45.0] - 2026-12-13
+
+### Capability-Based Auto Aliases & Models Manage Mode
+- **Automated Multi-Node Alias Scoring (`backend/router/auto_aliases.py`, `telemetry.py`, `models_api.py`, `model_capabilities.py`):**
+  - Added deterministic capability, parameter-count, quantization, VRAM, and loaded-state scoring across all online nodes to automatically maintain canonical aliases (`fast`, `heavy`, `coder`, `vision`, `reasoning`, `embed`) with cross-node fallbacks and 5-point anti-flap hysteresis.
+  - Added `managed_by: "auto" | "manual"`, `auto_score`, and `auto_reason` to `AliasConfig`. Manual edits via `PUT /api/aliases/{alias_name}` automatically lock to `manual`, while `POST /api/aliases/{alias_name}/reset` and `POST /api/aliases/recompute` restore/refresh auto-managed aliases.
+- **Capability-Aware `auto` Routing (`backend/router/policy.py`, `chat_stream_runner.py`, `ChatTab.tsx`):**
+  - Upgraded `_select_auto_alias()` to route multimodal image turns to `vision`, explicit `reasoning_effort` turns to `reasoning`, tool turns to `coder` (or `heavy`), and short turns to `fast`.
+  - Updated Chat sticky auto-routing so image turns route to `vision` instead of staying pinned to `heavy`, and aggregated alias capabilities onto the `auto` selector option.
+- **Clean Models UI & Manage Mode (`ModelsTab.tsx`, `AliasDialogs.tsx`):**
+  - Hid selection checkboxes, bulk delete bar, and per-row `Delete` / `Aliases` actions behind a header **Manage** cog toggle (`manageMode`, off by default), and added `All Nodes` / per-node filter pills to manage all nodes from one unified table.
+  - Added `Auto` / `Manual` mode badges, `Recompute Auto` and per-row `Reset` buttons, and live create-vs-override feedback in `AliasEditorDialog`.
+
 ## [0.44.0] - 2026-12-13
 
 ### Agent Grounding, Model Capability Badges & Model Organization

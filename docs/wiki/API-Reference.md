@@ -140,8 +140,10 @@ curl -X POST "http://localhost:8080/api/chat/conversations/<conv_id>/compact?kee
 | `POST` | `/api/models/pull` | Start streaming GGUF download on target node (`node_id`, `repo_id`, `filename`). |
 | `DELETE` | `/api/models/{node_id}/{filename}` | Delete a managed GGUF file from a node (auto-refreshes `llama-server` index). |
 | `POST` | `/api/models/{node_id}/bulk-delete` | Bulk-delete multiple managed GGUF/MLX models on a node (`{"filenames": [...]}`). |
-| `GET` | `/api/aliases` | List all configured routing aliases. |
-| `PUT` | `/api/aliases/{alias_name}` | Create or update an alias (hot-reloaded immediately). |
+| `GET` | `/api/aliases` | List all configured routing aliases (including `managed_by`, `auto_score`, `auto_reason`). |
+| `PUT` | `/api/aliases/{alias_name}` | Create or update an alias (automatically locks `managed_by: "manual"` and hot-reloads). |
+| `POST` | `/api/aliases/recompute` | Re-score models across all online nodes and refresh auto-managed canonical aliases. |
+| `POST` | `/api/aliases/{alias_name}/reset` | Release a manual pin and re-compute the alias automatically from cluster capabilities. |
 | `DELETE` | `/api/aliases/{alias_name}` | Delete an alias. |
 | `GET` | `/api/theme` | Retrieve persisted UI appearance theme (`scheme`, `accent`, `surface`, `resolved_light`). |
 | `PATCH` | `/api/theme` | Persist UI appearance theme, broadcast over `/ws/status`, and sync `/favicon.svg`, system tray, and desktop/menu icons. |

@@ -1,6 +1,17 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useDialogLightDismiss } from "../utils/dialog";
-import { HardDrive, Loader2, Play, Plus, RefreshCw, Square, Tag, Trash2 } from "lucide-react";
+import {
+  HardDrive,
+  Loader2,
+  Play,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Settings,
+  Square,
+  Tag,
+  Trash2
+} from "lucide-react";
 import type { ConfirmState } from "./ConfirmDialog";
 import { AliasEditorDialog, AssignAliasesDialog } from "./models/AliasDialogs";
 import { DownloadsDock } from "./models/DownloadsDock";
@@ -58,6 +69,9 @@ export function ModelsTab({
   const [loadingFiles, setLoadingFiles] = useState(false);
   const [startingPulls, setStartingPulls] = useState<Record<string, boolean>>({});
   const [downloadsOpen, setDownloadsOpen] = useState(true);
+  const [manageMode, setManageMode] = useState(false);
+  const [nodeFilter, setNodeFilter] = useState<string>("all");
+  const [recomputingAliases, setRecomputingAliases] = useState(false);
   const [selectedModels, setSelectedModels] = useState<Record<string, boolean>>({});
   const [dismissedDownloads, setDismissedDownloads] = useState<Record<string, boolean>>({});
   const [downloadNotice, setDownloadNotice] = useState("");
@@ -410,9 +424,17 @@ export function ModelsTab({
     });
   };
 
+  const filteredInventory = useMemo(
+    () =>
+      nodeFilter === "all"
+        ? inventory
+        : inventory.filter((inv) => inv.node_id === nodeFilter),
+    [inventory, nodeFilter]
+  );
+
   const managedInventoryEntries = useMemo(
     () =>
-      inventory.flatMap((inv) =>
+      filteredInventory.flatMap((inv) =>
         inv.files
           .filter((f) => f.managed)
           .map((f) => ({
@@ -422,7 +444,7 @@ export function ModelsTab({
             sizeGb: f.size_gb
           }))
       ),
-    [inventory]
+    [filteredInventory]
   );
 
   const selectedEntries = useMemo(
@@ -614,6 +636,33 @@ export function ModelsTab({
     });
   };
 
+  const recomputeAutoAliases = async () => {
+    setRecomputingAliases(true);
+    try {
+      const res = await fetch("/api/aliases/recompute", { method: "POST" });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      await onStatusRefresh();
+      onError(null);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Failed to recompute auto aliases");
+    } finally {
+      setRecomputingAliases(false);
+    }
+  };
+
+  const resetAliasToAuto = async (name: string) => {
+    try {
+      const res = await fetch(`/api/aliases/${encodeURIComponent(name)}/reset`, {
+        method: "POST"
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      await onStatusRefresh();
+      onError(null);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Failed to reset alias to auto");
+    }
+  };
+
   const allDownloads = useMemo(
     () =>
       inventory
@@ -693,22 +742,61 @@ export function ModelsTab({
     <div className="tab-stack">
       <section className="panel" aria-labelledby={invCaptionId}>
         <div className="panel-head">
-          <h2 id={invCaptionId}>
-            <HardDrive size={14} aria-hidden="true" /> Node Models
-          </h2>
-          <button
-            type="button"
-            className="btn btn--sm"
-            onClick={() => {
-              void fetchInventory();
-              void onStatusRefresh();
-            }}
-          >
-            <RefreshCw size={12} aria-hidden="true" /> Refresh
-          </button>
+          <div style={{ display: "flex", alignItems: "center", gap: "0.65rem", flexWrap: "wrap" }}>
+            <h2 id={invCaptionId}>
+              <HardDrive size={14} aria-hidden="true" /> Node Models
+            </h2>
+            {inventory.length > 1 && (
+              <div className="row-actions" role="group" aria-label="Filter models by node">
+                <button
+                  type="button"
+                  className={`btn btn--sm ${nodeFilter === "all" ? "btn--accent" : ""}`}
+                  onClick={() => setNodeFilter("all")}
+                >
+                  All Nodes ({inventory.reduce((sum, inv) => sum + inv.files.length, 0)})
+                </button>
+                {inventory.map((inv) => (
+                  <button
+                    key={inv.node_id}
+                    type="button"
+                    className={`btn btn--sm ${nodeFilter === inv.node_id ? "btn--accent" : ""}`}
+                    onClick={() => setNodeFilter(inv.node_id)}
+                  >
+                    {inv.node_id} ({inv.files.length})
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+          <div className="row-actions">
+            <button
+              type="button"
+              className={`btn btn--sm ${manageMode ? "btn--accent" : ""}`}
+              aria-pressed={manageMode}
+              title={manageMode ? "Exit model management mode" : "Manage models (select, delete, pin aliases)"}
+              onClick={() => {
+                setManageMode((prev) => {
+                  if (prev) setSelectedModels({});
+                  return !prev;
+                });
+              }}
+            >
+              <Settings size={12} aria-hidden="true" /> {manageMode ? "Done" : "Manage"}
+            </button>
+            <button
+              type="button"
+              className="btn btn--sm"
+              onClick={() => {
+                void fetchInventory();
+                void onStatusRefresh();
+              }}
+            >
+              <RefreshCw size={12} aria-hidden="true" /> Refresh
+            </button>
+          </div>
         </div>
 
-        {selectedEntries.length > 0 && (
+        {manageMode && selectedEntries.length > 0 && (
           <div
             className="bulk-action-bar"
             role="region"
@@ -752,15 +840,17 @@ export function ModelsTab({
           <table className="data-table inventory-table">
             <thead>
               <tr>
-                <th scope="col" style={{ width: "2rem" }}>
-                  <input
-                    type="checkbox"
-                    aria-label="Select all managed models"
-                    checked={allManagedSelected}
-                    disabled={managedInventoryEntries.length === 0}
-                    onChange={toggleSelectAllManaged}
-                  />
-                </th>
+                {manageMode && (
+                  <th scope="col" style={{ width: "2rem" }}>
+                    <input
+                      type="checkbox"
+                      aria-label="Select all managed models"
+                      checked={allManagedSelected}
+                      disabled={managedInventoryEntries.length === 0}
+                      onChange={toggleSelectAllManaged}
+                    />
+                  </th>
+                )}
                 <th scope="col">Node</th>
                 <th scope="col">Filename</th>
                 <th scope="col">Engine</th>
@@ -771,7 +861,7 @@ export function ModelsTab({
               </tr>
             </thead>
             <tbody>
-              {inventory.flatMap((inv) =>
+              {filteredInventory.flatMap((inv) =>
                 inv.files.map((f) => {
                   const engineModel = findEngineModel(inv.node_id, f.filename);
                   const isLoaded = engineModel?.status === "loaded";
@@ -800,23 +890,25 @@ export function ModelsTab({
 
                   return (
                     <tr key={`${inv.node_id}:${f.path}`}>
-                      <td>
-                        {f.managed ? (
-                          <input
-                            type="checkbox"
-                            aria-label={`Select ${f.filename} on ${inv.node_id}`}
-                            checked={Boolean(selectedModels[selKey])}
-                            onChange={(e) =>
-                              setSelectedModels((prev) => ({
-                                ...prev,
-                                [selKey]: e.target.checked
-                              }))
-                            }
-                          />
-                        ) : (
-                          <span className="muted" title="Read-only HF cache">—</span>
-                        )}
-                      </td>
+                      {manageMode && (
+                        <td>
+                          {f.managed ? (
+                            <input
+                              type="checkbox"
+                              aria-label={`Select ${f.filename} on ${inv.node_id}`}
+                              checked={Boolean(selectedModels[selKey])}
+                              onChange={(e) =>
+                                setSelectedModels((prev) => ({
+                                  ...prev,
+                                  [selKey]: e.target.checked
+                                }))
+                              }
+                            />
+                          ) : (
+                            <span className="muted" title="Read-only HF cache">—</span>
+                          )}
+                        </td>
+                      )}
                       <th scope="row">
                         <span className="node-tag">{inv.node_id}</span>
                       </th>
@@ -917,17 +1009,19 @@ export function ModelsTab({
                                   </>
                                 )}
                               </button>
-                              <button
-                                type="button"
-                                className="btn btn--sm"
-                                title="Update aliases pointing to this node"
-                                onClick={() => openAssignAliasesDialog(inv.node_id, engineModel.id)}
-                              >
-                                <Tag size={11} aria-hidden="true" /> Aliases
-                              </button>
+                              {manageMode && (
+                                <button
+                                  type="button"
+                                  className="btn btn--sm"
+                                  title="Update aliases pointing to this node"
+                                  onClick={() => openAssignAliasesDialog(inv.node_id, engineModel.id)}
+                                >
+                                  <Tag size={11} aria-hidden="true" /> Aliases
+                                </button>
+                              )}
                             </>
                           )}
-                          {f.managed ? (
+                          {manageMode && f.managed ? (
                             <button
                               type="button"
                               className="btn btn--sm btn--danger"
@@ -944,9 +1038,9 @@ export function ModelsTab({
                   );
                 })
               )}
-              {inventory.every((inv) => inv.files.length === 0) && (
+              {filteredInventory.every((inv) => inv.files.length === 0) && (
                 <tr>
-                  <td colSpan={8} className="muted empty-cell">
+                  <td colSpan={manageMode ? 8 : 7} className="muted empty-cell">
                     No models on disk.
                   </td>
                 </tr>
@@ -1030,9 +1124,21 @@ export function ModelsTab({
       <section className="panel" aria-labelledby={aliasCaptionId}>
         <div className="panel-head">
           <h2 id={aliasCaptionId}>Aliases</h2>
-          <button type="button" className="btn btn--sm btn--accent" onClick={() => openAliasDialog()}>
-            <Plus size={12} aria-hidden="true" /> Add Alias
-          </button>
+          <div className="row-actions">
+            <button
+              type="button"
+              className="btn btn--sm"
+              disabled={recomputingAliases}
+              onClick={() => void recomputeAutoAliases()}
+              title="Re-score models across all online nodes and update auto-managed aliases"
+            >
+              <RotateCcw size={12} className={recomputingAliases ? "spin" : ""} aria-hidden="true" />{" "}
+              Recompute Auto
+            </button>
+            <button type="button" className="btn btn--sm btn--accent" onClick={() => openAliasDialog()}>
+              <Plus size={12} aria-hidden="true" /> Add Alias
+            </button>
+          </div>
         </div>
 
         <div tabIndex={0} role="region" aria-labelledby={aliasCaptionId} className="table-wrapper">
@@ -1040,6 +1146,7 @@ export function ModelsTab({
             <thead>
               <tr>
                 <th scope="col">Alias</th>
+                <th scope="col">Mode</th>
                 <th scope="col">Kind</th>
                 <th scope="col">Primary Target</th>
                 <th scope="col">Fallback Target</th>
@@ -1047,41 +1154,69 @@ export function ModelsTab({
               </tr>
             </thead>
             <tbody>
-              {aliases.map((a) => (
-                <tr key={a.alias}>
-                  <th scope="row">
-                    <code>{a.alias}</code>
-                  </th>
-                  <td>{a.task_kind}</td>
-                  <td>
-                    <span className="node-tag">{a.primary_node}</span> <code>{a.primary_model}</code>
-                  </td>
-                  <td>
-                    {a.fallback_node ? (
-                      <>
-                        <span className="node-tag">{a.fallback_node}</span>{" "}
-                        <code>{a.fallback_model}</code>
-                      </>
-                    ) : (
-                      "—"
-                    )}
-                  </td>
-                  <td>
-                    <div className="row-actions">
-                      <button type="button" className="btn btn--sm" onClick={() => openAliasDialog(a)}>
-                        Edit
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn--sm btn--danger"
-                        onClick={() => deleteAlias(a.alias)}
+              {aliases.map((a) => {
+                const isAuto = a.managed_by === "auto";
+                const isCanonical = ["fast", "heavy", "coder", "vision", "reasoning", "embed"].includes(
+                  a.alias
+                );
+                return (
+                  <tr key={a.alias}>
+                    <th scope="row">
+                      <code>{a.alias}</code>
+                    </th>
+                    <td>
+                      <span
+                        className={`pill ${isAuto ? "pill--accent" : ""}`}
+                        title={
+                          isAuto
+                            ? a.auto_reason || "Automatically scored from cluster capabilities"
+                            : "Manually pinned by user"
+                        }
                       >
-                        <Trash2 size={12} aria-hidden="true" />
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
+                        {isAuto ? "Auto" : "Manual"}
+                      </span>
+                    </td>
+                    <td>{a.task_kind}</td>
+                    <td>
+                      <span className="node-tag">{a.primary_node}</span> <code>{a.primary_model}</code>
+                    </td>
+                    <td>
+                      {a.fallback_node ? (
+                        <>
+                          <span className="node-tag">{a.fallback_node}</span>{" "}
+                          <code>{a.fallback_model}</code>
+                        </>
+                      ) : (
+                        "—"
+                      )}
+                    </td>
+                    <td>
+                      <div className="row-actions">
+                        <button type="button" className="btn btn--sm" onClick={() => openAliasDialog(a)}>
+                          Edit
+                        </button>
+                        {!isAuto && isCanonical && (
+                          <button
+                            type="button"
+                            className="btn btn--sm"
+                            title="Release manual pin and let Splitch auto-manage this alias"
+                            onClick={() => void resetAliasToAuto(a.alias)}
+                          >
+                            <RotateCcw size={11} aria-hidden="true" /> Reset
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="btn btn--sm btn--danger"
+                          onClick={() => deleteAlias(a.alias)}
+                        >
+                          <Trash2 size={12} aria-hidden="true" />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -1091,6 +1226,7 @@ export function ModelsTab({
         dialogRef={aliasDialogRef}
         titleId={aliasDialogTitleId}
         nodes={nodes}
+        aliases={aliases}
         editAlias={editAlias}
         setEditAlias={setEditAlias}
         onSubmit={saveAlias}

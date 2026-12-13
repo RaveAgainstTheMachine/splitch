@@ -1,10 +1,11 @@
-import type { FormEvent, RefObject } from "react";
+import { useId, type FormEvent, type RefObject } from "react";
 import type { AliasConfig, NodeStatus } from "../../types";
 
 export interface AliasEditorDialogProps {
   dialogRef: RefObject<HTMLDialogElement | null>;
   titleId: string;
   nodes: NodeStatus[];
+  aliases: AliasConfig[];
   editAlias: AliasConfig;
   setEditAlias: (next: AliasConfig) => void;
   onSubmit: (e: FormEvent) => void | Promise<void>;
@@ -14,10 +15,22 @@ export function AliasEditorDialog({
   dialogRef,
   titleId,
   nodes,
+  aliases,
   editAlias,
   setEditAlias,
   onSubmit
 }: AliasEditorDialogProps) {
+  const primaryDatalistId = useId();
+  const fallbackDatalistId = useId();
+  const trimmedName = editAlias.alias.trim().toLowerCase();
+  const matchedAlias = trimmedName
+    ? aliases.find((a) => a.alias.toLowerCase() === trimmedName)
+    : undefined;
+  const primaryModels =
+    nodes.find((n) => n.node_id === editAlias.primary_node)?.telemetry?.models ?? [];
+  const fallbackModels =
+    nodes.find((n) => n.node_id === editAlias.fallback_node)?.telemetry?.models ?? [];
+
   return (
     <dialog
       ref={dialogRef}
@@ -33,9 +46,22 @@ export function AliasEditorDialog({
             autoFocus
             value={editAlias.alias}
             onChange={(e) => setEditAlias({ ...editAlias, alias: e.target.value })}
-            placeholder="e.g. heavy, fast, fim"
+            placeholder="e.g. heavy, fast, coder, vision"
           />
         </label>
+        {trimmedName && (
+          <p className="muted" style={{ margin: "-0.25rem 0 0.25rem", fontSize: "0.78rem" }}>
+            {matchedAlias?.managed_by === "auto" ? (
+              <span className="pill pill--accent">
+                Overriding auto-managed alias (will switch to Manual)
+              </span>
+            ) : matchedAlias ? (
+              <span className="pill">Editing existing manual alias</span>
+            ) : (
+              <span className="pill pill--ok">Creating new custom alias</span>
+            )}
+          </p>
+        )}
         <label>
           Task Kind
           <select
@@ -49,6 +75,7 @@ export function AliasEditorDialog({
           >
             <option value="code">code</option>
             <option value="chat">chat</option>
+            <option value="vision">vision</option>
             <option value="fim">fim</option>
             <option value="embed">embed</option>
           </select>
@@ -71,10 +98,16 @@ export function AliasEditorDialog({
             Primary Model ID
             <input
               required
+              list={primaryDatalistId}
               value={editAlias.primary_model}
               onChange={(e) => setEditAlias({ ...editAlias, primary_model: e.target.value })}
               placeholder="e.g. qwen3-coder:30b"
             />
+            <datalist id={primaryDatalistId}>
+              {primaryModels.map((m) => (
+                <option key={m.id} value={m.id} />
+              ))}
+            </datalist>
           </label>
         </div>
         <div className="two-col">
@@ -97,12 +130,18 @@ export function AliasEditorDialog({
           <label>
             Fallback Model ID
             <input
+              list={fallbackDatalistId}
               value={editAlias.fallback_model ?? ""}
               onChange={(e) =>
                 setEditAlias({ ...editAlias, fallback_model: e.target.value || null })
               }
               placeholder="e.g. qwen3-8b"
             />
+            <datalist id={fallbackDatalistId}>
+              {fallbackModels.map((m) => (
+                <option key={m.id} value={m.id} />
+              ))}
+            </datalist>
           </label>
         </div>
         <div className="modal-actions">

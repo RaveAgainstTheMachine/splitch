@@ -123,9 +123,21 @@ async def stream_chat_events(
     exec_node = resolve_exec_node(cluster, active_conv.exec_node)
 
     # Sticky auto-routing: avoid downgrading to `fast` mid-conversation on short
-    # follow-ups ("Continue", "enabled") once a session has escalated to `heavy`.
+    # follow-ups ("Continue", "enabled") once a session has escalated to `heavy`/`coder`,
+    # unless the current turn includes images and a `vision` alias is available.
     effective_requested_model = conv.model
-    if conv.model.strip() in ("auto", "splitch/auto", "") and "heavy" in cluster.aliases:
+    has_turn_images = any(
+        isinstance(m, dict)
+        and isinstance(m.get("content"), list)
+        and any(
+            isinstance(p, dict) and p.get("type") in ("image_url", "image", "input_image")
+            for p in m["content"]
+        )
+        for m in openai_msgs[-2:]
+    )
+    if has_turn_images and conv.model.strip() in ("auto", "splitch/auto", "") and "vision" in cluster.aliases:
+        effective_requested_model = "vision"
+    elif conv.model.strip() in ("auto", "splitch/auto", "") and "heavy" in cluster.aliases:
         heavy_alias = cluster.aliases["heavy"]
         prior_msgs = await asyncio.to_thread(store.list_messages, conv_id)
         prior_used_heavy = bool(active_conv.compacted_summary.strip()) or any(

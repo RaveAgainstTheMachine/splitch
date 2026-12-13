@@ -139,11 +139,14 @@ class NodeUpdateRequest(BaseModel):
 
 class AliasConfig(BaseModel):
     alias: str
-    task_kind: Literal["chat", "code", "fim", "embed", "image", "video"] = "chat"
+    task_kind: Literal["chat", "code", "fim", "embed", "vision", "image", "video"] = "chat"
     primary_node: str
     primary_model: str
     fallback_node: str | None = None
     fallback_model: str | None = None
+    managed_by: Literal["auto", "manual"] = "manual"
+    auto_score: float | None = None
+    auto_reason: str | None = None
 
 
 class ControlState(BaseModel):

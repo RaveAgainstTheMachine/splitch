@@ -20,6 +20,7 @@ from fastapi import WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
 
 from backend.desktop.icons import normalize_accent_hex
+from backend.router.auto_aliases import inventory_signature, recompute_auto_aliases
 from backend.router.config import (
     SplitchConfig,
     default_data_root,
@@ -161,6 +162,7 @@ class ClusterState:
         self.metric_gaming_yields: dict[str, int] = {}
         self.metric_circuit_breaks: dict[str, int] = {}
         self.metric_tokens_generated: dict[tuple[str, str], int] = {}
+        self._last_model_inventory_sig: tuple[Any, ...] | None = None
 
     CIRCUIT_BREAKER_THRESHOLD = 3
     CIRCUIT_BREAKER_COOLDOWN_S = 15.0
@@ -593,6 +595,8 @@ class ClusterState:
 
         healed: list[str] = []
         for alias in self.aliases.values():
+            if alias.managed_by == "auto":
+                continue
             replacement = (embed_ids[0] if embed_ids else None) if alias.task_kind == "embed" else (gen_ids[0] if gen_ids else None)
             if not replacement:
                 continue
@@ -614,6 +618,20 @@ class ClusterState:
             with contextlib.suppress(OSError):
                 await self.persist_aliases()
         return healed
+
+    async def sync_auto_aliases(self, *, force: bool = False) -> list[str]:
+        """Recompute capability-based auto aliases when cluster model inventory changes."""
+        sig = inventory_signature(self.nodes)
+        if not force and sig == self._last_model_inventory_sig:
+            return []
+        self._last_model_inventory_sig = sig
+        changed, updated = recompute_auto_aliases(self.nodes, self.aliases)
+        if changed:
+            with contextlib.suppress(OSError):
+                await self.persist_aliases()
+            if updated:
+                self._schedule_event("auto_aliases_updated", "router", ",".join(updated))
+        return updated
 
     async def _poll_single(self, node: NodeStatus) -> None:
         assert self._poll_client is not None
@@ -683,6 +701,7 @@ class ClusterState:
         if not self.nodes:
             return
         await asyncio.gather(*(self._poll_single(n) for n in self.nodes.values()))
+        await self.sync_auto_aliases()
         await self.broadcast_snapshot()
 
     async def _poll_loop(self) -> None:

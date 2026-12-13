@@ -66,3 +66,46 @@ def infer_model_capabilities(
     if _UNCEN_RE.search(low):
         caps.append("uncen")
     return caps
+
+
+_MOE_TOTAL_ACTIVE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*b[-_ ]a(\d+(?:\.\d+)?)\s*b", re.IGNORECASE)
+_MOE_MUL_RE = re.compile(r"(\d+)\s*x\s*(\d+(?:\.\d+)?)\s*b", re.IGNORECASE)
+_PARAM_B_RE = re.compile(r"(?:^|[-_/:.\s])(\d+(?:\.\d+)?)\s*b(?:$|[-_/:.\s])", re.IGNORECASE)
+
+_QUANT_SCORES: list[tuple[re.Pattern[str], float]] = [
+    (re.compile(r"(?:^|[-_.])(?:fp16|bf16|f16)(?:$|[-_.])", re.IGNORECASE), 1.0),
+    (re.compile(r"(?:^|[-_.])(?:q8_0|q8|8bit)(?:$|[-_.])", re.IGNORECASE), 0.95),
+    (re.compile(r"(?:^|[-_.])(?:q6_k(?:_xl)?|6bit)(?:$|[-_.])", re.IGNORECASE), 0.88),
+    (re.compile(r"(?:^|[-_.])(?:q5_k_[msl]|q5_0|5bit)(?:$|[-_.])", re.IGNORECASE), 0.82),
+    (re.compile(r"(?:^|[-_.])(?:q4_k_[msl]|iq4_xs|q4_0|4bit)(?:$|[-_.])", re.IGNORECASE), 0.75),
+    (re.compile(r"(?:^|[-_.])(?:q3_k_[msl]|3bit)(?:$|[-_.])", re.IGNORECASE), 0.55),
+    (re.compile(r"(?:^|[-_.])(?:q2_k|iq2_xs|2bit)(?:$|[-_.])", re.IGNORECASE), 0.35),
+]
+
+
+def parse_param_billions(name: str) -> float | None:
+    """Extract approximate parameter count in billions from a model ID or filename."""
+    s = (name or "").strip()
+    if not s:
+        return None
+    m = _MOE_TOTAL_ACTIVE_RE.search(s)
+    if m:
+        return float(m.group(1))
+    m = _MOE_MUL_RE.search(s)
+    if m:
+        return float(m.group(1)) * float(m.group(2))
+    m = _PARAM_B_RE.search(s)
+    if m:
+        val = float(m.group(1))
+        if 0.1 <= val <= 1000.0:
+            return val
+    return None
+
+
+def parse_quant_score(name: str) -> float:
+    """Return a normalized quantization quality score in [0.35, 1.0]."""
+    s = (name or "").strip()
+    for pat, score in _QUANT_SCORES:
+        if pat.search(s):
+            return score
+    return 0.72

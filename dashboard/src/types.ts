@@ -115,11 +115,14 @@ export interface NodeStatus {
 
 export interface AliasConfig {
   alias: string;
-  task_kind: "chat" | "code" | "fim" | "embed" | "image" | "video";
+  task_kind: "chat" | "code" | "fim" | "embed" | "vision" | "image" | "video";
   primary_node: string;
   primary_model: string;
   fallback_node: string | null;
   fallback_model: string | null;
+  managed_by?: "auto" | "manual";
+  auto_score?: number | null;
+  auto_reason?: string | null;
 }
 
 export interface ControlState {

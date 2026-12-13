@@ -822,7 +822,8 @@ async def test_ui_overview_settings_media_models_memory_e2e(tmp_path: Path) -> N
                 assert "ComfyUI Workflow JSON" not in form_text
                 assert "CFG Scale" not in form_text
 
-                # Switch to Models & Aliases tab and verify incomplete sharded GGUF badge, capability pills, and bulk delete bar
+                # Switch to Models & Aliases tab and verify incomplete sharded GGUF badge, capability pills,
+                # hidden Manage Mode by default, and bulk delete bar once Manage is toggled on
                 await eval_js(
                     "Array.from(document.querySelectorAll('[role=\"tab\"]'))"
                     ".find(t => (t.textContent || '').includes('Models & Aliases')).click()"
@@ -839,7 +840,21 @@ async def test_ui_overview_settings_media_models_memory_e2e(tmp_path: Path) -> N
                     "Array.from(document.querySelectorAll('.inventory-table .pill')).some(p => p.textContent.trim() === 'vision') && "
                     "Array.from(document.querySelectorAll('.inventory-table .pill')).some(p => p.textContent.trim() === 'moe')"
                 )
+                # Manage controls (checkboxes, bulk bar, Delete buttons) must be hidden by default
                 assert not await eval_js("Boolean(document.querySelector('.bulk-action-bar'))")
+                assert not await eval_js("Boolean(document.querySelector('input[aria-label=\"Select all managed models\"]'))")
+                assert not await eval_js(
+                    "Array.from(document.querySelectorAll('.inventory-table button')).some(b => (b.textContent || '').includes('Delete'))"
+                )
+
+                # Click Manage cog toggle to expose selection & delete controls
+                await eval_js(
+                    "Array.from(document.querySelectorAll('button'))"
+                    ".find(b => b.hasAttribute('aria-pressed') && (b.textContent || '').includes('Manage')).click()"
+                )
+                await wait_until(
+                    "Boolean(document.querySelector('input[aria-label=\"Select all managed models\"]'))"
+                )
 
                 await eval_js(
                     "document.querySelector('input[aria-label=\"Select Qwen2.5-VL-7B-Q4_K_M.gguf on dual-rig\"]').click()"
@@ -878,6 +893,33 @@ async def test_ui_overview_settings_media_models_memory_e2e(tmp_path: Path) -> N
                     "!document.querySelector('.bulk-action-bar') && "
                     "!(document.querySelector('.inventory-table')?.textContent || '').includes('Qwen2.5-VL-7B-Q4_K_M.gguf')"
                 )
+
+                # Exit Manage Mode and verify checkboxes hide again
+                await eval_js(
+                    "Array.from(document.querySelectorAll('button'))"
+                    ".find(b => b.getAttribute('aria-pressed') === 'true' && (b.textContent || '').includes('Done')).click()"
+                )
+                await wait_until(
+                    "!document.querySelector('input[aria-label=\"Select all managed models\"]')"
+                )
+
+                # Verify Add Alias dialog live status indicator
+                await eval_js(
+                    "Array.from(document.querySelectorAll('button'))"
+                    ".find(b => (b.textContent || '').includes('Add Alias')).click()"
+                )
+                await wait_until("Boolean(document.querySelector('dialog[open]'))")
+                await eval_js("""(() => {
+                    const inp = document.querySelector('dialog[open] input');
+                    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+                    setter.call(inp, 'my-custom-alias');
+                    inp.dispatchEvent(new Event('input', { bubbles: true }));
+                })()""")
+                await wait_until(
+                    "(document.querySelector('dialog[open]')?.textContent || '').includes('Creating new custom alias')"
+                )
+                await eval_js("document.querySelector('dialog[open]')?.close()")
+                await wait_until("!document.querySelector('dialog[open]')")
 
                 # Switch back to Agent Chat, open Context & Memory -> Long-Term Memory, create/promote/delete
                 await eval_js(

@@ -736,7 +736,10 @@ def build_models_router(cluster: ClusterState, data_dir: Path) -> APIRouter:
                 r = await client.delete(f"{node.agent_url}/files/models/{filename}")
                 if r.status_code >= 400:
                     raise HTTPException(status_code=r.status_code, detail=r.text[:300])
-                return r.json()
+                data = r.json()
+                await cluster.sync_auto_aliases(force=True)
+                await cluster.broadcast_snapshot()
+                return data
         except HTTPException:
             raise
         except httpx.HTTPError as exc:
@@ -762,7 +765,10 @@ def build_models_router(cluster: ClusterState, data_dir: Path) -> APIRouter:
                 )
                 if r.status_code >= 400:
                     raise HTTPException(status_code=r.status_code, detail=r.text[:300])
-                return r.json()
+                data = r.json()
+                await cluster.sync_auto_aliases(force=True)
+                await cluster.broadcast_snapshot()
+                return data
         except HTTPException:
             raise
         except httpx.HTTPError as exc:
@@ -778,10 +784,42 @@ def build_models_router(cluster: ClusterState, data_dir: Path) -> APIRouter:
         if not re.fullmatch(r"[a-z0-9][a-z0-9_\-]{0,31}", clean):
             raise HTTPException(status_code=400, detail="Invalid alias name")
         cfg.alias = clean
+        cfg.managed_by = "manual"
+        cfg.auto_score = None
+        cfg.auto_reason = None
         cluster.aliases[clean] = cfg
         await _persist_aliases()
         await cluster.broadcast_snapshot()
         return cfg
+
+    @router.post("/aliases/recompute")
+    async def recompute_aliases() -> dict:
+        updated = await cluster.sync_auto_aliases(force=True)
+        await cluster.broadcast_snapshot()
+        return {
+            "ok": True,
+            "updated": updated,
+            "aliases": [a.model_dump() for a in cluster.aliases.values()],
+        }
+
+    @router.post("/aliases/{alias_name}/reset")
+    async def reset_alias_to_auto(alias_name: str) -> dict:
+        clean = alias_name.strip()
+        if not re.fullmatch(r"[a-z0-9][a-z0-9_\-]{0,31}", clean):
+            raise HTTPException(status_code=400, detail="Invalid alias name")
+        if clean in cluster.aliases:
+            del cluster.aliases[clean]
+        updated = await cluster.sync_auto_aliases(force=True)
+        await _persist_aliases()
+        await cluster.broadcast_snapshot()
+        resulting = cluster.aliases.get(clean)
+        return {
+            "ok": True,
+            "alias": clean,
+            "updated": updated,
+            "removed": resulting is None,
+            "config": resulting.model_dump() if resulting is not None else None,
+        }
 
     @router.delete("/aliases/{alias_name}")
     async def delete_alias(alias_name: str) -> dict:
