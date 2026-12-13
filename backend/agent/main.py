@@ -94,6 +94,24 @@ from backend.agent.media_routes import (
 from backend.agent.media_routes import (
     scan_local_media_models as _scan_local_media_models_impl,
 )
+from backend.agent.model_files import (
+    GGUF_SHARD_RE as _GGUF_SHARD_RE,
+)
+from backend.agent.model_files import (
+    ModelInventoryCache,
+)
+from backend.agent.model_files import (
+    collapse_gguf_shards as _collapse_gguf_shards,  # noqa: F401
+)
+from backend.agent.model_files import (
+    resolve_hf_hub_cache_dirs as _resolve_hf_hub_cache_dirs,  # noqa: F401
+)
+from backend.agent.model_files import (
+    scan_local_ggufs as _scan_local_ggufs_impl,
+)
+from backend.agent.model_files import (
+    scan_local_mlx_models as _scan_local_mlx_models_impl,
+)
 from backend.agent.strata_routes import (
     build_strata_agent_router,
 )
@@ -157,14 +175,9 @@ from backend.shared.mcp_stdio import (
     run_stdio_mcp_list_tools,
 )
 from backend.shared.model_capabilities import (
-    classify_model_kind,
-    infer_model_capabilities,
-    is_mmproj_filename,
-)
-from backend.shared.model_metadata import (
-    ModelMetadata,
-    read_dir_metadata,
-    read_gguf_metadata,
+    classify_model_kind,  # noqa: F401
+    infer_model_capabilities,  # noqa: F401
+    is_mmproj_filename,  # noqa: F401
 )
 from backend.shared.models import (
     AgentMcpExecRequest,
@@ -351,127 +364,12 @@ async def _collect_media_engine(
 
 
 
-_GGUF_SHARD_RE = re.compile(
-    r"^(?P<prefix>.+)-(?P<idx>\d{5})-of-(?P<total>\d{5})\.gguf$", re.IGNORECASE
-)
-_GGUF_META_CACHE: dict[tuple[str, int, int], ModelMetadata | None] = {}
-
-
-def _cached_gguf_metadata(path: Path) -> ModelMetadata | None:
-    try:
-        st = path.stat()
-        key = (str(path), st.st_mtime_ns, st.st_size)
-    except OSError:
-        return None
-    if key not in _GGUF_META_CACHE:
-        if len(_GGUF_META_CACHE) > 512:
-            _GGUF_META_CACHE.clear()
-        _GGUF_META_CACHE[key] = read_gguf_metadata(path)
-    return _GGUF_META_CACHE[key]
-
-
-def _collapse_gguf_shards(raw_entries: list[tuple[Path, float, bool]]) -> list[LocalModelFile]:
-    files: list[LocalModelFile] = []
-    mmproj_dirs = {
-        str(entry.parent)
-        for entry, _, _ in raw_entries
-        if is_mmproj_filename(entry.name)
-    }
-    shard_groups: dict[tuple[str, str, int, bool], list[tuple[int, Path, float]]] = {}
-    for entry, size_gb, managed in raw_entries:
-        m = _GGUF_SHARD_RE.match(entry.name)
-        if m:
-            total_shards = int(m.group("total"))
-            idx = int(m.group("idx"))
-            if total_shards > 1 and 1 <= idx <= total_shards:
-                key = (str(entry.parent), m.group("prefix").lower(), total_shards, managed)
-                shard_groups.setdefault(key, []).append((idx, entry, size_gb))
-                continue
-        meta = _cached_gguf_metadata(entry) if entry.suffix.lower() == ".gguf" else None
-        is_comp_hint = is_mmproj_filename(entry.name) or (meta.is_component if meta else False)
-        has_mmproj = str(entry.parent) in mmproj_dirs and not is_comp_hint
-        caps = infer_model_capabilities(entry.name, has_mmproj=has_mmproj, metadata=meta)
-        kind, is_comp = classify_model_kind(entry.name, capabilities=caps, metadata=meta)
-        files.append(
-            LocalModelFile(
-                filename=entry.name,
-                path=str(entry),
-                size_gb=size_gb,
-                managed=managed,
-                capabilities=caps,
-                model_kind=kind,  # type: ignore[arg-type]
-                is_component=is_comp,
-                params_b=meta.params_b if meta else None,
-                quant=meta.quant if meta else None,
-                source_label=None if managed else "External Directory",
-            )
-        )
-    for (_parent, _prefix_lo, total_shards, managed), parts in shard_groups.items():
-        parts.sort(key=lambda item: item[0])
-        primary = parts[0][1]
-        has_first = parts[0][0] == 1
-        present = len(parts)
-        meta = _cached_gguf_metadata(primary) if primary.suffix.lower() == ".gguf" else None
-        has_mmproj = str(primary.parent) in mmproj_dirs
-        caps = infer_model_capabilities(primary.name, has_mmproj=has_mmproj, metadata=meta)
-        kind, is_comp = classify_model_kind(primary.name, capabilities=caps, metadata=meta)
-        files.append(
-            LocalModelFile(
-                filename=primary.name,
-                path=str(primary),
-                size_gb=round(sum(sz for _, _, sz in parts), 2),
-                managed=managed,
-                shard_count=total_shards,
-                shards_present=present,
-                incomplete_shards=(present != total_shards or not has_first),
-                shard_files=[p.name for _, p, _ in parts],
-                capabilities=caps,
-                model_kind=kind,  # type: ignore[arg-type]
-                is_component=is_comp,
-                params_b=meta.params_b if meta else None,
-                quant=meta.quant if meta else None,
-                source_label=None if managed else "External Directory",
-            )
-        )
-    files.sort(key=lambda f: f.filename.lower())
-    return files
-
-
 def _scan_local_ggufs() -> list[LocalModelFile]:
-    raw_entries: list[tuple[Path, float, bool]] = []
-    seen_paths: set[str] = set()
-    primary_root = Path(STORAGE_PATH)
-    if primary_root.exists():
-        for pat in ("*.gguf", "*.strata"):
-            for entry in sorted(primary_root.glob(pat)):
-                if not entry.is_file():
-                    continue
-                try:
-                    size_gb = round(entry.stat().st_size / (1024**3), 2)
-                except OSError:
-                    continue
-                resolved = str(entry.resolve())
-                seen_paths.add(resolved)
-                raw_entries.append((entry, size_gb, True))
+    return _scan_local_ggufs_impl(STORAGE_PATH, EXTRA_MODEL_DIRS)
 
-    for extra in EXTRA_MODEL_DIRS:
-        root = Path(extra)
-        if not root.exists():
-            continue
-        for pat in ("*.gguf", "*.strata"):
-            for entry in sorted(root.rglob(pat)):
-                try:
-                    if not entry.is_file():
-                        continue
-                    resolved = str(entry.resolve())
-                    if resolved in seen_paths:
-                        continue
-                    size_bytes = entry.stat().st_size
-                    seen_paths.add(resolved)
-                    raw_entries.append((entry, round(size_bytes / (1024**3), 2), False))
-                except OSError:
-                    continue
-    return _collapse_gguf_shards(raw_entries)
+
+def _scan_local_mlx_models() -> list[LocalModelFile]:
+    return _scan_local_mlx_models_impl(STORAGE_PATH)
 
 
 class AgentState:
@@ -511,6 +409,7 @@ class AgentState:
         )
         self._task: asyncio.Task | None = None
         self._refresh_task: asyncio.Task | None = None
+        self.model_inventory_cache: ModelInventoryCache = ModelInventoryCache(ttl_s=30.0)
 
     def schedule_poll(self, coro_factory=None) -> None:
         """Schedule an out-of-band refresh when the agent lifespan is active."""
@@ -645,6 +544,7 @@ async def lifespan(_app: FastAPI):
     state.client = httpx.AsyncClient(timeout=httpx.Timeout(5.0, connect=2.0))
     await state.poll_once()
     state._task = asyncio.create_task(state._loop())
+    spawn_bg(state.model_inventory_cache.get(STORAGE_PATH, EXTRA_MODEL_DIRS))
     yield
     if state.sd_proc and state.sd_proc.returncode is None:
         state.sd_proc.terminate()
@@ -758,112 +658,22 @@ async def model_action(action: Literal["load", "unload"], req: ModelActionReques
 # ── Local GGUF Storage Management ────────────────────────────────────────────
 
 
-def _resolve_hf_hub_cache_dirs() -> list[Path]:
-    """Return candidate HuggingFace Hub cache directories honoring standard env vars."""
-    candidates: list[Path] = []
-    if env_hub := os.getenv("HF_HUB_CACHE", "").strip():
-        candidates.append(Path(env_hub))
-    if env_home := os.getenv("HF_HOME", "").strip():
-        candidates.append(Path(env_home) / "hub")
-    if not os.getenv("PYTEST_CURRENT_TEST"):
-        if xdg := os.getenv("XDG_CACHE_HOME", "").strip():
-            candidates.append(Path(xdg) / "huggingface" / "hub")
-        candidates.append(Path.home() / ".cache" / "huggingface" / "hub")
-    out: list[Path] = []
-    seen: set[str] = set()
-    for p in candidates:
-        key = str(p)
-        if key not in seen and p.is_dir():
-            seen.add(key)
-            out.append(p)
-    return out
-
-
-def _scan_local_mlx_models() -> list[LocalModelFile]:
-    files: list[LocalModelFile] = []
-    seen_names: set[str] = set()
-
-    def _add_mlx_dir(entry: Path, display_name: str, *, managed: bool) -> None:
-        if display_name.lower() in seen_names:
-            return
-        meta = read_dir_metadata(entry)
-        has_weights = any(entry.glob("*.safetensors")) or any(entry.glob("*.bin"))
-        if meta is None and not ((entry / "config.json").is_file() and has_weights):
-            return
-        if not has_weights and not (entry / "model_index.json").is_file():
-            return
-        total_bytes = 0
-        for child in entry.rglob("*"):
-            if child.is_file():
-                with contextlib.suppress(OSError):
-                    total_bytes += child.stat().st_size
-        has_vision_cfg = (entry / "preprocessor_config.json").is_file() or (
-            entry / "video_preprocessor_config.json"
-        ).is_file()
-        caps = infer_model_capabilities(display_name, has_mmproj=has_vision_cfg, metadata=meta)
-        kind, is_comp = classify_model_kind(display_name, capabilities=caps, metadata=meta)
-        seen_names.add(display_name.lower())
-        files.append(
-            LocalModelFile(
-                filename=display_name,
-                path=str(entry),
-                size_gb=round(total_bytes / (1024**3), 2),
-                managed=managed,
-                format="mlx",
-                capabilities=caps,
-                model_kind=kind,  # type: ignore[arg-type]
-                is_component=is_comp,
-                params_b=meta.params_b if meta else None,
-                quant=meta.quant if meta else None,
-                source_label=None if managed else "HF Cache (read-only)",
-            )
-        )
-
-    mlx_root = Path(STORAGE_PATH) / "mlx"
-    if mlx_root.exists() and mlx_root.is_dir():
-        for entry in sorted(mlx_root.iterdir()):
-            if entry.is_dir():
-                _add_mlx_dir(entry, entry.name, managed=True)
-
-    # Surface read-only HuggingFace Hub cached Safetensors/MLX/Diffusers models across all engines
-    for hf_hub in _resolve_hf_hub_cache_dirs():
-        for repo_dir in sorted(hf_hub.glob("models--*")):
-            snaps = repo_dir / "snapshots"
-            if not snaps.is_dir():
-                continue
-            repo_id = repo_dir.name[len("models--") :].replace("--", "/", 1)
-            snap_target: Path | None = None
-            ref_main = repo_dir / "refs" / "main"
-            if ref_main.is_file():
-                with contextlib.suppress(OSError):
-                    rev = ref_main.read_text(encoding="utf-8").strip()
-                    if rev and (snaps / rev).is_dir():
-                        snap_target = snaps / rev
-            if snap_target is None:
-                for snap in sorted(snaps.iterdir()):
-                    if snap.is_dir():
-                        snap_target = snap
-                        break
-            if snap_target is not None:
-                _add_mlx_dir(snap_target, repo_id, managed=False)
-
-    return files
-
-
 @app.get("/files/models", response_model=NodeModelInventory)
-async def list_model_files() -> NodeModelInventory:
-    ggufs = await asyncio.to_thread(_scan_local_ggufs)
-    mlxs = await asyncio.to_thread(_scan_local_mlx_models)
+async def list_model_files(refresh: bool = False) -> NodeModelInventory:
+    files = await state.model_inventory_cache.get(
+        STORAGE_PATH, EXTRA_MODEL_DIRS, refresh=refresh
+    )
     return NodeModelInventory(
         node_id=NODE_ID,
         storage_path=STORAGE_PATH,
-        files=[*ggufs, *mlxs],
+        files=files,
         downloads=list(state.downloads.values()),
     )
 
 
 async def _refresh_engine_model_index(expected_stem: str | None = None) -> None:
     """Refresh llama-server --models-dir index after a GGUF is added or removed."""
+    state.model_inventory_cache.invalidate()
     await state.poll_once()
     if state.snapshot.engine != "llama-server":
         return
@@ -955,13 +765,16 @@ async def _run_hf_download(
 
 
 async def _run_hf_mlx_download(job: DownloadJob, *, hf_token_override: str = "") -> None:
-    await _run_hf_mlx_download_impl(
-        job,
-        storage_path=STORAGE_PATH,
-        poll_once_cb=state.poll_once,
-        async_client_cls=httpx.AsyncClient,
-        hf_token_override=hf_token_override,
-    )
+    try:
+        await _run_hf_mlx_download_impl(
+            job,
+            storage_path=STORAGE_PATH,
+            poll_once_cb=state.poll_once,
+            async_client_cls=httpx.AsyncClient,
+            hf_token_override=hf_token_override,
+        )
+    finally:
+        state.model_inventory_cache.invalidate()
 
 
 @app.post("/files/models/pull", response_model=DownloadJob)
@@ -1093,12 +906,14 @@ async def _delete_single_model_file(filename: str, *, refresh_index: bool = True
             for p in siblings or [target]:
                 await asyncio.to_thread(p.unlink)
                 deleted_names.append(p.name)
+            state.model_inventory_cache.invalidate()
             if refresh_index:
                 state.schedule_poll(_refresh_engine_model_index)
             return {"ok": True, "deleted": filename, "deleted_shards": deleted_names}
         if not target.exists():
             raise HTTPException(status_code=404, detail="Model file not found")
         await asyncio.to_thread(target.unlink)
+        state.model_inventory_cache.invalidate()
         if refresh_index:
             state.schedule_poll(_refresh_engine_model_index)
         return {"ok": True, "deleted": filename}
@@ -1110,6 +925,7 @@ async def _delete_single_model_file(filename: str, *, refresh_index: bool = True
     if not mlx_target.is_dir():
         raise HTTPException(status_code=404, detail="Model file or MLX directory not found")
     await asyncio.to_thread(shutil.rmtree, mlx_target)
+    state.model_inventory_cache.invalidate()
     if refresh_index:
         spawn_bg(state.poll_once())
     return {"ok": True, "deleted": filename}

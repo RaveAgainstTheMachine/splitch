@@ -338,3 +338,32 @@ def test_read_gguf_metadata_caps_nested_array_depth(tmp_path: Path) -> None:
     parts.append(struct.pack("<IQ", 4, 0))  # innermost UINT32[0]
     nested.write_bytes(b"".join(parts))
     assert read_gguf_metadata(nested) is None
+
+
+@pytest.mark.asyncio
+async def test_model_inventory_cache_single_flight_and_invalidation(tmp_path: Path) -> None:
+    import asyncio
+
+    from backend.agent.model_files import ModelInventoryCache
+
+    (tmp_path / "model-a-Q4_K_M.gguf").write_bytes(b"a" * 64)
+    cache = ModelInventoryCache(ttl_s=30.0)
+
+    # 10 concurrent callers on cold cache must share a single scan
+    results = await asyncio.gather(
+        *(cache.get(str(tmp_path), []) for _ in range(10))
+    )
+    assert cache.scan_count == 1
+    assert all(len(r) == 1 and r[0].filename == "model-a-Q4_K_M.gguf" for r in results)
+
+    # Warm hit does not re-scan
+    warm = await cache.get(str(tmp_path), [])
+    assert cache.scan_count == 1
+    assert len(warm) == 1
+
+    # Add a second file + invalidate -> rescans cleanly
+    (tmp_path / "model-b-Q8_0.gguf").write_bytes(b"b" * 64)
+    cache.invalidate()
+    refreshed = await cache.get(str(tmp_path), [])
+    assert cache.scan_count == 2
+    assert {f.filename for f in refreshed} == {"model-a-Q4_K_M.gguf", "model-b-Q8_0.gguf"}

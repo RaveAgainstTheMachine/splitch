@@ -1041,6 +1041,87 @@ dialog h2 {
   container-type: inline-size;
 }
 
+.table-wrapper--fit {
+  overflow-x: hidden;
+  max-block-size: none;
+}
+
+.aliases-table,
+.aliases-edit-table {
+  table-layout: fixed;
+  width: 100%;
+}
+
+.aliases-edit-table .col-alias {
+  width: 24%;
+}
+
+.aliases-edit-table .col-targets {
+  width: 56%;
+}
+
+.aliases-edit-table .col-actions {
+  width: 20%;
+}
+
+.aliases-table .col-alias {
+  width: 28%;
+}
+
+.aliases-table .col-targets {
+  width: 72%;
+}
+
+.alias-cell__top {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+}
+
+.alias-cell__meta {
+  margin-top: 0.2rem;
+  font-size: 0.72rem;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.target-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  min-width: 0;
+}
+
+.target-row {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-width: 0;
+}
+
+.target-row--fallback {
+  opacity: 0.82;
+  padding-inline-start: 0.35rem;
+}
+
+.target-row__arrow {
+  color: var(--muted);
+  font-size: 0.78rem;
+  flex-shrink: 0;
+}
+
+.code-truncate {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
 .data-table {
   width: 100%;
   border-collapse: separate;
@@ -1131,16 +1212,12 @@ dialog h2 {
   }
 
   .aliases-table {
-    --label-2: "Kind";
-    --label-3: "Primary";
-    --label-4: "Fallback";
+    --label-2: "Targets";
   }
 
   .aliases-edit-table {
-    --label-2: "Kind";
-    --label-3: "Primary";
-    --label-4: "Fallback";
-    --label-5: "Actions";
+    --label-2: "Targets";
+    --label-3: "Actions";
   }
 
   .inventory-table {

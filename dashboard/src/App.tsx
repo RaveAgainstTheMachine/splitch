@@ -21,6 +21,7 @@ import {
 import { ChatTab } from "./components/ChatTab";
 import { ConfirmDialog, type ConfirmState } from "./components/ConfirmDialog";
 import type { SettingsTabId } from "./components/SettingsDialog";
+import { truncateMiddle } from "./utils/paths";
 
 const McpTab = lazy(() => import("./components/McpTab").then((m) => ({ default: m.McpTab })));
 const MediaTab = lazy(() => import("./components/MediaTab").then((m) => ({ default: m.MediaTab })));
@@ -774,55 +775,63 @@ export default function App() {
                   tabIndex={0}
                   role="region"
                   aria-labelledby={aliasCaptionId}
-                  className="table-wrapper"
+                  className="table-wrapper table-wrapper--fit"
                 >
                   <table className="data-table aliases-table">
                     <caption id={aliasCaptionId}>
                       <Layers size={14} aria-hidden="true" /> Logical Model Aliases
                     </caption>
+                    <colgroup>
+                      <col className="col-alias" />
+                      <col className="col-targets" />
+                    </colgroup>
                     <thead>
                       <tr>
                         <th scope="col">Alias</th>
-                        <th scope="col">Mode</th>
-                        <th scope="col">Kind</th>
-                        <th scope="col">Primary</th>
-                        <th scope="col">Fallback</th>
+                        <th scope="col">Routing Targets</th>
                       </tr>
                     </thead>
                     <tbody>
                       {(snapshot?.aliases ?? []).map((a) => {
                         const isAuto = a.managed_by === "auto";
+                        const metaTitle = isAuto
+                          ? `${a.auto_score != null ? `${a.auto_score.toFixed(1)} pts · ` : ""}${a.auto_reason || "Automatically scored"}`
+                          : "Manually pinned";
                         return (
                           <tr key={a.alias}>
                             <th scope="row">
-                              <code>{a.alias}</code>
+                              <div className="alias-cell__top">
+                                <code>{a.alias}</code>
+                                <span
+                                  className={`pill ${isAuto ? "pill--accent" : ""}`}
+                                  title={metaTitle}
+                                >
+                                  {isAuto ? "Auto" : "Manual"}
+                                </span>
+                                <span className="pill">{a.task_kind}</span>
+                              </div>
                             </th>
                             <td>
-                              <span
-                                className={`pill ${isAuto ? "pill--accent" : ""}`}
-                                title={
-                                  isAuto
-                                    ? a.auto_reason || "Automatically scored"
-                                    : "Manually pinned"
-                                }
-                              >
-                                {isAuto ? "Auto" : "Manual"}
-                              </span>
-                            </td>
-                            <td>{a.task_kind}</td>
-                            <td>
-                              <span className="node-tag">{a.primary_node}</span>{" "}
-                              <code>{a.primary_model}</code>
-                            </td>
-                            <td>
-                              {a.fallback_node ? (
-                                <>
-                                  <span className="node-tag">{a.fallback_node}</span>{" "}
-                                  <code>{a.fallback_model}</code>
-                                </>
-                              ) : (
-                                <span className="muted">—</span>
-                              )}
+                              <div className="target-stack">
+                                <div className="target-row">
+                                  <span className="node-tag">{a.primary_node}</span>
+                                  <code className="code-truncate" title={a.primary_model}>
+                                    {truncateMiddle(a.primary_model, 60)}
+                                  </code>
+                                </div>
+                                {a.fallback_node && a.fallback_model && (
+                                  <div
+                                    className="target-row target-row--fallback"
+                                    title={`Fallback: ${a.fallback_node}/${a.fallback_model}`}
+                                  >
+                                    <span className="target-row__arrow" aria-hidden="true">↳</span>
+                                    <span className="node-tag">{a.fallback_node}</span>
+                                    <code className="code-truncate" title={a.fallback_model}>
+                                      {truncateMiddle(a.fallback_model, 56)}
+                                    </code>
+                                  </div>
+                                )}
+                              </div>
                             </td>
                           </tr>
                         );

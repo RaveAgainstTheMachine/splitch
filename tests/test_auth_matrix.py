@@ -239,7 +239,31 @@ def test_websocket_auth_matrix(
                 data = ws.receive_json()
                 assert isinstance(data, dict)
 
-            # 5. Valid query ?token= + same-origin Origin -> accepted
+            # 5. Valid Authorization: Bearer header + same-origin Origin -> accepted
+            with client.websocket_connect(
+                ws_path,
+                headers={
+                    "Host": "127.0.0.1:8080",
+                    "Origin": "http://127.0.0.1:8080",
+                    "Authorization": f"Bearer {secret}",
+                },
+            ) as ws:
+                data = ws.receive_json()
+                assert isinstance(data, dict)
+
+            # 6. Valid X-API-Key header + same-origin Origin -> accepted
+            with client.websocket_connect(
+                ws_path,
+                headers={
+                    "Host": "127.0.0.1:8080",
+                    "Origin": "http://127.0.0.1:8080",
+                    "X-API-Key": secret,
+                },
+            ) as ws:
+                data = ws.receive_json()
+                assert isinstance(data, dict)
+
+            # 7. Valid query ?token= (legacy fallback) + same-origin Origin -> accepted
             with client.websocket_connect(
                 f"{ws_path}?token={secret}",
                 headers={
@@ -251,3 +275,23 @@ def test_websocket_auth_matrix(
                 assert isinstance(data, dict)
     finally:
         router_mod._SESSION_TOKENS.pop(session_tok, None)
+
+
+@pytest.mark.parametrize("unknown_path", ["/api/does-not-exist", "/v1/does-not-exist"])
+def test_unknown_api_and_v1_paths_never_fall_through_to_spa(
+    monkeypatch: pytest.MonkeyPatch,
+    unknown_path: str,
+) -> None:
+    """Unknown /api/* and /v1/* paths must return 401 (unauth) or 404 JSON (auth), never SPA HTML."""
+    secret = "spa-guard-secret-555"
+    monkeypatch.setattr(router_mod, "API_KEY", secret)
+    monkeypatch.setattr(router_mod, "API_KEY_HASH", "")
+
+    with TestClient(router_mod.app, base_url="http://127.0.0.1:8080") as client:
+        r_unauth = client.get(unknown_path)
+        assert r_unauth.status_code == 401
+        assert "text/html" not in r_unauth.headers.get("content-type", "")
+
+        r_auth = client.get(unknown_path, headers={"Authorization": f"Bearer {secret}"})
+        assert r_auth.status_code == 404
+        assert "text/html" not in r_auth.headers.get("content-type", "")

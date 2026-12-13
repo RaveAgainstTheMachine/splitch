@@ -658,7 +658,7 @@ def build_models_router(cluster: ClusterState, data_dir: Path) -> APIRouter:
         )
 
     @router.get("/models/inventory", response_model=list[NodeModelInventory])
-    async def get_inventory() -> list[NodeModelInventory]:
+    async def get_inventory(refresh: bool = False) -> list[NodeModelInventory]:
         by_node: dict[str, NodeModelInventory] = {}
 
         async def _fetch(node: Any) -> None:
@@ -667,7 +667,12 @@ def build_models_router(cluster: ClusterState, data_dir: Path) -> APIRouter:
                 async with httpx.AsyncClient(
                     timeout=6.0, auth=cluster.agent_auth(), verify=cluster.httpx_verify
                 ) as client:
-                    r = await client.get(f"{node.agent_url}/files/models")
+                    url = (
+                        f"{node.agent_url}/files/models?refresh=1"
+                        if refresh
+                        else f"{node.agent_url}/files/models"
+                    )
+                    r = await client.get(url)
                     if r.status_code == 200:
                         inv = NodeModelInventory.model_validate(r.json())
             except (httpx.HTTPError, ValueError):

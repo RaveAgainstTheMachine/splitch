@@ -1,6 +1,6 @@
 # AGENTS.md — Splitch Engineering & Agent Harness Guide
 
-This repository contains **Splitch** (`v0.46.2`), a multi-node local AI orchestrator, OpenAI/Anthropic-compatible gateway, 3-column Agent Chat IDE, and Media Studio.
+This repository contains **Splitch** (`v0.47.0`), a multi-node local AI orchestrator, OpenAI/Anthropic-compatible gateway, 3-column Agent Chat IDE, and Media Studio.
 
 ## 1. Mandatory Pre-Flight Harness
 
@@ -36,9 +36,10 @@ Before committing, opening a PR, or deploying, run the workspace pre-flight veri
 - **Public Repository Hygiene:**
   - Never commit personal LAN IPs, hostnames, usernames, or machine-specific mount paths to tracked files. Keep local cluster overrides in gitignored `splitch.local.toml` and `scripts/deploy-local.sh`.
 
-## 3. Browser Support Policy
+## 3. Browser Support & UI/UX Consistency Policy
 
 - **Browser Support:** Allow Newly Available web platform features (`<dialog closedby="any">`, Popover API, `<input type="checkbox" switch>`, CSS `light-dark()`, CSS Grid Subgrid, container scroll-state queries) with the progressive-enhancement polyfills bundled in `dashboard/src/main.tsx`.
+- **UI/UX Consistency Contract (`dashboard/DESIGN_SYSTEM.md`):** All dashboard components must use CSS tokens (`var(--...)`), follow the zero-pill (`4px–8px`) and `1.75rem`/`2rem` control-height rhythm, use `table-layout: fixed` + `truncateMiddle()` / `.code-truncate` so action buttons never clip or horizontally scroll at `1280px`, and keep layout styles in `dashboard/src/styles/*.css` rather than ad-hoc JSX `style={{ ... }}`.
 
 ## 4. Independent Verification & Anti-Mock Policy
 

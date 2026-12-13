@@ -3,6 +3,14 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.47.0] - 2026-12-13
+
+### Instant Model Inventory, Zero-Overflow Aliases UI, Design System Guardrails & WebSocket Header Auth
+- **Instant Cached Model Inventory (`backend/agent/model_files.py`, `backend/agent/main.py`, `backend/router/models_api.py`, `ModelsTab.tsx`):** Extracted local GGUF/MLX scanning into `backend/agent/model_files.py`, added a single-flight `ModelInventoryCache` (30s TTL + O(1) directory `mtime` fingerprinting + startup warming + `?refresh=1` bypass), replaced deep `rglob("*")` sizing with shallow `os.scandir()`, and added an in-flight request guard with 15s idle polling in `ModelsTab` so Node Models load instantaneously instead of stalling under overlapping scans.
+- **Zero-Overflow Aliases & Model Tables (`ModelsTab.tsx`, `App.tsx`, `panels.css`, `paths.ts`):** Consolidated `Aliases` into a 3-column fixed-layout table (`Alias | Routing Targets | Actions`) stacking Primary + `↳` Fallback targets, added `truncateMiddle()` to preserve both model family prefix and quantization suffix without horizontal scrolling, and unified the Overview `Logical Model Aliases` table to match.
+- **Structural UI/UX Consistency Gate (`dashboard/DESIGN_SYSTEM.md`, `AGENTS.md`, `scripts/preflight.sh`, `tests/test_ui_e2e.py`):** Documented the dashboard design contract, added a preflight gate banning raw `#rrggbb` hex colors in dashboard components, and added a Headless Chromium E2E assertion verifying zero horizontal overflow on the Aliases table.
+- **WebSocket Header Auth & SPA Fallback Guard (`backend/router/app.py`, `tests/test_auth_matrix.py`, `docs/wiki/Security-and-Troubleshooting.md`):** Accepted `Authorization: Bearer` and `X-API-Key` headers on `/ws/status` and `/ws/swarm/{run_id}` alongside session cookies, documented the `?token=` reverse-proxy log tradeoff, and added a regression test ensuring unknown `/api/*` and `/v1/*` paths never fall through to the SPA HTML.
+
 ## [0.46.2] - 2026-12-13
 
 ### OpenAPI/Docs Auth Gating, Live Route Sweep & WebSocket Auth Matrix

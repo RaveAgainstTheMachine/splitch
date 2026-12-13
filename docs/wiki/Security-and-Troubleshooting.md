@@ -15,10 +15,10 @@ Splitch is designed for trusted LAN / Tailscale home and studio networks while m
 ### Loopback Defaults, Salted Auth & Web UI Session Login
 `splitch up`, `splitch router`, and `splitch agent` bind `127.0.0.1` by default and refuse non-loopback binds without auth unless `--allow-unauthenticated` (`SPLITCH_ALLOW_UNAUTH_LAN=1`) is explicitly passed. When exposing Splitch beyond `127.0.0.1`:
 1. Set `SPLITCH_API_KEY_HASH="$(splitch secret hash)"` (or `SPLITCH_API_KEY`) on `splitch-router`.
-   - Protects `/v1/*`, `/api/*`, `/infill` via constant-time `hmac.compare_digest` on `Authorization: Bearer`, `X-API-Key`, or the `HttpOnly`, `SameSite=Strict` (and `Secure` over HTTPS/proxy) HMAC-SHA256 `splitch_session` cookie issued by `POST /api/auth/login`.
+   - Protects `/v1/*`, `/api/*`, `/infill`, `/metrics`, `/openapi.json`, `/docs`, and `/redoc` via constant-time `hmac.compare_digest` on `Authorization: Bearer`, `X-API-Key`, or the `HttpOnly`, `SameSite=Strict` (and `Secure` over HTTPS/proxy) HMAC-SHA256 `splitch_session` cookie issued by `POST /api/auth/login`.
    - `POST /api/auth/login` enforces per-IP sliding-window brute-force rate limiting (default: 10 failed attempts / 60s → HTTP `429` + `Retry-After`).
    - The Web UI automatically displays a mandatory **Unlock Splitch** `<dialog>` modal (`closedby="none"`) when `SPLITCH_API_KEY` is active and provides a topbar **Lock** button (`POST /api/auth/logout`).
-   - Protects `/ws/status` via either the `splitch_session` cookie or `?token=<key>`.
+   - Protects `/ws/status` and `/ws/swarm/{run_id}` via `Authorization: Bearer`, `X-API-Key`, or the `splitch_session` cookie (preferred). Legacy `?token=<key>` query auth remains supported for non-browser clients; if you use `?token=` behind a reverse proxy, configure your proxy not to log query strings.
 2. Set `SPLITCH_AGENT_TOKEN=<strong-random-secret>` identically on `splitch-router` and every `splitch-agent`.
    - Authenticates every router ↔ agent telemetry, model pull, managed `sd-server` lifecycle, sync, and tool execution call.
 3. **HTTPS & External Reverse Proxies:** See **[HTTPS, TLS & External Reverse Proxies](HTTPS-and-Reverse-Proxies.md)** for direct self-signed / custom CA / Let's Encrypt HTTPS (`splitch tls init`, `splitch tls letsencrypt`) and production configs for Nginx, Nginx Proxy Manager, Caddy, Apache, HAProxy, and Traefik.

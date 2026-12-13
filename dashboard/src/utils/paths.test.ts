@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { pathBasename, trimPathSlashes } from "./paths";
+import { pathBasename, trimPathSlashes, truncateMiddle } from "./paths";
 
 describe("paths utilities", () => {
   it("extracts basename across POSIX and Windows separators", () => {
@@ -12,5 +12,15 @@ describe("paths utilities", () => {
   it("trims leading and trailing slashes of both kinds", () => {
     expect(trimPathSlashes("/sub/dir/")).toBe("sub/dir");
     expect(trimPathSlashes("\\sub\\dir\\")).toBe("sub\\dir");
+  });
+
+  it("middle-truncates long model IDs while preserving prefix and quant suffix", () => {
+    const longId = "Qwen3.8-27B-TurboFCFusion-735-882-Here-Uncen-NEO-CODER-MAX-Q4_K_M.gguf";
+    const shortened = truncateMiddle(longId, 44);
+    expect(shortened.length).toBeLessThanOrEqual(44);
+    expect(shortened.startsWith("Qwen3.8-27B")).toBe(true);
+    expect(shortened.endsWith("Q4_K_M.gguf")).toBe(true);
+    expect(shortened).toContain("…");
+    expect(truncateMiddle("short-model", 44)).toBe("short-model");
   });
 });

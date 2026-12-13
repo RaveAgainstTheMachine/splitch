@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useDialogLightDismiss } from "../utils/dialog";
-import { pathBasename } from "../utils/paths";
+import { pathBasename, truncateMiddle } from "../utils/paths";
 import {
   HardDrive,
   Loader2,
@@ -53,6 +53,8 @@ export function ModelsTab({
   onConfirm: (state: ConfirmState) => void;
 }) {
   const [inventory, setInventory] = useState<NodeModelInventory[]>([]);
+  const [inventoryLoading, setInventoryLoading] = useState(true);
+  const fetchingInventoryRef = useRef(false);
   const [query, setQuery] = useState("Qwen3-Coder");
   const [searchFormat, setSearchFormat] = useState<"gguf" | "mlx" | "strata">("gguf");
   const [sortBy, setSortBy] = useState<SortKey>("downloads");
@@ -150,12 +152,18 @@ export function ModelsTab({
     return selectedNodeObj.display_name;
   }, [selectedNodeObj, selectedNodeGpus, targetGpu]);
 
-  const fetchInventory = async () => {
+  const fetchInventory = async (forceRefresh = false) => {
+    if (fetchingInventoryRef.current && !forceRefresh) return;
+    fetchingInventoryRef.current = true;
     try {
-      const res = await fetch("/api/models/inventory");
+      const url = forceRefresh ? "/api/models/inventory?refresh=1" : "/api/models/inventory";
+      const res = await fetch(url);
       if (res.ok) setInventory(await res.json());
     } catch {
       // ignore transient poll errors
+    } finally {
+      fetchingInventoryRef.current = false;
+      setInventoryLoading(false);
     }
   };
 
@@ -166,7 +174,10 @@ export function ModelsTab({
 
   useEffect(() => {
     void fetchInventory();
-    const timer = window.setInterval(fetchInventory, hasActiveDownloads ? 1500 : 4000);
+    const timer = window.setInterval(
+      () => void fetchInventory(),
+      hasActiveDownloads ? 1500 : 15000
+    );
     return () => window.clearInterval(timer);
   }, [hasActiveDownloads]);
 
@@ -798,7 +809,7 @@ export function ModelsTab({
               type="button"
               className="btn btn--sm"
               onClick={() => {
-                void fetchInventory();
+                void fetchInventory(true);
                 void onStatusRefresh();
               }}
             >
@@ -932,7 +943,9 @@ export function ModelsTab({
                         <span className="node-tag">{inv.node_id}</span>
                       </th>
                       <td>
-                        <code>{f.filename}</code>
+                        <code className="code-truncate" title={f.filename}>
+                          {truncateMiddle(f.filename, 52)}
+                        </code>
                         {caps.length > 0 && (
                           <span className="repo-slice__badges" style={{ marginLeft: "0.4rem" }}>
                             {caps.slice(0, 4).map((cap) => (
@@ -1068,7 +1081,7 @@ export function ModelsTab({
               {filteredInventory.every((inv) => inv.files.length === 0) && (
                 <tr>
                   <td colSpan={manageMode ? 8 : 7} className="muted empty-cell">
-                    No models on disk.
+                    {inventoryLoading ? "Loading models…" : "No models on disk."}
                   </td>
                 </tr>
               )}
@@ -1168,15 +1181,22 @@ export function ModelsTab({
           </div>
         </div>
 
-        <div tabIndex={0} role="region" aria-labelledby={aliasCaptionId} className="table-wrapper">
+        <div
+          tabIndex={0}
+          role="region"
+          aria-labelledby={aliasCaptionId}
+          className="table-wrapper table-wrapper--fit"
+        >
           <table className="data-table aliases-edit-table">
+            <colgroup>
+              <col className="col-alias" />
+              <col className="col-targets" />
+              <col className="col-actions" />
+            </colgroup>
             <thead>
               <tr>
                 <th scope="col">Alias</th>
-                <th scope="col">Mode</th>
-                <th scope="col">Kind</th>
-                <th scope="col">Primary Target</th>
-                <th scope="col">Fallback Target</th>
+                <th scope="col">Routing Targets</th>
                 <th scope="col">Actions</th>
               </tr>
             </thead>
@@ -1186,43 +1206,43 @@ export function ModelsTab({
                 const isCanonical = ["fast", "heavy", "coder", "vision", "reasoning", "embed"].includes(
                   a.alias
                 );
+                const metaTitle = isAuto
+                  ? `${a.auto_score != null ? `${a.auto_score.toFixed(1)} pts · ` : ""}${a.auto_reason || "Auto-managed"}`
+                  : "Manually pinned by user";
                 return (
                   <tr key={a.alias}>
                     <th scope="row">
-                      <code>{a.alias}</code>
-                    </th>
-                    <td>
-                      <span
-                        className={`pill ${isAuto ? "pill--accent" : ""}`}
-                        title={
-                          isAuto
-                            ? a.auto_reason || "Automatically scored from cluster capabilities"
-                            : "Manually pinned by user"
-                        }
-                      >
-                        {isAuto ? "Auto" : "Manual"}
-                      </span>
+                      <div className="alias-cell__top">
+                        <code>{a.alias}</code>
+                        <span className={`pill ${isAuto ? "pill--accent" : ""}`} title={metaTitle}>
+                          {isAuto ? "Auto" : "Manual"}
+                        </span>
+                        <span className="pill">{a.task_kind}</span>
+                      </div>
                       {isAuto && (a.auto_score != null || a.auto_reason) && (
-                        <div className="muted" style={{ fontSize: "0.72rem", marginTop: "0.18rem" }}>
-                          {a.auto_score != null ? `${a.auto_score.toFixed(1)} pts` : ""}
-                          {a.auto_score != null && a.auto_reason ? " · " : ""}
-                          {a.auto_reason || ""}
+                        <div className="alias-cell__meta" title={metaTitle}>
+                          {metaTitle}
                         </div>
                       )}
-                    </td>
-                    <td>{a.task_kind}</td>
+                    </th>
                     <td>
-                      <span className="node-tag">{a.primary_node}</span> <code>{a.primary_model}</code>
-                    </td>
-                    <td>
-                      {a.fallback_node ? (
-                        <>
-                          <span className="node-tag">{a.fallback_node}</span>{" "}
-                          <code>{a.fallback_model}</code>
-                        </>
-                      ) : (
-                        "—"
-                      )}
+                      <div className="target-stack">
+                        <div className="target-row">
+                          <span className="node-tag">{a.primary_node}</span>
+                          <code className="code-truncate" title={a.primary_model}>
+                            {truncateMiddle(a.primary_model, 56)}
+                          </code>
+                        </div>
+                        {a.fallback_node && a.fallback_model && (
+                          <div className="target-row target-row--fallback" title={`Fallback: ${a.fallback_node}/${a.fallback_model}`}>
+                            <span className="target-row__arrow" aria-hidden="true">↳</span>
+                            <span className="node-tag">{a.fallback_node}</span>
+                            <code className="code-truncate" title={a.fallback_model}>
+                              {truncateMiddle(a.fallback_model, 52)}
+                            </code>
+                          </div>
+                        )}
+                      </div>
                     </td>
                     <td>
                       <div className="row-actions">
@@ -1242,6 +1262,7 @@ export function ModelsTab({
                         <button
                           type="button"
                           className="btn btn--sm btn--danger"
+                          aria-label={`Delete alias ${a.alias}`}
                           onClick={() => deleteAlias(a.alias)}
                         >
                           <Trash2 size={12} aria-hidden="true" />

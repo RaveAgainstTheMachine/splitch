@@ -294,6 +294,15 @@ if [ "$QUICK" = "0" ]; then
     grep -rnE "999px|9999px|rounded-full" dashboard/src/ >&2
     exit 1
   fi
+  HEX_HITS="$(grep -rnE '#[0-9a-fA-F]{6}\b' dashboard/src/components/ \
+    --exclude='ThemeDialog.tsx' --exclude='SettingsDialog.tsx' \
+    --exclude='GitGraphSection.tsx' --exclude='ArtifactPreview.tsx' \
+    --exclude='SplitchLogo.tsx' --exclude-dir='settings' --exclude-dir='__tests__' || true)"
+  if [ -n "$HEX_HITS" ]; then
+    echo "[preflight] ERROR: Raw hardcoded hex color(s) in dashboard/src/components/ (use CSS var(--...) tokens per dashboard/DESIGN_SYSTEM.md):" >&2
+    printf '%s\n' "$HEX_HITS" >&2
+    exit 1
+  fi
   (cd dashboard && npm test >/dev/null && npm run build >/dev/null)
   echo "  ✓ dashboard tests & build passed (0 pill shapes)"
 

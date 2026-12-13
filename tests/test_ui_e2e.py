@@ -903,7 +903,15 @@ async def test_ui_overview_settings_media_models_memory_e2e(tmp_path: Path) -> N
                     "!document.querySelector('input[aria-label=\"Select all managed models\"]')"
                 )
 
-                # Verify Add Alias dialog live status indicator
+                # Verify Add Alias dialog live status indicator and zero horizontal overflow on Aliases table
+                await wait_until(
+                    "(() => { const w = document.querySelector('.aliases-edit-table')?.closest('.table-wrapper'); "
+                    "if (!w) return false; "
+                    "const editBtn = document.querySelector('.aliases-edit-table button'); "
+                    "if (!editBtn) return w.scrollWidth <= w.clientWidth + 1; "
+                    "return w.scrollWidth <= w.clientWidth + 1 && "
+                    "editBtn.getBoundingClientRect().right <= w.getBoundingClientRect().right + 2; })()"
+                )
                 await eval_js(
                     "Array.from(document.querySelectorAll('button'))"
                     ".find(b => (b.textContent || '').includes('Add Alias')).click()"

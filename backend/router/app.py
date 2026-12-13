@@ -1231,19 +1231,29 @@ async def browse_node_workspace(node_id: str, subpath: str = "") -> WorkspaceDir
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
+def _is_ws_authenticated(websocket: WebSocket) -> bool:
+    if not _auth_enabled():
+        return True
+    auth = websocket.headers.get("authorization", "")
+    header_tok = (
+        auth[7:].strip()
+        if auth.lower().startswith("bearer ")
+        else websocket.headers.get("x-api-key", "").strip()
+    )
+    if header_tok and _verify_api_key(header_tok):
+        return True
+    cookie_tok = websocket.cookies.get(SESSION_COOKIE_NAME, "").strip()
+    if cookie_tok and _verify_session_token(cookie_tok):
+        return True
+    query_tok = websocket.query_params.get("token", "").strip()
+    return bool(query_tok and _verify_api_key(query_tok))
+
+
 @app.websocket("/ws/status")
 async def ws_status(websocket: WebSocket) -> None:
-    if not _is_valid_ws_request(websocket):
+    if not _is_valid_ws_request(websocket) or not _is_ws_authenticated(websocket):
         await websocket.close(code=1008)
         return
-    if _auth_enabled():
-        tok = websocket.query_params.get("token", "").strip()
-        cookie_tok = websocket.cookies.get(SESSION_COOKIE_NAME, "").strip()
-        ok_query = bool(tok and _verify_api_key(tok))
-        ok_cookie = bool(cookie_tok and _verify_session_token(cookie_tok))
-        if not (ok_query or ok_cookie):
-            await websocket.close(code=1008)
-            return
     await websocket.accept()
     cluster.register_ws(websocket)
     try:
@@ -1258,17 +1268,9 @@ async def ws_status(websocket: WebSocket) -> None:
 
 @app.websocket("/ws/swarm/{run_id}")
 async def ws_swarm_run(websocket: WebSocket, run_id: str) -> None:
-    if not _is_valid_ws_request(websocket):
+    if not _is_valid_ws_request(websocket) or not _is_ws_authenticated(websocket):
         await websocket.close(code=1008)
         return
-    if _auth_enabled():
-        tok = websocket.query_params.get("token", "").strip()
-        cookie_tok = websocket.cookies.get(SESSION_COOKIE_NAME, "").strip()
-        ok_query = bool(tok and _verify_api_key(tok))
-        ok_cookie = bool(cookie_tok and _verify_session_token(cookie_tok))
-        if not (ok_query or ok_cookie):
-            await websocket.close(code=1008)
-            return
     await websocket.accept()
     swarm_mgr = _chat_router.swarm_mgr  # type: ignore[attr-defined]
     swarm_mgr.register_ws(run_id, websocket)
