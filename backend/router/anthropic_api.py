@@ -1,7 +1,7 @@
 """
 Native Anthropic Messages API (`/v1/messages` & `/v1/messages/count_tokens`) compatibility harness.
 
-Enables external coding agent harnesses (Claude Code, OpenCode, Aider, Cline, Continue) to
+Enables external Anthropic-compatible coding agent harnesses and SDKs to
 connect directly to Splitch (`ANTHROPIC_BASE_URL=http://<router>:8080`) across any local
 inference backend (`llama-server`, Ollama, LM Studio, vLLM) — supporting:
   - Automatic `claude-*` model name mapping (`*haiku*` -> `fast`, `*sonnet*`/`*opus*` -> `heavy`, or direct model/alias)
@@ -44,7 +44,7 @@ def map_anthropic_model_name(
     nodes: dict[str, NodeStatus],
 ) -> str:
     """
-    Map external `claude-*` model identifiers from Claude Code / Aider / Cline onto Splitch
+    Map external `claude-*` model identifiers from Anthropic-compatible clients onto Splitch
     aliases when no literal `claude-*` alias or model is loaded in the cluster.
     """
     req = (requested_model or "auto").strip()

@@ -19,7 +19,7 @@ For recent releases (`v0.40.0+`), see [CHANGELOG.md](../CHANGELOG.md).
 
 ## [0.39.1] - 2026-12-06
 
-### Antigravity-Style Live Execution Steps Checklist
+### Live Execution Steps Checklist
 - **`AgentStepsBar` Visual & Ergonomic Polish (`dashboard/src/components/chat/AgentStepsBar.tsx`, `dashboard/src/styles/chat.css`):**
   - Auto-expands the live checklist card whenever an `in_progress` step is active (while remaining collapsible via the header toggle).
   - Styled completed (`done`) steps with dimmed typography, active (`in_progress`) steps with bright primary text and an animated 2×2 pulsing SVG dot-grid indicator (`prefers-reduced-motion` aware), and removed redundant right-hand status text labels.
@@ -111,7 +111,7 @@ For recent releases (`v0.40.0+`), see [CHANGELOG.md](../CHANGELOG.md).
 - **`@` Mentions & `/` Actions / Skills Palette (`dashboard/src/components/chat/ComposerPopover.tsx`, `ChatComposer.tsx`, `ChatTab.tsx`, `backend/router/chat_context.py`):**
   - Added keyboard-navigable `ComposerPopover` for `/` built-in actions (`/plan`, `/build`, `/compact`, `/remember`, `/swarm`, `/web`, `/clear`) and installed `/<skill-id>` one-shot skill invocation (`invoke_skills`).
   - Added `@` inline autocomplete for workspace files (`GET /api/nodes/{node_id}/workspace/files`), conversation artifacts, `@git-diff` / `@git-status`, and active swarm workers, with removable context chips and deduplicated 8 KB/item (24 KB total) server-side injection in `prepare_chat_turn()`.
-- **VS Code-Style Source Control Git Graph (`dashboard/src/components/chat/GitGraphSection.tsx`, `WorkspaceExplorer.tsx`, `backend/agent/workspace_git.py`, `backend/router/workspace_api.py`):**
+- **Integrated Source Control Git Graph (`dashboard/src/components/chat/GitGraphSection.tsx`, `WorkspaceExplorer.tsx`, `backend/agent/workspace_git.py`, `backend/router/workspace_api.py`):**
   - Added `GET /api/nodes/{node_id}/git/graph`, `GET /api/nodes/{node_id}/git/commit`, and `POST /api/nodes/{node_id}/git/sync` (`fetch`, `pull`, `push`).
   - Added collapsible **Graph** section with Fetch/Pull/Push/Refresh actions, multi-lane SVG commit rail, `HEAD`/branch/remote/tag badges, and click-to-inspect commit details & diff.
 - **Multi-Agent Split UI (`dashboard/src/components/ChatTab.tsx`, `dashboard/src/styles/chat.css`):**
@@ -445,7 +445,7 @@ For recent releases (`v0.40.0+`), see [CHANGELOG.md](../CHANGELOG.md).
 - Removed all pill-shaped (`border-radius: 999px`) UI rules in `dashboard/src/index.css` in favor of sharp `4px`/`6px` corners and added a `preflight.sh` guard banning `999px`/`9999px`/`rounded-full`.
 
 ## [0.18.0] - 2026-11-25
-- **Antigravity-Inspired Agent & Chat Settings (`AgentChatSettingsPane.tsx`, `chat_api.py`, `workspace_api.py`):** Added **Agent & Chat** settings tab with tiered `approval_policy` (`ask`/`auto_edits`/`turbo_safe`/`full_auto`), `shell_allowlist`/`shell_denylist` (denylist always prompts), `max_agent_steps`, `auto_compact_threshold` slider, `thinking_display` (`collapsed`/`expanded`/`hidden`), background `completion_notifications`, `GET/PUT /api/chat/rules` (global rules + named personas), and workspace `AGENTS.md` viewer/editor (`GET/PUT /api/nodes/{id}/workspace/agents-md`).
+- **Agent & Chat Settings (`AgentChatSettingsPane.tsx`, `chat_api.py`, `workspace_api.py`):** Added **Agent & Chat** settings tab with tiered `approval_policy` (`ask`/`auto_edits`/`turbo_safe`/`full_auto`), `shell_allowlist`/`shell_denylist` (denylist always prompts), `max_agent_steps`, `auto_compact_threshold` slider, `thinking_display` (`collapsed`/`expanded`/`hidden`), background `completion_notifications`, `GET/PUT /api/chat/rules` (global rules + named personas), and workspace `AGENTS.md` viewer/editor (`GET/PUT /api/nodes/{id}/workspace/agents-md`).
 
 ## [0.17.0] - 2026-11-25
 - **Settings & Sampling Overhaul (`settings_api.py`, `ChatComposer.tsx`, `NodesProvisionPane.tsx`, `SecuritySystemPane.tsx`):** Added write-only Vault secret editors (`HF_TOKEN`, `brave_api_key`, `tavily_api_key`), `web_search_provider` selector, live `PATCH /api/nodes/{id}` node editor, `GET/PATCH /api/desktop/config`, self-signed TLS generator (`POST /api/system/tls/self-signed`), **Sampling & Reasoning** popover (`Coding`/`Balanced`/`Creative`/`Reasoning` presets + `top_p`/`top_k`/`min_p`/`repeat_penalty`/`max_tokens`/`seed`/`stop`/`reasoning_effort`/`enable_thinking`), `llama-server` runtime drop-in tuning (`/engine/runtime-config`), and safe cache cleanup (`/files/storage/clean-cache`).

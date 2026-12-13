@@ -35,7 +35,7 @@ auto_compact_threshold = 0.80      # Context utilization ratio triggering auto-c
 thinking_display = "collapsed"     # "collapsed" | "expanded" | "hidden"
 
 [guards]
-# Yield discrete-GPU nodes automatically when non-LLM VRAM (games, Blender, etc.) exceeds this
+# Yield discrete-GPU nodes automatically when non-LLM VRAM (games, 3D/video workloads, etc.) exceeds this
 non_llm_vram_threshold_mb = 4096
 # Minimum free VRAM required on a discrete-GPU node to cold-load an unloaded model
 min_vram_free_mb = 4096
@@ -151,7 +151,7 @@ Splitch prevents local LLM workloads from stuttering games or crashing CUDA out-
 ### Automatic Detection + Auto-VRAM Eviction
 On discrete-GPU nodes (`role = "gpu"`, `yield_on_gaming = true`), `splitch-agent` inspects live GPU processes every poll interval (`nvidia-smi pmon` on NVIDIA, `rocm-smi` on AMD):
 - Processes matching known LLM / diffusion engines (`llama-server`, `ollama`, `vllm`, `strata-server`, `sd-server`, `sd-cli`) are counted as AI VRAM.
-- All other GPU consumers (Steam games, Blender, DaVinci Resolve, OBS, etc.) count toward `non_llm_vram_mb`.
+- All other GPU consumers (3D games, rendering, video editing, screen capture, etc.) count toward `non_llm_vram_mb`.
 - Whenever any guard trips (`non_llm_vram_mb >= non_llm_vram_threshold_mb` or `gpu_util_percent >= max_external_gpu_util_percent` with `0` in-flight requests):
   1. **Auto-VRAM Eviction (`auto_evict_on_yield = true`):** Splitch immediately calls `POST /models/unload` on loaded LLM models (and `POST /strata/stop` if the managed Strata sidecar is active) on that GPU node to hand 100% of VRAM back to your game.
   2. **60-Second Cooldown Hold (`yield_cooldown_s = 60.0`):** Keeps the GPU node yielded (`COOLDOWN`) during brief menu/loading-screen VRAM dips so a 20 GB LLM never reloads mid-game.

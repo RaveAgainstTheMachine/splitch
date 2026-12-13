@@ -47,7 +47,7 @@ Splitch acts as your single source of truth for **Model Context Protocol (MCP)**
 ### 4 Ways to Add an MCP Server (Local `stdio` Prioritized Over Remote)
 1. **Official MCP Registry & npm Live Search:** Search the Official MCP Registry or npm directly from the top bar — local installable `stdio` packages (`uvx` / `npx`) are automatically prioritized ahead of remote HTTP/SSE endpoints, with explicit **LOCAL STDIO**, **EXTERNAL API**, and **REMOTE MCP** privacy badges.
 2. **Built-In Presets (Including Graphify AST Graph):** Instant templates starting with **Graphify AST Graph** (local tree-sitter knowledge graph via `uvx --from "graphifyy[mcp]"`, 0 cloud tokens), **Web Fetch**, **Filesystem**, **Git Repo**, **GitHub**, **Context7 Docs**, **Playwright Browser**, **Memory Graph**, **SQLite DB**, and **Remote HTTP MCP**.
-3. **Paste JSON Import:** Paste standard `mcpServers` JSON snippets from Claude Desktop, Cursor, or OpenCode docs to bulk-import multiple servers at once.
+3. **Paste JSON Import:** Paste any standard `mcpServers` JSON snippet to bulk-import multiple servers at once.
 4. **Guided Zero-Dependency Python MCP Builder:** Click **Build Python MCP** to generate a standalone, zero-external-dependency stdio JSON-RPC Python MCP script (stored under `SPLITCH_MCP_SCRIPTS_DIR`), sync it to nodes, and test it immediately.
 
 ### External Data Egress Advisories & HITL Protection
