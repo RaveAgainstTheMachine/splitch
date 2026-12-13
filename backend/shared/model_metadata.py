@@ -14,6 +14,7 @@ ModelKind = Literal["llm", "embed", "image-gen", "video-gen", "audio", "componen
 _GGUF_MAGIC = b"GGUF"
 _MAX_KV_SCAN = 256
 _MAX_STR_BYTES = 8192
+_MAX_ARRAY_DEPTH = 4
 
 # GGUF value types
 _GGUF_TYPE_UINT8 = 0
@@ -126,7 +127,9 @@ def _read_gguf_str(f: BinaryIO, *, skip_large: bool = True) -> str | None:
     return raw.decode("utf-8", errors="replace")
 
 
-def _skip_gguf_array(f: BinaryIO) -> None:
+def _skip_gguf_array(f: BinaryIO, depth: int = 0) -> None:
+    if depth >= _MAX_ARRAY_DEPTH:
+        raise ValueError("GGUF array nesting depth exceeded")
     elem_type, count = struct.unpack("<IQ", _read_exact(f, 12))
     if count > 4_000_000:
         raise ValueError("Implausible GGUF array length")
@@ -143,7 +146,7 @@ def _skip_gguf_array(f: BinaryIO) -> None:
         return
     if elem_type == _GGUF_TYPE_ARRAY:
         for _ in range(count):
-            _skip_gguf_array(f)
+            _skip_gguf_array(f, depth + 1)
         return
     raise ValueError(f"Unknown GGUF array element type: {elem_type}")
 

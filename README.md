@@ -45,7 +45,9 @@
 
 <a id="benchmarks"></a>
 
-### Live Cluster Benchmarks (`v0.38.0`)
+### Historical Cluster Benchmarks (`v0.38.0` Baseline)
+
+> *Historical baseline measured on `v0.38.0` prior to `v0.39`–`v0.46` GPU admission control, circuit breakers, and empirical auto-alias updates. Fresh `v0.46+` cluster benchmarks are tracked in [Benchmarks](docs/wiki/Benchmarks.md).*
 
 Measured empirically on a live 2-node cluster (**RTX 4090 24 GB** running 27B `Q4_K_M` + **Apple M4 12 GB** running 9B `Q4_K_M` via `llama-server`):
 
@@ -66,7 +68,7 @@ Full methodology, multi-node split tables, and reproduction commands: **[Live Be
 
 <p align="center">
   <a href="docs/assets/screenshots/chat-preview.png">
-    <img src="docs/assets/screenshots/chat-preview.png?v=0.38.0b" alt="Splitch Agent Chat IDE (Multi-Pane Split, Role Presets, Plan Mode)" width="100%" />
+    <img src="docs/assets/screenshots/chat-preview.png" alt="Splitch Agent Chat IDE (Multi-Pane Split, Role Presets, Plan Mode)" width="100%" />
   </a>
   <br />
   <strong>Agent Chat IDE &amp; Multi-Pane Split</strong> — <sub>Independent Split/Tile panes with Role presets, same-GPU slot admission, `@` mentions, `/` skills, Plan/Approve gate &amp; live inspector · <em>click for full resolution</em></sub>
@@ -104,7 +106,7 @@ Full methodology, multi-node split tables, and reproduction commands: **[Live Be
     </td>
     <td width="50%" valign="top">
       <a href="docs/assets/screenshots/workspace-git.png">
-        <img src="docs/assets/screenshots/workspace-git.png?v=0.38.0" alt="Workspace File Tree, Source Control Git Graph & Artifact Approval" width="100%" loading="lazy" />
+        <img src="docs/assets/screenshots/workspace-git.png" alt="Workspace File Tree, Source Control Git Graph & Artifact Approval" width="100%" loading="lazy" />
       </a>
       <br />
       <strong>Workspace &amp; Git Review</strong> — <sub>IDE file tree, live diff staging &amp; AI commit generator</sub>
@@ -136,7 +138,7 @@ Full methodology, multi-node split tables, and reproduction commands: **[Live Be
     </td>
     <td width="50%" valign="top">
       <a href="docs/assets/screenshots/settings-agent.png">
-        <img src="docs/assets/screenshots/settings-agent.png?v=0.38.0" alt="Agent & Chat Settings (Long-Term Memory & Shell Guard)" width="100%" loading="lazy" />
+        <img src="docs/assets/screenshots/settings-agent.png" alt="Agent & Chat Settings (Long-Term Memory & Shell Guard)" width="100%" loading="lazy" />
       </a>
       <br />
       <strong>Agent &amp; Chat Settings</strong> — <sub>Web search (Open Web / Tavily / Brave), context compaction &amp; max-round guardrails</sub>
@@ -177,12 +179,12 @@ One command installs or updates Splitch — verifying SHA-256 checksums for pinn
 curl -fsSL https://raw.githubusercontent.com/RaveAgainstTheMachine/splitch/main/install.sh | sh
 
 # Inspect-first & pinned release tag (recommended for production/shared hosts)
-curl -fsSLO https://raw.githubusercontent.com/RaveAgainstTheMachine/splitch/v0.46.0/install.sh
+curl -fsSLO https://raw.githubusercontent.com/RaveAgainstTheMachine/splitch/v0.46.1/install.sh
 less install.sh
-SPLITCH_REF=v0.46.0 sh install.sh
+SPLITCH_REF=v0.46.1 sh install.sh
 
 # Windows (PowerShell)
-irm https://raw.githubusercontent.com/RaveAgainstTheMachine/splitch/v0.46.0/install.ps1 | iex
+irm https://raw.githubusercontent.com/RaveAgainstTheMachine/splitch/v0.46.1/install.ps1 | iex
 ```
 
 > **Supply-chain note:** Set `SPLITCH_REQUIRE_SIGNED_UPDATES=1` to require `git verify-commit` signature verification before `splitch update` fast-forwards any node.

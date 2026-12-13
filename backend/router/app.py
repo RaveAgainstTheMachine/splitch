@@ -8,11 +8,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import hmac
 import ipaddress
 import os
 import re
-import secrets
 import socket
 import sys
 import time
@@ -33,6 +31,39 @@ from backend.desktop.icons import render_svg_text
 from backend.router.anthropic_api import (
     handle_anthropic_count_tokens,
     handle_anthropic_messages,
+)
+from backend.router.auth import (
+    INTERNAL_SESSION_TOKEN as _INTERNAL_SESSION_TOKEN,
+)
+from backend.router.auth import (
+    SESSION_COOKIE_NAME,
+)
+from backend.router.auth import (
+    SESSION_TOKENS as _SESSION_TOKENS,
+)
+from backend.router.auth import (
+    SESSION_TTL_S as _SESSION_TTL_S,
+)
+from backend.router.auth import (
+    is_origin_allowed as _is_origin_allowed_impl,
+)
+from backend.router.auth import (
+    issue_session_token as _issue_session_token,
+)
+from backend.router.auth import (
+    prune_expired_sessions as _prune_expired_sessions,  # noqa: F401
+)
+from backend.router.auth import (
+    resolve_auth_method as _resolve_auth_method_impl,
+)
+from backend.router.auth import (
+    revoke_session_token as _revoke_session_token,
+)
+from backend.router.auth import (
+    verify_api_key as _verify_api_key_impl,
+)
+from backend.router.auth import (
+    verify_session_token as _verify_session_token,
 )
 from backend.router.chat_api import build_chat_router
 from backend.router.config import default_data_root, load_config
@@ -85,7 +116,6 @@ from backend.shared.models import (
 from backend.shared.secrets import (
     load_or_create_session_secret,
     resolve_secret_value,
-    verify_secret_hash,
 )
 from backend.shared.security import is_allowed_host_header, is_loopback_host, is_trusted_proxy
 from backend.shared.tasks import default_supervisor, spawn_bg
@@ -168,10 +198,6 @@ app.add_middleware(
 )
 
 
-SESSION_COOKIE_NAME = "splitch_session"
-_SESSION_TTL_S = 86400.0
-_SESSION_TOKENS: dict[str, float] = {}
-_INTERNAL_SESSION_TOKEN = secrets.token_urlsafe(32)
 _AUTH_EXEMPT_PATHS = {"/api/auth/status", "/api/auth/login", "/api/auth/logout"}
 _LOGIN_FAILURES: dict[str, deque[float]] = {}
 _MAX_LOGIN_TRACKED_IPS = 4096
@@ -351,52 +377,7 @@ def _auth_enabled() -> bool:
 
 
 def _verify_api_key(candidate: str) -> bool:
-    cleaned = candidate.strip()
-    if not cleaned:
-        return False
-    if API_KEY_HASH and verify_secret_hash(cleaned, API_KEY_HASH):
-        return True
-    return bool(API_KEY and hmac.compare_digest(cleaned, API_KEY))
-
-
-def _prune_expired_sessions(now: float | None = None) -> None:
-    cur = time.time() if now is None else now
-    expired = [k for k, exp in _SESSION_TOKENS.items() if exp <= cur]
-    for k in expired:
-        _SESSION_TOKENS.pop(k, None)
-
-
-def _issue_session_token() -> str:
-    now = time.time()
-    _prune_expired_sessions(now)
-    if len(_SESSION_TOKENS) >= 512:
-        oldest = min(_SESSION_TOKENS.items(), key=lambda kv: kv[1])[0]
-        _SESSION_TOKENS.pop(oldest, None)
-    tok = secrets.token_urlsafe(32)
-    _SESSION_TOKENS[tok] = now + _SESSION_TTL_S
-    return tok
-
-
-def _verify_session_token(candidate: str) -> bool:
-    cleaned = candidate.strip()
-    if not cleaned:
-        return False
-    now = time.time()
-    _prune_expired_sessions(now)
-    if hmac.compare_digest(cleaned, _INTERNAL_SESSION_TOKEN):
-        return True
-    exp = _SESSION_TOKENS.get(cleaned)
-    if exp is None or exp <= now:
-        _SESSION_TOKENS.pop(cleaned, None)
-        return False
-    _SESSION_TOKENS[cleaned] = now + _SESSION_TTL_S
-    return True
-
-
-def _revoke_session_token(candidate: str) -> None:
-    cleaned = candidate.strip()
-    if cleaned:
-        _SESSION_TOKENS.pop(cleaned, None)
+    return _verify_api_key_impl(candidate, api_key=API_KEY, api_key_hash=API_KEY_HASH)
 
 
 def _internal_loopback_auth_headers() -> dict[str, str]:
@@ -408,20 +389,7 @@ def _internal_loopback_auth_headers() -> dict[str, str]:
 
 
 def _auth_method(request: Request) -> Literal["open", "header", "cookie", "none"]:
-    if not _auth_enabled():
-        return "open"
-    auth = request.headers.get("authorization", "")
-    header_tok = (
-        auth[7:].strip()
-        if auth.lower().startswith("bearer ")
-        else request.headers.get("x-api-key", "").strip()
-    )
-    if header_tok and _verify_api_key(header_tok):
-        return "header"
-    cookie_tok = request.cookies.get(SESSION_COOKIE_NAME, "").strip()
-    if cookie_tok and _verify_session_token(cookie_tok):
-        return "cookie"
-    return "none"
+    return _resolve_auth_method_impl(request, api_key=API_KEY, api_key_hash=API_KEY_HASH)
 
 
 def _is_request_authenticated(request: Request) -> bool:
@@ -429,26 +397,10 @@ def _is_request_authenticated(request: Request) -> bool:
 
 
 def _is_origin_allowed(request: Request, origin: str) -> bool:
-    parsed = urlparse(origin.strip())
-    if parsed.scheme not in ("http", "https") or not parsed.hostname:
-        return False
-    norm_origin = f"{parsed.scheme}://{parsed.netloc}".lower()
-    req_host = (request.headers.get("host") or request.url.netloc or "").strip().lower()
-    if req_host and parsed.netloc.lower() == req_host:
-        return True
-    allowed_origins = [
-        *_DEFAULT_CORS_ORIGINS,
-        *config.security.allowed_origins,
-        *_EXTRA_ORIGINS,
-    ]
+    allowed = [*_DEFAULT_CORS_ORIGINS, *config.security.allowed_origins, *_EXTRA_ORIGINS]
     if config.router.public_url:
-        allowed_origins.append(config.router.public_url)
-    allowed_set = {
-        o.strip().rstrip("/").lower()
-        for o in allowed_origins
-        if o.strip()
-    }
-    return norm_origin in allowed_set
+        allowed.append(config.router.public_url)
+    return _is_origin_allowed_impl(request, origin, allowed_origins=allowed)
 
 
 @app.middleware("http")

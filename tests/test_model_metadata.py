@@ -321,3 +321,20 @@ def test_read_gguf_metadata_adversarial_lengths_and_kv_count(tmp_path: Path) -> 
     assert skip_meta.model_kind == "audio"
     assert "audio" in skip_meta.capabilities
 
+
+
+def test_read_gguf_metadata_caps_nested_array_depth(tmp_path: Path) -> None:
+    # Build a hostile GGUF with 10-deep nested GGUF_TYPE_ARRAY (exceeds _MAX_ARRAY_DEPTH=4)
+    nested = tmp_path / "deep-nested-array.gguf"
+    parts = [
+        b"GGUF",
+        struct.pack("<I", 3),
+        struct.pack("<QQ", 0, 1),
+        _pack_gguf_str("hostile.array"),
+        struct.pack("<I", 9),  # outer ARRAY
+    ]
+    for _ in range(10):
+        parts.append(struct.pack("<IQ", 9, 1))  # elem_type=ARRAY, count=1
+    parts.append(struct.pack("<IQ", 4, 0))  # innermost UINT32[0]
+    nested.write_bytes(b"".join(parts))
+    assert read_gguf_metadata(nested) is None

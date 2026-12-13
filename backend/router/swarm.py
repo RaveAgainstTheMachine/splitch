@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 import posixpath
 import secrets
 import time
@@ -14,6 +15,8 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+
+logger = logging.getLogger("splitch.swarm")
 
 from backend.router.chat_store import (
     APPROVAL_REQUIRED_TOOLS,
@@ -286,7 +289,8 @@ class SwarmManager:
     async def _send_ws_frame(self, ws: Any, run_id: str, frame: dict[str, Any]) -> None:
         try:
             await ws.send_json(frame)
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Swarm WS frame send failed for run %s: %s", run_id, exc)
             self.unregister_ws(run_id, ws)
 
     async def start_run(self, conv: ConversationSummary) -> SwarmRunRecord:
