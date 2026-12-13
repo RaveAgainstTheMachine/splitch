@@ -722,14 +722,13 @@ async def model_action(action: Literal["load", "unload"], req: ModelActionReques
 
 def _scan_local_mlx_models() -> list[LocalModelFile]:
     files: list[LocalModelFile] = []
-    mlx_root = Path(STORAGE_PATH) / "mlx"
-    if not mlx_root.exists() or not mlx_root.is_dir():
-        return files
-    for entry in sorted(mlx_root.iterdir()):
-        if not entry.is_dir():
-            continue
+    seen_names: set[str] = set()
+
+    def _add_mlx_dir(entry: Path, display_name: str, *, managed: bool) -> None:
+        if display_name.lower() in seen_names:
+            return
         if not (entry / "config.json").is_file() or not any(entry.glob("*.safetensors")):
-            continue
+            return
         total_bytes = 0
         for child in entry.rglob("*"):
             if child.is_file():
@@ -738,16 +737,38 @@ def _scan_local_mlx_models() -> list[LocalModelFile]:
         has_vision_cfg = (entry / "preprocessor_config.json").is_file() or (
             entry / "video_preprocessor_config.json"
         ).is_file()
+        seen_names.add(display_name.lower())
         files.append(
             LocalModelFile(
-                filename=entry.name,
+                filename=display_name,
                 path=str(entry),
                 size_gb=round(total_bytes / (1024**3), 2),
-                managed=True,
+                managed=managed,
                 format="mlx",
-                capabilities=infer_model_capabilities(entry.name, has_mmproj=has_vision_cfg),
+                capabilities=infer_model_capabilities(display_name, has_mmproj=has_vision_cfg),
             )
         )
+
+    mlx_root = Path(STORAGE_PATH) / "mlx"
+    if mlx_root.exists() and mlx_root.is_dir():
+        for entry in sorted(mlx_root.iterdir()):
+            if entry.is_dir():
+                _add_mlx_dir(entry, entry.name, managed=True)
+
+    # Also surface read-only HuggingFace Hub cached MLX models when running on mlx-lm
+    if state.snapshot.engine == "mlx-lm":
+        hf_hub = Path.home() / ".cache" / "huggingface" / "hub"
+        if hf_hub.is_dir():
+            for repo_dir in sorted(hf_hub.glob("models--*")):
+                snaps = repo_dir / "snapshots"
+                if not snaps.is_dir():
+                    continue
+                for snap in sorted(snaps.iterdir()):
+                    if snap.is_dir():
+                        repo_id = repo_dir.name[len("models--") :].replace("--", "/", 1)
+                        _add_mlx_dir(snap, repo_id, managed=False)
+                        break
+
     return files
 
 

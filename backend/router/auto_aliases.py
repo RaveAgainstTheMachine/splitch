@@ -73,7 +73,7 @@ def score_candidate(role: str, node: NodeStatus, model: LoadedModel) -> tuple[fl
         reason = f"embed cap; {'loaded' if is_loaded else 'on-disk'}; q={quant:.2f}"
         return round(score, 2), reason
 
-    if "embed" in caps:
+    if "embed" in caps or "image-gen" in caps:
         return None
 
     if role == "vision":

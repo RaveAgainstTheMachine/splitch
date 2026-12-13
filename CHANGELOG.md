@@ -3,6 +3,16 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.45.2] - 2026-12-13
+
+### Multi-Node Inventory Parity & Image-Gen Capability Tags
+- **All-Nodes Inventory Merge (`backend/router/models_api.py`, `backend/agent/main.py`):**
+  - Updated `GET /api/models/inventory` to retain every online node and merge live `node.telemetry.models` (e.g. `mlx-lm` / Ollama / HF cache models) into `NodeModelInventory.files` when not already present on disk under `STORAGE_PATH`.
+  - Updated `_scan_local_mlx_models()` to also index read-only HuggingFace Hub cached MLX snapshots (`~/.cache/huggingface/hub/models--*`) when `ENGINE == "mlx-lm"`.
+- **Image-Gen Capability Tag & `encoder` Fix (`backend/shared/model_capabilities.py`, `backend/router/auto_aliases.py`):**
+  - Added `image-gen` capability detection (`flux`, `z-image`, `sdxl`, `sd3`, `stable-diffusion`, `qwen-image`, `hidream`, `chroma`, `t5-v1_1-xxl-encoder`) and excluded `image-gen` models from LLM auto-alias scoring.
+  - Added boundary anchor to `_CODER_RE` so `t5-v1_1-xxl-encoder` is no longer misclassified as `coder`.
+
 ## [0.45.1] - 2026-12-13
 
 ### Header Status Pill Normalization & Windows Release Auto-Create

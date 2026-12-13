@@ -1,4 +1,4 @@
-"""Shared heuristic model capability classifier (vision, coder, reasoning, moe, embed, uncen)."""
+"""Shared heuristic model capability classifier (vision, coder, reasoning, moe, embed, image-gen, uncen)."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ _VL_RE = re.compile(
     re.IGNORECASE,
 )
 _CODER_RE = re.compile(
-    r"(?:coder|codestral|devstral|starcoder|codegemma|codellama|opencode|swe)",
+    r"(?:^|[-_/\.])(?:coder|codestral|devstral|starcoder|codegemma|codellama|opencode|swe)",
     re.IGNORECASE,
 )
 _REASONING_RE = re.compile(
@@ -22,6 +22,10 @@ _MOE_RE = re.compile(
 )
 _EMBED_RE = re.compile(
     r"(?:embed|bge-|e5-|nomic-embed|gte-)",
+    re.IGNORECASE,
+)
+_IMAGE_GEN_RE = re.compile(
+    r"(?:^|[-_/\.])(?:flux\d*|z-image|sdxl|sd-?3(?:\.\d)?|stable-diffusion|qwen-image|hidream|chroma|kolors|pixart|auraflow|omnigen|t5-v1_1-xxl-encoder)(?:$|[-_/\.])",
     re.IGNORECASE,
 )
 _UNCEN_RE = re.compile(
@@ -63,6 +67,12 @@ def infer_model_capabilities(
         caps.append("moe")
     if "embed" in tags_low or "feature-extraction" in tags_low or _EMBED_RE.search(low):
         caps.append("embed")
+    if (
+        "image-gen" in tags_low
+        or "text-to-image" in tags_low
+        or _IMAGE_GEN_RE.search(low)
+    ):
+        caps.append("image-gen")
     if _UNCEN_RE.search(low):
         caps.append("uncen")
     return caps

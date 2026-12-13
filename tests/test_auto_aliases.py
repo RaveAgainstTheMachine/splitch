@@ -18,7 +18,11 @@ from backend.router.config import NodeConfig, SplitchConfig
 from backend.router.models_api import build_models_router
 from backend.router.policy import _select_auto_alias, resolve_route
 from backend.router.telemetry import ClusterState
-from backend.shared.model_capabilities import parse_param_billions, parse_quant_score
+from backend.shared.model_capabilities import (
+    infer_model_capabilities,
+    parse_param_billions,
+    parse_quant_score,
+)
 from backend.shared.models import (
     AliasConfig,
     ChatMessageRecord,
@@ -618,3 +622,64 @@ def test_policy_and_sticky_routing_image_part_types(tmp_path: Path) -> None:
         mac_srv.server_close()
         t1.join(timeout=2.0)
         t2.join(timeout=2.0)
+
+
+def test_image_gen_capabilities_and_encoder_not_coder() -> None:
+    assert infer_model_capabilities("flux1-schnell-Q4_K_S.gguf") == ["image-gen"]
+    assert infer_model_capabilities("z-image-turbo-Q4_K_M.gguf") == ["image-gen"]
+    t5_caps = infer_model_capabilities("t5-v1_1-xxl-encoder-Q4_K_M.gguf")
+    assert "image-gen" in t5_caps
+    assert "coder" not in t5_caps
+
+    # Image-gen models must never be selected for LLM auto-aliases
+    pc = _make_node(
+        "pc",
+        models=[
+            LoadedModel(id="flux1-schnell-Q4_K_S", status="loaded", capabilities=["image-gen"]),
+            LoadedModel(id="z-image-turbo-Q4_K_M", status="loaded", capabilities=["image-gen"]),
+        ],
+    )
+    aliases: dict[str, AliasConfig] = {}
+    changed, updated = recompute_auto_aliases({"pc": pc}, aliases)
+    assert changed is False
+    assert updated == []
+    assert aliases == {}
+
+
+def test_inventory_merges_telemetry_models_when_agent_files_unreachable(tmp_path: Path) -> None:
+    cfg = SplitchConfig(
+        nodes=[
+            NodeConfig(
+                id="mac",
+                display_name="Mac",
+                role="unified",
+                agent_url="http://127.0.0.1:19999",
+                engine_url="http://127.0.0.1:19998",
+            )
+        ]
+    )
+    cluster = ClusterState(cfg, data_dir=tmp_path)
+    app = FastAPI()
+    app.include_router(build_models_router(cluster, tmp_path))
+    cluster.nodes["mac"].online = True
+    cluster.nodes["mac"].telemetry = NodeTelemetry(
+        node_id="mac",
+        platform="darwin",
+        timestamp=1700000000.0,
+        engine="mlx-lm",
+        vram_total_mb=65536.0,
+        models=[
+            LoadedModel(id="mlx-community/Qwen3-8B-4bit", status="loaded", capabilities=[]),
+            LoadedModel(id="mlx-community/Qwen2.5-VL-7B-4bit", status="unloaded", capabilities=["vision"]),
+        ],
+    )
+
+    with TestClient(app) as client:
+        r = client.get("/api/models/inventory")
+        assert r.status_code == 200
+        data = r.json()
+        assert len(data) == 1
+        assert data[0]["node_id"] == "mac"
+        filenames = [f["filename"] for f in data[0]["files"]]
+        assert "mlx-community/Qwen3-8B-4bit" in filenames
+        assert "mlx-community/Qwen2.5-VL-7B-4bit" in filenames

@@ -13,12 +13,14 @@ import httpx
 from fastapi import APIRouter, HTTPException
 
 from backend.router.telemetry import ClusterState
+from backend.shared.model_capabilities import infer_model_capabilities
 from backend.shared.models import (
     AliasConfig,
     DownloadJob,
     HfGgufFile,
     HfRepoDetails,
     HfRepoResult,
+    LocalModelFile,
     NodeModelInventory,
     NodeStatus,
     PullModelRequest,
@@ -657,21 +659,68 @@ def build_models_router(cluster: ClusterState, data_dir: Path) -> APIRouter:
 
     @router.get("/models/inventory", response_model=list[NodeModelInventory])
     async def get_inventory() -> list[NodeModelInventory]:
-        inventories: list[NodeModelInventory] = []
+        by_node: dict[str, NodeModelInventory] = {}
 
-        async def _fetch(agent_url: str) -> None:
+        async def _fetch(node: Any) -> None:
+            inv: NodeModelInventory | None = None
             try:
                 async with httpx.AsyncClient(
-                    timeout=4.0, auth=cluster.agent_auth(), verify=cluster.httpx_verify
+                    timeout=6.0, auth=cluster.agent_auth(), verify=cluster.httpx_verify
                 ) as client:
-                    r = await client.get(f"{agent_url}/files/models")
+                    r = await client.get(f"{node.agent_url}/files/models")
                     if r.status_code == 200:
-                        inventories.append(NodeModelInventory.model_validate(r.json()))
+                        inv = NodeModelInventory.model_validate(r.json())
             except (httpx.HTTPError, ValueError):
-                pass
+                inv = None
 
-        await asyncio.gather(*(_fetch(n.agent_url) for n in cluster.nodes.values() if n.online))
-        inventories.sort(key=lambda inv: inv.node_id)
+            if inv is None:
+                inv = NodeModelInventory(
+                    node_id=node.node_id,
+                    storage_path="",
+                    files=[],
+                    downloads=[],
+                )
+
+            # Merge engine-indexed / HF-cache models from live telemetry so nodes
+            # using mlx-lm, Ollama, or external caches still appear in Node Models.
+            telemetry = getattr(node, "telemetry", None)
+            if telemetry is not None and telemetry.models:
+                existing_keys: set[str] = set()
+                for f in inv.files:
+                    base = f.filename.rsplit("/", 1)[-1].lower()
+                    existing_keys.add(f.filename.lower())
+                    existing_keys.add(base)
+                    if base.endswith(".gguf"):
+                        existing_keys.add(base[:-5])
+                default_fmt = "mlx" if telemetry.engine == "mlx-lm" else "gguf"
+                for m in telemetry.models:
+                    mid = (m.id or "").strip()
+                    if not mid:
+                        continue
+                    low = mid.lower()
+                    if "mmproj" in low or "imatrix" in low:
+                        continue
+                    base_mid = low.rsplit("/", 1)[-1]
+                    if low in existing_keys or base_mid in existing_keys:
+                        continue
+                    caps = list(m.capabilities) if m.capabilities else infer_model_capabilities(mid)
+                    inv.files.append(
+                        LocalModelFile(
+                            filename=mid,
+                            path=mid,
+                            size_gb=round(float(getattr(m, "size_bytes", 0) or 0) / (1024**3), 2),
+                            managed=False,
+                            format=default_fmt,
+                            capabilities=caps,
+                        )
+                    )
+                    existing_keys.add(low)
+                    existing_keys.add(base_mid)
+
+            by_node[node.node_id] = inv
+
+        await asyncio.gather(*(_fetch(n) for n in cluster.nodes.values() if n.online))
+        inventories = sorted(by_node.values(), key=lambda inv: inv.node_id)
         return inventories
 
     @router.post("/models/pull", response_model=DownloadJob)
