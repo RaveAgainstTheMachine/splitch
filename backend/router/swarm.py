@@ -16,8 +16,6 @@ from typing import Any
 
 import httpx
 
-logger = logging.getLogger("splitch.swarm")
-
 from backend.router.chat_store import (
     APPROVAL_REQUIRED_TOOLS,
     WORKSPACE_TOOLS_SCHEMA,
@@ -37,6 +35,8 @@ from backend.shared.models import (
 )
 from backend.shared.secrets import sign_tool_approval_ed25519
 from backend.shared.tasks import spawn_bg
+
+logger = logging.getLogger("splitch.swarm")
 
 SWARM_BOARD_TOOLS_SCHEMA: list[dict[str, Any]] = [
     {

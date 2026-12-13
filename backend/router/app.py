@@ -427,7 +427,10 @@ async def _security_and_auth_middleware(request: Request, call_next):
     if (
         _auth_enabled()
         and path not in _AUTH_EXEMPT_PATHS
-        and (path.startswith(("/v1/", "/api/")) or path in ("/infill", "/metrics"))
+        and (
+            path.startswith(("/v1/", "/api/", "/docs", "/redoc"))
+            or path in ("/infill", "/metrics", "/openapi.json")
+        )
         and auth_kind == "none"
         and not has_join_token
     ):

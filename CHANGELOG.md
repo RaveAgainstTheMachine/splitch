@@ -3,6 +3,13 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.46.2] - 2026-12-13
+
+### OpenAPI/Docs Auth Gating, Live Route Sweep & WebSocket Auth Matrix
+- **Gate OpenAPI & Docs When Auth Enabled (`backend/router/app.py`):** Protected `/openapi.json`, `/docs`, `/docs/oauth2-redirect`, and `/redoc` behind router auth when an API key is configured.
+- **Unauthenticated Route Sweep & WebSocket Auth Matrix (`tests/test_auth_matrix.py`):** Replaced prefix-only route classification with a live unauthenticated HTTP sweep across every mounted `Route`, added `/openapi.json`/`/docs`/`/redoc` to the auth matrix, and added WebSocket auth/Origin close-code `1008` tests for `/ws/status` and `/ws/swarm/{run_id}`.
+- **Cleanup (`backend/router/swarm.py`):** Moved `logger` initialization below all imports.
+
 ## [0.46.1] - 2026-12-13
 
 ### Security Hardening, Auth Modularity & Docs Hygiene

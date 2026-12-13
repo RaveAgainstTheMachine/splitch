@@ -1,13 +1,17 @@
-"""Table-driven route-class × auth-method security matrix tests."""
+"""Table-driven route-sweep, HTTP auth-matrix, and WebSocket auth security tests."""
 
 from __future__ import annotations
 
+import re
+
 import pytest
 from fastapi.testclient import TestClient
+from starlette.routing import Route
+from starlette.websockets import WebSocketDisconnect
 
 from backend.router import app as router_mod
 
-_KNOWN_PUBLIC_PATHS = {
+_PUBLIC_HTTP_ALLOWLIST = {
     "/",
     "/health",
     "/favicon.ico",
@@ -20,29 +24,39 @@ _KNOWN_PUBLIC_PATHS = {
     "/api/auth/status",
     "/api/auth/login",
     "/api/auth/logout",
-    "/openapi.json",
-    "/docs",
-    "/docs/oauth2-redirect",
-    "/redoc",
+    "/{full_path:path}",
 }
 
+_PATH_PARAM_RE = re.compile(r"\{[^}]+\}")
 
-def test_every_mounted_router_route_is_explicitly_classified() -> None:
-    """Guard against adding a new route outside the middleware's protected prefixes."""
-    unclassified: list[str] = []
-    for route in router_mod.app.routes:
-        path = getattr(route, "path", "")
-        if not path:
-            continue
-        if (
-            path in _KNOWN_PUBLIC_PATHS
-            or path.startswith(("/api/", "/v1/", "/ws/", "/assets"))
-            or path in ("/infill", "/metrics")
-            or path == "/{full_path:path}"
-        ):
-            continue
-        unclassified.append(path)
-    assert unclassified == [], f"Unclassified router paths: {unclassified}"
+
+def test_unauthenticated_sweep_every_mounted_http_route_requires_auth(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Hit every mounted HTTP route unauthenticated with API_KEY set and assert 401 unless allowlisted."""
+    monkeypatch.setattr(router_mod, "API_KEY", "sweep-secret-key-123")
+    monkeypatch.setattr(router_mod, "API_KEY_HASH", "")
+
+    checked = 0
+    failures: list[str] = []
+    with TestClient(router_mod.app, base_url="http://127.0.0.1:8080") as client:
+        for route in router_mod.app.routes:
+            if not isinstance(route, Route):
+                continue
+            raw_path = route.path
+            if raw_path in _PUBLIC_HTTP_ALLOWLIST:
+                continue
+            concrete_path = _PATH_PARAM_RE.sub("test-id", raw_path)
+            for method in sorted(route.methods or ()):
+                if method in ("HEAD", "OPTIONS"):
+                    continue
+                checked += 1
+                resp = client.request(method, concrete_path)
+                if resp.status_code != 401:
+                    failures.append(f"{method} {raw_path} -> HTTP {resp.status_code}")
+
+    assert checked >= 30, f"Expected broad route sweep, only checked {checked}"
+    assert failures == [], f"Protected routes returned non-401 without auth: {failures}"
 
 
 @pytest.mark.parametrize(
@@ -54,6 +68,9 @@ def test_every_mounted_router_route_is_explicitly_classified() -> None:
         ("GET", "/api/aliases", "protected_read"),
         ("GET", "/v1/models", "protected_read"),
         ("GET", "/metrics", "protected_read"),
+        ("GET", "/openapi.json", "protected_read"),
+        ("GET", "/docs", "protected_read"),
+        ("GET", "/redoc", "protected_read"),
         ("POST", "/api/control", "protected_write"),
         ("POST", "/api/aliases/recompute", "protected_write"),
     ],
@@ -159,3 +176,78 @@ def test_auth_matrix_route_classes_vs_auth_methods(
     finally:
         router_mod._SESSION_TOKENS.pop(session_tok, None)
         router_mod._SESSION_TOKENS.pop(expired_tok, None)
+
+
+@pytest.mark.parametrize("ws_path", ["/ws/status", "/ws/swarm/test-run"])
+def test_websocket_auth_matrix(
+    monkeypatch: pytest.MonkeyPatch,
+    ws_path: str,
+) -> None:
+    """Verify WebSocket endpoints enforce auth and Origin checks with close code 1008."""
+    secret = "ws-matrix-secret-777"
+    monkeypatch.setattr(router_mod, "API_KEY", secret)
+    monkeypatch.setattr(router_mod, "API_KEY_HASH", "")
+    session_tok = router_mod._issue_session_token()
+
+    try:
+        with TestClient(router_mod.app, base_url="http://127.0.0.1:8080") as client:
+            # 1. Unauthenticated -> rejected with 1008
+            with (
+                pytest.raises(WebSocketDisconnect) as exc_none,
+                client.websocket_connect(ws_path, headers={"Origin": "http://127.0.0.1:8080"}),
+            ):
+                pass
+            assert exc_none.value.code == 1008
+
+            # 2. Invalid session cookie -> rejected with 1008
+            with (
+                pytest.raises(WebSocketDisconnect) as exc_bad,
+                client.websocket_connect(
+                    ws_path,
+                    headers={
+                        "Origin": "http://127.0.0.1:8080",
+                        "Cookie": f"{router_mod.SESSION_COOKIE_NAME}=bogus-token",
+                    },
+                ),
+            ):
+                pass
+            assert exc_bad.value.code == 1008
+
+            # 3. Valid cookie + evil Origin -> rejected with 1008
+            with (
+                pytest.raises(WebSocketDisconnect) as exc_origin,
+                client.websocket_connect(
+                    ws_path,
+                    headers={
+                        "Origin": "https://evil.example",
+                        "Cookie": f"{router_mod.SESSION_COOKIE_NAME}={session_tok}",
+                    },
+                ),
+            ):
+                pass
+            assert exc_origin.value.code == 1008
+
+            # 4. Valid cookie + same-origin Origin -> accepted & receives snapshot
+            with client.websocket_connect(
+                ws_path,
+                headers={
+                    "Host": "127.0.0.1:8080",
+                    "Origin": "http://127.0.0.1:8080",
+                    "Cookie": f"{router_mod.SESSION_COOKIE_NAME}={session_tok}",
+                },
+            ) as ws:
+                data = ws.receive_json()
+                assert isinstance(data, dict)
+
+            # 5. Valid query ?token= + same-origin Origin -> accepted
+            with client.websocket_connect(
+                f"{ws_path}?token={secret}",
+                headers={
+                    "Host": "127.0.0.1:8080",
+                    "Origin": "http://127.0.0.1:8080",
+                },
+            ) as ws:
+                data = ws.receive_json()
+                assert isinstance(data, dict)
+    finally:
+        router_mod._SESSION_TOKENS.pop(session_tok, None)
