@@ -136,12 +136,21 @@ export function StrataPane({
             <Cpu size={12} aria-hidden="true" /> {vramGb} GB VRAM · {ramGb} GB RAM · {ssdGb} GB SSD
           </span>
           {nodeStatus?.installed ? (
-            <span className={`pill ${nodeStatus.healthy ? "pill--ok" : ""}`}>
-              Strata {nodeStatus.version ? `v${nodeStatus.version}` : "Ready"}
-              {nodeStatus.healthy
-                ? ` · Serving ${nodeStatus.active_model || ":" + nodeStatus.port}`
-                : " · Idle"}
-            </span>
+            <>
+              <span className={`pill ${nodeStatus.healthy ? "pill--ok" : ""}`}>
+                Strata {nodeStatus.version ? `v${nodeStatus.version}` : "Ready"}
+                {nodeStatus.healthy
+                  ? ` · Serving ${nodeStatus.active_model || ":" + nodeStatus.port}`
+                  : " · Idle"}
+              </span>
+              {nodeStatus.update_available && nodeStatus.latest_version ? (
+                <span className="pill pill--accent">
+                  Update available: v{nodeStatus.latest_version}
+                </span>
+              ) : (
+                nodeStatus.latest_version && <span className="pill">Up to date</span>
+              )}
+            </>
           ) : (
             <span className="pill pill--warn">Strata CLI Not Installed on {targetNode}</span>
           )}
@@ -157,12 +166,16 @@ export function StrataPane({
           </button>
           <button
             type="button"
-            className="btn btn--sm btn--accent"
+            className={`btn btn--sm ${!nodeStatus?.installed || nodeStatus?.update_available ? "btn--accent" : ""}`}
             disabled={isJobRunning || busyAction !== null || !targetNode}
             onClick={() => void postNodeAction("/install", { force: Boolean(nodeStatus?.installed) })}
           >
             <Download size={12} aria-hidden="true" />{" "}
-            {nodeStatus?.installed ? "Update Strata CLI" : "Install Strata CLI"}
+            {nodeStatus?.installed
+              ? nodeStatus.update_available && nodeStatus.latest_version
+                ? `Update Strata CLI (v${nodeStatus.latest_version})`
+                : "Reinstall Strata CLI"
+              : "Install Strata CLI"}
           </button>
           {(nodeStatus?.running || isJobRunning) && (
             <button
@@ -202,6 +215,11 @@ export function StrataPane({
               {nodeStatus.job.status}
             </span>
           </div>
+          {nodeStatus.job.error && (
+            <p className="text-err" style={{ marginTop: "0.4rem", marginBottom: 0, fontSize: "0.78rem" }}>
+              {nodeStatus.job.error}
+            </p>
+          )}
           {nodeStatus.job.log_tail.length > 0 && (
             <pre
               style={{

@@ -836,54 +836,117 @@ input[type="checkbox"][switch]:focus-visible {
   min-inline-size: 0;
 }
 
-/* Custom-styled native <progress> (modern-web-guidance: progress) */
-.downloads-dock__progress {
-  appearance: none;
-  border: 0 solid;
-  overflow: clip;
+.downloads-dock__status {
+  font-variant-numeric: tabular-nums;
+}
+
+.downloads-dock__progress-track {
+  position: relative;
+  overflow: hidden;
   inline-size: 100%;
   block-size: 7px;
-  container-type: inline-size;
-  --progress-bar-radius: 1e5px;
-  --progress-bar-indeterminate-size: 32%;
-  --progress-bar-indeterminate-animation-duration: 1.4s;
-  border-radius: var(--progress-bar-radius);
+  border-radius: 4px;
   background: var(--surface-2);
   box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.18);
+}
 
-  @media (prefers-reduced-motion: reduce) {
-    --progress-bar-indeterminate-animation-duration: 10s;
+.downloads-dock__progress-fill {
+  inline-size: 100%;
+  block-size: 100%;
+  border-radius: 4px;
+  background: var(--accent);
+  transform-origin: left center;
+  transform: scaleX(0);
+  transition: transform 600ms linear;
+  will-change: transform;
+}
+
+.downloads-dock__progress-fill--indeterminate {
+  inline-size: 32%;
+  transform: none;
+  transition: none;
+  animation: splitch-progress-indeterminate 1.4s infinite linear;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .downloads-dock__progress-fill {
+    transition: none;
+  }
+  .downloads-dock__progress-fill--indeterminate {
+    animation-duration: 10s;
   }
 }
 
-.downloads-dock__progress:indeterminate {
-  --progress-bar-animation: var(
-    --progress-bar-indeterminate-animation,
-    splitch-progress-indeterminate var(--progress-bar-indeterminate-animation-duration) infinite linear
-  );
+.shard-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  margin-left: 0.45rem;
+  padding: 0.12rem 0.45rem;
+  font-size: 0.72rem;
+  font-weight: 500;
+  color: var(--muted);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  cursor: pointer;
 }
 
-.downloads-dock__progress:dir(rtl) {
-  --progress-bar-indeterminate-animation: splitch-progress-indeterminate
-    var(--progress-bar-indeterminate-animation-duration) infinite linear reverse;
+.shard-toggle:hover {
+  color: var(--text);
+  border-color: var(--accent);
 }
 
-.downloads-dock__progress::-webkit-progress-bar {
-  background: transparent;
+.shard-toggle--warn {
+  color: var(--warn);
+  border-color: var(--warn);
 }
 
-.downloads-dock__progress::-webkit-progress-value {
-  background: var(--accent);
-  border-radius: var(--progress-bar-radius);
-  transition: inline-size 0.3s;
-  animation: var(--progress-bar-animation, revert-rule);
+.shard-list {
+  margin-top: 0.4rem;
+  padding: 0.4rem 0.6rem;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 0.22rem;
+  max-width: 100%;
 }
 
-.downloads-dock__progress::-moz-progress-bar {
-  background: var(--accent);
-  border-radius: var(--progress-bar-radius);
-  transition: inline-size 0.3s;
-  animation: var(--progress-bar-animation, revert-rule);
+.shard-list__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  font-size: 0.74rem;
+  min-width: 0;
+}
+
+.shard-list__size {
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.shard-list__total {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-top: 0.25rem;
+  margin-top: 0.15rem;
+  border-top: 1px solid var(--border);
+  font-size: 0.73rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.hf-results__meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
 }
 
 @keyframes splitch-progress-indeterminate {

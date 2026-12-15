@@ -7,6 +7,7 @@ archives whose declared uncompressed size exceeds ``max_total_bytes`` (zip-bomb 
 from __future__ import annotations
 
 import stat
+import sys
 import tarfile
 import zipfile
 from pathlib import Path
@@ -27,11 +28,18 @@ def _check_inside(dest: Path, name: str) -> Path:
     return target
 
 
-def _track_unique_file(seen_lower: set[str], dest: Path, target: Path, raw_name: str) -> None:
-    rel_key = target.relative_to(dest).as_posix().lower()
-    if rel_key in seen_lower:
-        raise ValueError(f"Duplicate or case-colliding archive member: {raw_name}")
-    seen_lower.add(rel_key)
+def _track_unique_file(
+    seen_exact: set[str], seen_lower: set[str], dest: Path, target: Path, raw_name: str
+) -> None:
+    rel = target.relative_to(dest).as_posix()
+    if rel in seen_exact:
+        raise ValueError(f"Duplicate archive member: {raw_name}")
+    seen_exact.add(rel)
+    if sys.platform in ("win32", "darwin"):
+        rel_key = rel.lower()
+        if rel_key in seen_lower:
+            raise ValueError(f"Duplicate or case-colliding archive member: {raw_name}")
+        seen_lower.add(rel_key)
 
 
 def _extract_tar(
@@ -46,6 +54,7 @@ def _extract_tar(
         if len(members) > max_members:
             raise ValueError("Archive exceeds maximum member count")
         total = 0
+        seen_exact: set[str] = set()
         seen_lower: set[str] = set()
         for member in members:
             target = _check_inside(dest, member.name)
@@ -54,9 +63,9 @@ def _extract_tar(
                 base = dest if member.islnk() else target.parent
                 if not (base / member.linkname).resolve().is_relative_to(dest):
                     raise ValueError(f"Unsafe archive link: {member.name} -> {member.linkname}")
-                _track_unique_file(seen_lower, dest, target, member.name)
+                _track_unique_file(seen_exact, seen_lower, dest, target, member.name)
             elif member.isfile():
-                _track_unique_file(seen_lower, dest, target, member.name)
+                _track_unique_file(seen_exact, seen_lower, dest, target, member.name)
             elif not member.isdir():
                 raise ValueError(f"Unsupported archive member type: {member.name}")
             size = max(0, member.size)
@@ -83,6 +92,7 @@ def _extract_zip(
         if len(infos) > max_members:
             raise ValueError("Archive exceeds maximum member count")
         declared_total = 0
+        seen_exact: set[str] = set()
         seen_lower: set[str] = set()
         targets: list[tuple[zipfile.ZipInfo, Path, int]] = []
         for info in infos:
@@ -92,7 +102,7 @@ def _extract_zip(
             if ftype and ftype not in (stat.S_IFREG, stat.S_IFDIR):
                 raise ValueError(f"Unsupported archive member type: {info.filename}")
             if not info.is_dir():
-                _track_unique_file(seen_lower, dest, target, info.filename)
+                _track_unique_file(seen_exact, seen_lower, dest, target, info.filename)
             declared_size = max(0, info.file_size)
             if declared_size > max_file_bytes:
                 raise ValueError(f"Archive member exceeds maximum file size: {info.filename}")

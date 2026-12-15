@@ -678,3 +678,13 @@ def test_agent_models_pull_strata_accept_and_reject(
         )
         assert bad_mid_traversal.status_code == 400
     agent_mod.state.downloads.clear()
+
+
+def test_strata_version_update_comparison() -> None:
+    from backend.shared.strata_manager import is_strata_update_available
+
+    assert is_strata_update_available("0.1.75.2", "0.1.80") is True
+    assert is_strata_update_available("0.1.80", "0.1.80") is False
+    assert is_strata_update_available("0.1.80", "0.1.75.2") is False
+    assert is_strata_update_available("", "0.1.80") is False
+

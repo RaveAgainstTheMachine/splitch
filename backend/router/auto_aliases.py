@@ -90,7 +90,24 @@ def score_candidate(
     is_unified = node.role == "unified" or any(g.is_unified for g in t.gpus)
     is_accel = node.role in ("gpu", "unified") or is_unified
     mem_gb = max(vram_gb, ram_gb) if is_unified else (vram_gb if vram_gb > 0 else ram_gb * 0.5)
-    loaded_bonus = 25.0 if is_loaded else 0.0
+    quality_loaded_bonus = 4.0 if is_loaded else 0.0
+    fast_loaded_bonus = 10.0 if is_loaded else 0.0
+
+    est_gb: float | None = (
+        (float(model.size_bytes) / (1024.0**3))
+        if model.size_bytes and model.size_bytes > 0
+        else (params_b * 0.6 if params_b is not None else None)
+    )
+    fit_bonus = 0.0
+    fit_note = ""
+    if est_gb is not None and mem_gb > 0 and is_accel:
+        fit_ratio = 0.85 if is_unified else 0.92
+        if est_gb <= mem_gb * fit_ratio:
+            fit_bonus = 14.0
+            fit_note = "; fits unified mem" if is_unified else "; fits VRAM"
+        elif est_gb > mem_gb:
+            fit_bonus = -22.0
+            fit_note = "; exceeds unified mem" if is_unified else "; exceeds VRAM"
 
     perf = (perf_stats or {}).get((node.node_id, model.id))
     err_penalty = 0.0
@@ -101,7 +118,7 @@ def score_candidate(
     if role == "embed":
         if "embed" not in caps and model.model_kind != "embed" and kind != "embed":
             return None
-        score = 50.0 + loaded_bonus + quant * 10.0 + min(mem_gb, 32.0) * 0.2 - min(node.latency_ms, 200.0) * 0.02 - err_penalty
+        score = 50.0 + quality_loaded_bonus + quant * 10.0 + min(mem_gb, 32.0) * 0.2 - min(node.latency_ms, 200.0) * 0.02 - err_penalty
         reason = f"embed cap; {'loaded' if is_loaded else 'on-disk'}; q={quant:.2f}"
         return round(score, 2), reason
 
@@ -112,31 +129,32 @@ def score_candidate(
         if "vision" not in caps:
             return None
         size_pts = min(params_b or 7.0, 100.0) * 0.6
-        score = 40.0 + size_pts + quant * 15.0 + loaded_bonus + (8.0 if is_accel else 0.0) + min(mem_gb, 128.0) * 0.15 - err_penalty
-        reason = f"vision cap; {params_b or '?'}B; {'loaded' if is_loaded else 'on-disk'}; mem={mem_gb:.0f}GB"
+        score = 40.0 + size_pts + quant * 15.0 + quality_loaded_bonus + fit_bonus + (8.0 if is_accel else 0.0) + min(mem_gb, 128.0) * 0.15 - err_penalty
+        reason = f"vision cap; {params_b or '?'}B; {'loaded' if is_loaded else 'on-disk'}; mem={mem_gb:.0f}GB{fit_note}"
         return round(score, 2), reason
 
     if role == "reasoning":
         if "reasoning" not in caps:
             return None
         size_pts = min(params_b or 8.0, 120.0) * 0.65
-        score = 40.0 + size_pts + quant * 15.0 + loaded_bonus + min(mem_gb, 128.0) * 0.15 - err_penalty
-        reason = f"reasoning cap; {params_b or '?'}B; {'loaded' if is_loaded else 'on-disk'}"
+        score = 40.0 + size_pts + quant * 15.0 + quality_loaded_bonus + fit_bonus + min(mem_gb, 128.0) * 0.15 - err_penalty
+        reason = f"reasoning cap; {params_b or '?'}B; {'loaded' if is_loaded else 'on-disk'}{fit_note}"
         return round(score, 2), reason
 
     if role == "coder":
         if "coder" not in caps:
             return None
         size_pts = min(params_b or 14.0, 120.0) * 0.6
-        score = 45.0 + size_pts + quant * 15.0 + loaded_bonus + min(mem_gb, 128.0) * 0.15 - err_penalty
-        reason = f"coder cap; {params_b or '?'}B; {'loaded' if is_loaded else 'on-disk'}"
+        score = 45.0 + size_pts + quant * 15.0 + quality_loaded_bonus + fit_bonus + min(mem_gb, 128.0) * 0.15 - err_penalty
+        reason = f"coder cap; {params_b or '?'}B; {'loaded' if is_loaded else 'on-disk'}{fit_note}"
         return round(score, 2), reason
 
     if role == "heavy":
         size_pts = min(params_b or 8.0, 120.0) * 0.9
+        tiny_penalty = -15.0 if (params_b is not None and params_b <= 5.0) else 0.0
         spec_bonus = 6.0 if ("coder" in caps or "reasoning" in caps) else 0.0
-        score = size_pts + quant * 20.0 + loaded_bonus + (8.0 if is_accel else 0.0) + min(mem_gb, 128.0) * 0.25 + spec_bonus - err_penalty
-        reason = f"{params_b or '?'}B; q={quant:.2f}; {'loaded' if is_loaded else 'on-disk'}; mem={mem_gb:.0f}GB"
+        score = size_pts + tiny_penalty + quant * 20.0 + quality_loaded_bonus + fit_bonus + (8.0 if is_accel else 0.0) + min(mem_gb, 128.0) * 0.25 + spec_bonus - err_penalty
+        reason = f"{params_b or '?'}B; q={quant:.2f}; {'loaded' if is_loaded else 'on-disk'}; mem={mem_gb:.0f}GB{fit_note}"
         return round(score, 2), reason
 
     if role == "fast":
@@ -158,7 +176,7 @@ def score_candidate(
             ttft_ms = float(perf.get("ttft_p50_ms", 0.0))
             perf_bonus = min(med_tps, 120.0) * 0.35 - min(ttft_ms, 5000.0) * 0.002
             tps_note = f"; {med_tps:.0f}tok/s"
-        score = size_pts + moe_bonus + loaded_bonus + quant * 12.0 + min(mem_gb, 64.0) * 0.1 + perf_bonus - err_penalty
+        score = size_pts + moe_bonus + fast_loaded_bonus + (fit_bonus if fit_bonus > 0 else 0.0) + quant * 12.0 + min(mem_gb, 64.0) * 0.1 + perf_bonus - err_penalty
         reason = f"{params_b or '?'}B{' MoE' if is_moe else ''}; {'loaded' if is_loaded else 'on-disk'}{tps_note}"
         return round(score, 2), reason
 

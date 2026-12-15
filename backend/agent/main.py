@@ -240,8 +240,10 @@ from backend.shared.security import (
 from backend.shared.strata_manager import (
     build_strata_calibrate_cmd,  # noqa: F401
     build_strata_launch_cmd,  # noqa: F401
+    get_latest_strata_version,  # noqa: F401
     import_strata_gguf_plan,  # noqa: F401
     install_or_update_strata,  # noqa: F401
+    is_strata_update_available,  # noqa: F401
     list_installed_strata_models,  # noqa: F401
     list_strata_presets,  # noqa: F401
     read_strata_engine_meta,  # noqa: F401
@@ -452,6 +454,34 @@ class AgentState:
         engine_healthy, engine_kind, models, context_length = await _collect_engine_models(
             self.client
         )
+        cached_files = self.model_inventory_cache._files
+        if models and cached_files:
+            by_key: dict[str, LocalModelFile] = {}
+            for cf in cached_files:
+                base_cf = Path(cf.filename).name.lower()
+                by_key[cf.filename.lower()] = cf
+                by_key[base_cf] = cf
+                if base_cf.endswith(".gguf"):
+                    by_key[base_cf[:-5]] = cf
+            enriched: list[LoadedModel] = []
+            for m in models:
+                low_m = m.id.lower()
+                cf = by_key.get(low_m) or by_key.get(low_m.rsplit("/", 1)[-1].rsplit("\\", 1)[-1])
+                if cf is not None:
+                    merged_caps = list(dict.fromkeys([*(m.capabilities or []), *(cf.capabilities or [])]))
+                    m = m.model_copy(
+                        update={
+                            "size_bytes": m.size_bytes or (int(cf.size_gb * (1024**3)) if cf.size_gb > 0 else None),
+                            "params_b": m.params_b if m.params_b is not None else cf.params_b,
+                            "quant": m.quant or cf.quant,
+                            "capabilities": merged_caps,
+                            "model_kind": cf.model_kind if m.model_kind == "llm" else m.model_kind,
+                            "is_component": m.is_component or cf.is_component,
+                        }
+                    )
+                if not m.is_component:
+                    enriched.append(m)
+            models = enriched
         media_healthy, media_engine, media_url, media_models = await _collect_media_engine(
             self.client
         )
@@ -669,6 +699,11 @@ async def list_model_files(refresh: bool = False) -> NodeModelInventory:
         files=files,
         downloads=list(state.downloads.values()),
     )
+
+
+@app.get("/files/downloads", response_model=list[DownloadJob])
+async def list_model_downloads() -> list[DownloadJob]:
+    return list(state.downloads.values())
 
 
 async def _refresh_engine_model_index(expected_stem: str | None = None) -> None:

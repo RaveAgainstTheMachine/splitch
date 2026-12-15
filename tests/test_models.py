@@ -863,3 +863,114 @@ def test_bulk_delete_models_router_and_agent(
         assert not mlx_dir.exists()
         assert (tmp_path / "keep.gguf").exists()
 
+
+def test_make_job_tqdm_ignores_xet_reconstruction_and_non_byte_bars() -> None:
+    from backend.agent.downloads import DownloadSpeedTracker, make_job_tqdm
+    from backend.shared.models import DownloadJob
+
+    job = DownloadJob(
+        id="dl-xet",
+        node_id="pc",
+        repo_id="org/repo",
+        filename="model.gguf",
+    )
+    tracker = DownloadSpeedTracker()
+    tqdm_cls = make_job_tqdm(job, tracker, cap_99=False, accumulate_total=False)
+
+    transfer_bar = tqdm_cls(total=1000, desc="model.gguf: downloading bytes", unit="B")
+    recon_bar = tqdm_cls(total=1000, desc="model.gguf: reconstructing file", unit="B")
+    file_count_bar = tqdm_cls(total=3, desc="Fetching 3 files", unit="it")
+
+    transfer_bar.update(400)
+    recon_bar.update(400)
+    file_count_bar.update(1)
+    assert job.total_bytes == 1000
+    assert job.downloaded_bytes == 400
+    assert job.percent == 40.0
+
+    transfer_bar.update(600)
+    recon_bar.update(600)
+    file_count_bar.update(2)
+    assert job.total_bytes == 1000
+    assert job.downloaded_bytes == 1000
+    assert job.percent == 100.0
+
+
+def test_get_models_downloads_and_shard_sizes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from backend.router.config import SplitchConfig
+    from backend.router.models_api import build_models_router
+    from backend.router.telemetry import ClusterState
+    from backend.shared.models import DownloadJob, NodeStatus
+
+    monkeypatch.setattr(agent_mod, "STORAGE_PATH", str(tmp_path))
+    monkeypatch.setattr(agent_mod, "AGENT_TOKEN", "")
+    monkeypatch.setattr(agent_mod, "ROUTER_PUBLIC_KEY", None)
+
+    (tmp_path / "split-00001-of-00002.gguf").write_bytes(b"a" * (1024 * 1024 * 11))
+    (tmp_path / "split-00002-of-00002.gguf").write_bytes(b"b" * (1024 * 1024 * 22))
+    inv_files = agent_mod._scan_local_ggufs_impl(str(tmp_path), [])
+    assert len(inv_files) == 1
+    assert inv_files[0].shard_count == 2
+    assert len(inv_files[0].shards) == 2
+    assert inv_files[0].shards[0].filename == "split-00001-of-00002.gguf"
+    assert inv_files[0].shards[0].size_gb == 0.01
+    assert inv_files[0].shards[1].size_gb == 0.02
+
+    agent_mod.state.downloads.clear()
+    agent_mod.state.downloads["job-1"] = DownloadJob(
+        id="job-1",
+        node_id="pc",
+        repo_id="org/repo",
+        filename="split-00001-of-00002.gguf",
+        status="downloading",
+        downloaded_bytes=500,
+        total_bytes=1000,
+        percent=50.0,
+    )
+
+    orig_async_client = httpx.AsyncClient
+
+    class _AgentGetClient(orig_async_client):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            self._agent_client = orig_async_client(
+                transport=httpx.ASGITransport(app=agent_mod.app),
+                base_url="http://127.0.0.1:18090",
+            )
+
+        async def get(self, url: Any, *args: Any, **kwargs: Any) -> httpx.Response:
+            if str(url).startswith("http://127.0.0.1:18090"):
+                path = str(url).removeprefix("http://127.0.0.1:18090")
+                return await self._agent_client.get(path, *args, **kwargs)
+            return await super().get(url, *args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", _AgentGetClient)
+
+    cluster = ClusterState(SplitchConfig())
+    cluster.nodes["pc"] = NodeStatus(
+        node_id="pc",
+        display_name="PC",
+        role="gpu",
+        agent_url="http://127.0.0.1:18090",
+        engine_url="http://127.0.0.1:8081",
+        online=True,
+    )
+    router_app = FastAPI()
+    router_app.include_router(build_models_router(cluster, tmp_path))
+    try:
+        with TestClient(router_app) as tc:
+            r = tc.get("/api/models/downloads")
+            assert r.status_code == 200
+            jobs = r.json()
+            assert len(jobs) == 1
+            assert jobs[0]["id"] == "job-1"
+            assert jobs[0]["percent"] == 50.0
+    finally:
+        agent_mod.state.downloads.clear()
+
+

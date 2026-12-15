@@ -12,6 +12,7 @@ import os
 import shutil
 import threading
 import time
+from collections import deque
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
@@ -25,30 +26,38 @@ logger = logging.getLogger("splitch.agent")
 
 
 class DownloadSpeedTracker:
-    """Compute smoothed bytes/sec across chunked downloads."""
+    """Compute smoothed bytes/sec across chunked downloads using a 3s sliding window."""
 
-    def __init__(self) -> None:
+    def __init__(self, window_s: float = 3.0) -> None:
         now = time.monotonic()
         self._start = now
-        self._last_tick = now
-        self._window_bytes = 0
+        self._last_sample = now
+        self._window_s = max(0.5, window_s)
+        self._pending_bytes = 0
+        self._samples: deque[tuple[float, int]] = deque()
 
     def record(self, job: DownloadJob, chunk_len: int) -> None:
-        self._window_bytes += chunk_len
+        self._pending_bytes += chunk_len
         now = time.monotonic()
-        dt = now - self._last_tick
-        if dt >= 0.4:
-            instant = self._window_bytes / dt
-            job.speed_bytes_per_sec = round(
-                instant
-                if job.speed_bytes_per_sec <= 0.0
-                else (job.speed_bytes_per_sec * 0.4 + instant * 0.6),
-                1,
-            )
-            self._last_tick = now
-            self._window_bytes = 0
+        if (now - self._last_sample) >= 0.25:
+            self._samples.append((now, self._pending_bytes))
+            self._pending_bytes = 0
+            self._last_sample = now
+            cutoff = now - self._window_s
+            while self._samples and self._samples[0][0] < cutoff:
+                self._samples.popleft()
+            if self._samples:
+                total_bytes = sum(b for _, b in self._samples)
+                span = max(0.4, now - max(self._start, self._samples[0][0] - 0.25))
+                avg_rate = total_bytes / span
+                job.speed_bytes_per_sec = round(
+                    avg_rate
+                    if job.speed_bytes_per_sec <= 0.0
+                    else (job.speed_bytes_per_sec * 0.75 + avg_rate * 0.25),
+                    1,
+                )
         elif job.speed_bytes_per_sec <= 0.0:
-            elapsed = max(0.05, now - self._start)
+            elapsed = max(0.1, now - self._start)
             job.speed_bytes_per_sec = round(job.downloaded_bytes / elapsed, 1)
 
 
@@ -79,22 +88,29 @@ def make_job_tqdm(
         def __init__(self, *args: Any, **kwargs: Any) -> None:
             kwargs.setdefault("disable", True)
             super().__init__(*args, **kwargs)
+            desc = str(kwargs.get("desc") or getattr(self, "desc", "") or "").lower()
+            unit = str(kwargs.get("unit") or getattr(self, "unit", "") or "").strip().lower()
+            is_reconstruction = "reconstruct" in desc
+            is_non_byte_bar = bool(unit) and unit not in ("b", "byte", "bytes", "ib")
+            self._counted = not is_reconstruction and not is_non_byte_bar
             tot = int(getattr(self, "total", 0) or 0)
-            if tot > 0:
+            if self._counted and tot > 0:
                 with lock:
                     if accumulate_total:
                         job.total_bytes += tot
                     elif cap_99:
-                        if tot > job.total_bytes and job.total_bytes == 0:
+                        if job.total_bytes == 0 or tot > job.total_bytes:
                             job.total_bytes = tot
                     else:
                         job.total_bytes = max(job.total_bytes, tot)
 
         def update(self, n: float = 1) -> bool | None:
             inc = int(n or 0)
-            if inc > 0:
+            if self._counted and inc > 0:
                 with lock:
                     job.downloaded_bytes += inc
+                    if job.total_bytes > 0 and job.downloaded_bytes > job.total_bytes:
+                        job.downloaded_bytes = job.total_bytes
                     tracker.record(job, inc)
                     if job.total_bytes > 0:
                         pct = round((job.downloaded_bytes / job.total_bytes) * 100.0, 1)

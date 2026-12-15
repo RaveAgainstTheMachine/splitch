@@ -136,12 +136,27 @@ export function DownloadsDock({
                   </span>
                 </div>
 
-                <progress
-                  className="downloads-dock__progress"
-                  max={100}
-                  value={isIndeterminate ? undefined : d.percent}
+                <div
+                  className="downloads-dock__progress-track"
+                  role="progressbar"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={isIndeterminate ? undefined : Math.round(d.percent)}
                   aria-label={`Download progress for ${d.filename}`}
-                />
+                >
+                  <div
+                    className={`downloads-dock__progress-fill ${
+                      isIndeterminate ? "downloads-dock__progress-fill--indeterminate" : ""
+                    }`}
+                    style={
+                      isIndeterminate
+                        ? undefined
+                        : {
+                            transform: `scaleX(${Math.max(0, Math.min(1, d.percent / 100))})`
+                          }
+                    }
+                  />
+                </div>
 
                 {d.error && <small className="text-err">{d.error}</small>}
 

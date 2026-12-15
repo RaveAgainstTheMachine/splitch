@@ -214,6 +214,11 @@ export interface DashboardSnapshot {
   update_summary?: UpdateSummary | null;
 }
 
+export interface ModelShardInfo {
+  filename: string;
+  size_gb: number;
+}
+
 export interface LocalModelFile {
   filename: string;
   path: string;
@@ -224,6 +229,7 @@ export interface LocalModelFile {
   shards_present?: number;
   incomplete_shards?: boolean;
   shard_files?: string[];
+  shards?: ModelShardInfo[];
   capabilities?: string[];
   model_kind?: ModelKind;
   is_component?: boolean;
@@ -284,6 +290,7 @@ export interface HfGgufFile {
   fits_multi_gpu_nodes?: string[];
   shard_count?: number;
   shard_files?: string[];
+  shards?: ModelShardInfo[];
 }
 
 export interface HfRepoDetails {
@@ -1233,6 +1240,8 @@ export interface NodeStrataStatus {
   node_id: string;
   installed: boolean;
   version: string;
+  latest_version?: string;
+  update_available?: boolean;
   binary_path: string;
   running: boolean;
   healthy: boolean;

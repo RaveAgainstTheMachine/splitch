@@ -81,10 +81,19 @@ def build_strata_status_snapshot(m: Any) -> NodeStrataStatus:
     presets = m.list_strata_presets(storage_root) if strata_bin else []
     job = st.strata_job.model_copy()
     job.log_tail = list(st.strata_log_tail)
+    installed_ver = str(meta.get("version") or "")
+    latest_ver = m.get_latest_strata_version() if hasattr(m, "get_latest_strata_version") else ""
+    update_avail = (
+        m.is_strata_update_available(installed_ver, latest_ver)
+        if hasattr(m, "is_strata_update_available")
+        else False
+    )
     return NodeStrataStatus(
         node_id=m.NODE_ID,
         installed=strata_bin is not None,
-        version=str(meta.get("version") or ""),
+        version=installed_ver,
+        latest_version=latest_ver,
+        update_available=update_avail,
         binary_path=str(strata_bin) if strata_bin else "",
         running=bool(
             st.snapshot.strata_healthy

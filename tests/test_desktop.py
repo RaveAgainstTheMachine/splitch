@@ -1181,7 +1181,24 @@ def test_doctor_desktop_router_checks_and_auto_upgrade(tmp_path: Path, monkeypat
         seen_verify.append((url, kwargs.get("verify")))
         raise httpx.ConnectError("connection refused")
 
+    class _OfflineClient:
+        def __init__(self, **_kw: object) -> None:
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args: object) -> bool:
+            return False
+
+        def get(self, *_args: object, **_kwargs: object) -> httpx.Response:
+            raise httpx.ConnectError("offline in test")
+
+        def stream(self, *_args: object, **_kwargs: object) -> httpx.Response:
+            raise httpx.ConnectError("offline in test")
+
     monkeypatch.setattr(httpx, "get", _unreachable_all)
+    monkeypatch.setattr(httpx, "Client", _OfflineClient)
 
     # 1. Without desktop.json, no desktop_router check is emitted
     rep0 = run_doctor(app_dir=app_dir)

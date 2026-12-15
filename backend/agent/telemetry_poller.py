@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -49,22 +50,29 @@ def _collect_storage(path_str: str) -> tuple[bool, float, float]:
         return False, 0.0, 0.0
 
 
+_NON_FIRST_SHARD_RE = re.compile(r"-(\d{5})-of-(\d{5})(?:\.gguf)?$", re.IGNORECASE)
+
+
 def _normalize_models(payload: dict) -> list[LoadedModel]:
     models: list[LoadedModel] = []
     for item in payload.get("data", []):
         if not isinstance(item, dict) or not item.get("id"):
             continue
+        mid = str(item["id"])
+        shard_m = _NON_FIRST_SHARD_RE.search(mid)
+        if shard_m and int(shard_m.group(1)) > 1 and int(shard_m.group(2)) > 1:
+            continue
         raw_status = item.get("status")
-        status_val = "loaded"
-        if isinstance(raw_status, dict):
+        if raw_status is None:
+            status_val = "loaded"
+        elif isinstance(raw_status, dict):
             val = str(raw_status.get("value", "unloaded")).lower()
-            if val in ("loaded", "loading", "unloaded"):
-                status_val = val
+            status_val = val if val in ("loaded", "loading", "unloaded") else "unloaded"
         elif isinstance(raw_status, str):
             val = raw_status.lower()
-            if val in ("loaded", "loading", "unloaded"):
-                status_val = val
-        mid = str(item["id"])
+            status_val = val if val in ("loaded", "loading", "unloaded") else "unloaded"
+        else:
+            status_val = "unloaded"
         extra_tags: list[str] = []
         raw_caps = item.get("capabilities")
         if isinstance(raw_caps, list):

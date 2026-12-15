@@ -1,7 +1,7 @@
-import type { FormEvent, RefObject } from "react";
+import { useState, type FormEvent, type RefObject } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { pathBasename } from "../../utils/paths";
+import { pathBasename, truncateMiddle } from "../../utils/paths";
 import {
   ArrowDownWideNarrow,
   ArrowUpNarrowWide,
@@ -71,6 +71,7 @@ export interface HfCatalogPaneProps {
   sortDesc: boolean;
   searching: boolean;
   onSearchSubmit: (e: FormEvent) => void | Promise<void>;
+  onClearResults: () => void;
   onSortChange: (sort: SortKey) => void;
   onDirectionToggle: () => void;
   downloadNotice: string;
@@ -134,6 +135,7 @@ export function HfCatalogPane({
   sortDesc,
   searching,
   onSearchSubmit,
+  onClearResults,
   onSortChange,
   onDirectionToggle,
   downloadNotice,
@@ -163,6 +165,10 @@ export function HfCatalogPane({
   onModelAction,
   onPullGguf
 }: HfCatalogPaneProps) {
+  const [expandedShards, setExpandedShards] = useState<Record<string, boolean>>({});
+  const toggleShardList = (key: string) =>
+    setExpandedShards((prev) => ({ ...prev, [key]: !prev[key] }));
+
   return (
     <section className="panel">
       <div className="panel-head">
@@ -300,14 +306,23 @@ export function HfCatalogPane({
       {sortedRepos.length > 0 && (
         <div className="hf-results">
           <div className="hf-results__meta muted">
-            {onlyFitting && selectedBudgetGb > 0 ? (
-              <>
-                Showing <strong>{visibleRepos.length}</strong> of {sortedRepos.length} repositories
-                fitting <strong>{selectedTargetLabel}</strong> (≤ {selectedBudgetGb.toFixed(1)} GB)
-              </>
-            ) : (
-              <>{sortedRepos.length} repositories</>
-            )}
+            <span>
+              {onlyFitting && selectedBudgetGb > 0 ? (
+                <>
+                  Showing <strong>{visibleRepos.length}</strong> of {sortedRepos.length} repositories
+                  fitting <strong>{selectedTargetLabel}</strong> (≤ {selectedBudgetGb.toFixed(1)} GB)
+                </>
+              ) : (
+                <>{sortedRepos.length} repositories</>
+              )}
+            </span>
+            <button
+              type="button"
+              className="btn btn--sm btn--ghost"
+              onClick={onClearResults}
+            >
+              <X size={12} aria-hidden="true" /> Clear results
+            </button>
           </div>
 
           {visibleRepos.length === 0 ? (
@@ -718,17 +733,35 @@ export function HfCatalogPane({
                                       );
                                     }
 
+                                    const shardList =
+                                      f.shards && f.shards.length > 0
+                                        ? f.shards
+                                        : (f.shard_files ?? []).map((sf) => ({
+                                            filename: sf,
+                                            size_gb: 0
+                                          }));
+                                    const shardKey = `${r.repo_id}:${f.filename}`;
+                                    const shardsOpen = Boolean(expandedShards[shardKey]);
+
                                     return (
                                       <li key={f.filename} className="gguf-slice">
                                         <div className="gguf-slice__main">
                                           <span className="pill gguf-slice__quant">{f.quant}</span>
                                           {(f.shard_count ?? 1) > 1 && (
-                                            <span
-                                              className="pill"
-                                              title="Multi-part GGUF — all shards will be pulled together"
+                                            <button
+                                              type="button"
+                                              className="shard-toggle"
+                                              aria-expanded={shardsOpen}
+                                              title="Show shard filenames and sizes"
+                                              onClick={() => toggleShardList(shardKey)}
                                             >
+                                              {shardsOpen ? (
+                                                <ChevronDown size={11} aria-hidden="true" />
+                                              ) : (
+                                                <ChevronRight size={11} aria-hidden="true" />
+                                              )}
                                               {f.shard_count} shards
-                                            </span>
+                                            </button>
                                           )}
                                           <code className="filename-ellipsis" title={f.filename}>
                                             <span>{stem}</span>
@@ -770,6 +803,26 @@ export function HfCatalogPane({
                                           </div>
                                           {actionBtn}
                                         </div>
+                                        {shardsOpen && shardList.length > 0 && (
+                                          <div className="shard-list" style={{ flexBasis: "100%" }}>
+                                            {shardList.map((sh) => (
+                                              <div key={sh.filename} className="shard-list__row">
+                                                <code className="code-truncate" title={sh.filename}>
+                                                  {truncateMiddle(pathBasename(sh.filename), 54)}
+                                                </code>
+                                                {sh.size_gb > 0 && (
+                                                  <span className="shard-list__size">
+                                                    {sh.size_gb.toFixed(2)} GB
+                                                  </span>
+                                                )}
+                                              </div>
+                                            ))}
+                                            <div className="shard-list__total">
+                                              <span>{f.shard_count} shards</span>
+                                              <strong>{f.size_gb.toFixed(2)} GB total</strong>
+                                            </div>
+                                          </div>
+                                        )}
                                       </li>
                                     );
                                   })}

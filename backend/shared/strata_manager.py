@@ -346,6 +346,55 @@ def strata_platform_key(os_name: str | None = None, arch: str | None = None) -> 
     return None
 
 
+_STRATA_VER_CACHE: tuple[float, str, str] | None = None  # (ts, plat_key, version)
+
+
+def _version_tuple(raw: str) -> tuple[int, ...]:
+    parts: list[int] = []
+    for chunk in raw.strip().lstrip("vV").split("."):
+        digits = "".join(ch for ch in chunk if ch.isdigit())
+        parts.append(int(digits) if digits else 0)
+    return tuple(parts)
+
+
+def is_strata_update_available(installed_ver: str, latest_ver: str) -> bool:
+    if not installed_ver.strip() or not latest_ver.strip():
+        return False
+    a = _version_tuple(installed_ver)
+    b = _version_tuple(latest_ver)
+    n = max(len(a), len(b))
+    a_pad = a + (0,) * (n - len(a))
+    b_pad = b + (0,) * (n - len(b))
+    return b_pad > a_pad
+
+
+def get_latest_strata_version(*, ttl_s: float = 900.0) -> str:
+    """Return latest Strata CLI version from release manifest (cached, non-fatal)."""
+    global _STRATA_VER_CACHE
+    plat_key = strata_platform_key()
+    if not plat_key:
+        return ""
+    now = time.monotonic()
+    if (
+        _STRATA_VER_CACHE is not None
+        and _STRATA_VER_CACHE[1] == plat_key
+        and (now - _STRATA_VER_CACHE[0]) < ttl_s
+    ):
+        return _STRATA_VER_CACHE[2]
+    if os.getenv("PYTEST_CURRENT_TEST"):
+        return ""
+    try:
+        with httpx.Client(timeout=4.0, follow_redirects=True) as client:
+            r = client.get(STRATA_MANIFEST_LATEST_URL)
+            r.raise_for_status()
+            manifest = parse_install_manifest(r.text)
+        ver = str((manifest.get(plat_key) or {}).get("version") or "")
+    except (httpx.HTTPError, ValueError):
+        return _STRATA_VER_CACHE[2] if _STRATA_VER_CACHE else ""
+    _STRATA_VER_CACHE = (now, plat_key, ver)
+    return ver
+
+
 def parse_install_manifest(text: str) -> dict[str, dict[str, Any]]:
     """Parse `install-manifest.txt` lines (`<platform> <version> <archive> <sha256> <size>`)."""
     out: dict[str, dict[str, Any]] = {}

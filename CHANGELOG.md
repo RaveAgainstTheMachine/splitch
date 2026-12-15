@@ -3,6 +3,14 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.48.0] - 2026-12-15
+
+### Accurate Xet Progress, Strata Update Recovery, Rebalanced Auto-Aliases & Split-Model Shard UI
+- **Xet Download Counting & Smooth Progress (`backend/agent/downloads.py`, `backend/agent/main.py`, `backend/router/models_api.py`, `DownloadsDock.tsx`, `ModelsTab.tsx`, `panels.css`):** Ignored `reconstructing file` and non-byte `tqdm` bars in `make_job_tqdm()` to eliminate ~2× overcounting on Xet downloads; replaced bursty speed sampling with a 3s sliding-window `DownloadSpeedTracker`; added lightweight `GET /api/models/downloads` (`600ms` active-download polling) and GPU-composited `scaleX` `role="progressbar"` with `tabular-nums`.
+- **Strata CLI Extraction Fix & Update Indicator (`backend/shared/archive.py`, `backend/shared/strata_manager.py`, `backend/agent/strata_routes.py`, `backend/shared/models/strata.py`, `StrataPane.tsx`):** Gated case-insensitive archive member collision checks to case-insensitive OSes (`win32`, `darwin`) so Linux `terminfo` entries in Strata releases extract cleanly while exact duplicates remain blocked everywhere; added cached `get_latest_strata_version()` and surfaced `Update available` / `Up to date` pills and job errors in `StrataPane`.
+- **Rebalanced Auto-Aliases & Telemetry Normalization (`backend/router/auto_aliases.py`, `backend/agent/telemetry_poller.py`, `backend/agent/main.py`):** Reduced `loaded_bonus` on quality roles (`heavy`, `coder`, `reasoning`, `vision`) to `4.0`, penalized `<= 5B` models on `heavy` (`-15.0`), and added explicit VRAM/unified-memory fit scoring (`+14.0` / `-22.0`); filtered non-first GGUF shards and normalized `"failed"` status to `"unloaded"` in `_normalize_models()`; enriched polled `LoadedModel` metadata from `ModelInventoryCache`.
+- **Split-Model Shard Breakdown, Clear Results & Stuck-Loading Recovery (`backend/shared/models/telemetry.py`, `backend/agent/model_files.py`, `backend/router/models_api.py`, `ModelsTab.tsx`, `HfCatalogPane.tsx`, `types.ts`):** Added `ModelShardInfo` (`shards`) with per-shard filenames and sizes, an expandable `.shard-list` disclosure in Node Models and Hugging Face results, a `Clear results` button in Hugging Face search, a manual-alias preservation notice on `Recompute Auto`, and an actionable `Cancel` (`unload`) button when an engine reports `status: loading`.
+
 ## [0.47.0] - 2026-12-13
 
 ### Instant Model Inventory, Zero-Overflow Aliases UI, Design System Guardrails & WebSocket Header Auth

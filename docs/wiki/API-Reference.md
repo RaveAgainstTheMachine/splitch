@@ -137,6 +137,7 @@ curl -X POST "http://localhost:8080/api/chat/conversations/<conv_id>/compact?kee
 | `GET` | `/api/models/details?repo_id=...` | Fetch cleaned Hugging Face `README.md` description, `base_model`, `architecture`, `context_length`, `parameters_b`, and per-node/multi-GPU GGUF file list concurrently. |
 | `GET` | `/api/models/files?repo_id=...` | List GGUF files in repo with per-node and multi-GPU hardware fit estimates. |
 | `GET` | `/api/models/inventory` | Aggregate on-disk GGUF inventory and active download jobs across online nodes. |
+| `GET` | `/api/models/downloads` | Poll active/recent download jobs across online nodes without scanning model files. |
 | `POST` | `/api/models/pull` | Start streaming GGUF download on target node (`node_id`, `repo_id`, `filename`). |
 | `DELETE` | `/api/models/{node_id}/{filename}` | Delete a managed GGUF file from a node (auto-refreshes `llama-server` index). |
 | `POST` | `/api/models/{node_id}/bulk-delete` | Bulk-delete multiple managed GGUF/MLX models on a node (`{"filenames": [...]}`). |

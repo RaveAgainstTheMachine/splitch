@@ -258,6 +258,11 @@ class ModelActionRequest(BaseModel):
 # ── Models Management Schemas ────────────────────────────────────────────────
 
 
+class ModelShardInfo(BaseModel):
+    filename: str
+    size_gb: float = 0.0
+
+
 class LocalModelFile(BaseModel):
     filename: str
     path: str
@@ -268,6 +273,7 @@ class LocalModelFile(BaseModel):
     shards_present: int = 1
     incomplete_shards: bool = False
     shard_files: list[str] = Field(default_factory=list)
+    shards: list[ModelShardInfo] = Field(default_factory=list)
     capabilities: list[str] = Field(default_factory=list)
     model_kind: ModelKind = "llm"
     is_component: bool = False
@@ -336,6 +342,7 @@ class HfGgufFile(BaseModel):
     fits_multi_gpu_nodes: list[str] = Field(default_factory=list)
     shard_count: int = 1
     shard_files: list[str] = Field(default_factory=list)
+    shards: list[ModelShardInfo] = Field(default_factory=list)
 
 
 class HfRepoDetails(BaseModel):

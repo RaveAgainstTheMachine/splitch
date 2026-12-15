@@ -830,7 +830,7 @@ async def test_ui_overview_settings_media_models_memory_e2e(tmp_path: Path) -> N
                 )
                 try:
                     await wait_until(
-                        "(document.querySelector('.inventory-table')?.textContent || '').includes('Incomplete (2/4 shards)')"
+                        "(document.querySelector('.inventory-table')?.textContent || '').includes('Incomplete (2/4)')"
                     )
                 except AssertionError as exc:
                     actual = await eval_js("document.querySelector('.inventory-table')?.textContent || ''")
@@ -839,6 +839,14 @@ async def test_ui_overview_settings_media_models_memory_e2e(tmp_path: Path) -> N
                 await wait_until(
                     "Array.from(document.querySelectorAll('.inventory-table .pill')).some(p => p.textContent.trim() === 'vision') && "
                     "Array.from(document.querySelectorAll('.inventory-table .pill')).some(p => p.textContent.trim() === 'moe')"
+                )
+                # Expand split-model shard disclosure and verify shard filename + total footer
+                await eval_js("document.querySelector('.inventory-table .shard-toggle')?.click()")
+                await wait_until(
+                    "Boolean(document.querySelector('.inventory-table .shard-list')) && "
+                    "Boolean(document.querySelector('.inventory-table .shard-list code[title*=\"00001-of-00004\"]')) && "
+                    "(document.querySelector('.inventory-table .shard-list')?.textContent || '').includes('01-of-00004.gguf') && "
+                    "(document.querySelector('.inventory-table .shard-list')?.textContent || '').includes('total')"
                 )
                 # Manage controls (checkboxes, bulk bar, Delete buttons) must be hidden by default
                 assert not await eval_js("Boolean(document.querySelector('.bulk-action-bar'))")

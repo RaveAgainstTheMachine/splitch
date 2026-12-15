@@ -849,3 +849,72 @@ def test_policy_fallback_4_embeddings_vs_chat_isolation() -> None:
         12000,
     ) == "heavy"
 
+
+def test_loaded_4b_does_not_hijack_heavy_and_vram_fit_wins_and_shards_filtered() -> None:
+    from backend.agent.telemetry_poller import _normalize_models
+
+    raw_payload = {
+        "data": [
+            {"id": "Qwen3-4B-Q4_K_M", "status": {"value": "loaded"}},
+            {"id": "Qwen3-Coder-30B-A3B-Instruct-UD-Q4_K_XL", "status": {"value": "unloaded"}},
+            {"id": "Qwen3.8-27B-UD-Q4_K_XL", "status": {"value": "unloaded"}},
+            {"id": "Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-00001-of-00002", "status": {"value": "unloaded"}},
+            {"id": "Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-00002-of-00002", "status": {"value": "unloaded"}},
+            {"id": "Broken-Model", "status": {"value": "failed"}},
+        ]
+    }
+    norm = _normalize_models(raw_payload)
+    ids = [m.id for m in norm]
+    assert "Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-00002-of-00002" not in ids
+    broken = next(m for m in norm if m.id == "Broken-Model")
+    assert broken.status == "unloaded"
+
+    pc = _make_node(
+        "pc",
+        vram_total_mb=24576.0,
+        models=[
+            LoadedModel(
+                id="Qwen3-4B-Q4_K_M",
+                status="loaded",
+                params_b=4.0,
+                quant="Q4_K_M",
+                size_bytes=int(2.33 * 1024**3),
+                capabilities=[],
+            ),
+            LoadedModel(
+                id="Qwen3-Coder-30B-A3B-Instruct-UD-Q4_K_XL",
+                status="unloaded",
+                params_b=30.0,
+                quant="Q4_K_M",
+                size_bytes=int(16.45 * 1024**3),
+                capabilities=["coder", "moe"],
+            ),
+            LoadedModel(
+                id="Qwen3.8-27B-UD-Q4_K_XL",
+                status="unloaded",
+                params_b=27.0,
+                quant="Q4_K_M",
+                size_bytes=int(16.45 * 1024**3),
+                capabilities=["vision"],
+            ),
+            LoadedModel(
+                id="Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-00001-of-00002",
+                status="unloaded",
+                params_b=None,
+                quant="IQ2_XS",
+                size_bytes=int(63.35 * 1024**3),
+                capabilities=["vision", "moe"],
+            ),
+        ],
+    )
+    aliases: dict[str, AliasConfig] = {}
+    recompute_auto_aliases({"pc": pc}, aliases)
+    assert aliases["fast"].primary_model == "Qwen3-4B-Q4_K_M"
+    assert aliases["coder"].primary_model == "Qwen3-Coder-30B-A3B-Instruct-UD-Q4_K_XL"
+    assert aliases["heavy"].primary_model in (
+        "Qwen3-Coder-30B-A3B-Instruct-UD-Q4_K_XL",
+        "Qwen3.8-27B-UD-Q4_K_XL",
+    )
+    assert aliases["vision"].primary_model == "Qwen3.8-27B-UD-Q4_K_XL"
+
+

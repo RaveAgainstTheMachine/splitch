@@ -303,7 +303,12 @@ def test_max_archive_bytes_enforced(tmp_path: Path) -> None:
         safe_extract_archive(zip_arc, out, max_archive_bytes=10)
 
 
-def test_case_insensitive_collision_rejected(tmp_path: Path) -> None:
+def test_case_insensitive_collision_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from backend.shared import archive as archive_mod
+
+    monkeypatch.setattr(archive_mod.sys, "platform", "win32")
     tar_arc = _tar(
         tmp_path / "collide.tar.gz",
         [_file("Bin/Tool", b"one"), _file("bin/tool", b"two")],
@@ -383,3 +388,44 @@ def test_strata_manager_preserves_existing_install_on_invalid_archive(
     assert existing_control.read_bytes() == b"existing-strata-control-v0.1.99"
     assert existing_entry.read_bytes() == b"existing-strata-v0.1.99"
     assert not [p for p in dest_ver_dir.parent.iterdir() if ".bak-" in p.name]
+
+
+def test_tar_case_distinct_terminfo_linux_vs_windows_and_exact_duplicate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sys
+
+    from backend.shared import archive as archive_mod
+
+    # Exact duplicate member path must always fail on every OS
+    dup_arc = _tar(
+        tmp_path / "exact_dup.tar.gz",
+        [_file("a/file.txt", b"one"), _file("a/file.txt", b"two")],
+    )
+    out_dup = tmp_path / "out_dup"
+    out_dup.mkdir()
+    with pytest.raises(ValueError, match="Duplicate archive member"):
+        safe_extract_archive(dup_arc, out_dup)
+
+    # Case-distinct terminfo entries (like python-build-standalone in Strata 0.1.80)
+    terminfo_arc = _tar(
+        tmp_path / "terminfo.tar.gz",
+        [
+            _file("python/share/terminfo/2/2621A", b"upper"),
+            _file("python/share/terminfo/2/2621a", b"lower"),
+        ],
+    )
+    out_linux = tmp_path / "out_linux"
+    out_linux.mkdir()
+    monkeypatch.setattr(archive_mod.sys, "platform", "linux")
+    safe_extract_archive(terminfo_arc, out_linux)
+    if sys.platform.startswith("linux"):
+        assert (out_linux / "python/share/terminfo/2/2621A").read_bytes() == b"upper"
+        assert (out_linux / "python/share/terminfo/2/2621a").read_bytes() == b"lower"
+
+    out_win = tmp_path / "out_win"
+    out_win.mkdir()
+    monkeypatch.setattr(archive_mod.sys, "platform", "win32")
+    with pytest.raises(ValueError, match="case-colliding"):
+        safe_extract_archive(terminfo_arc, out_win)
+

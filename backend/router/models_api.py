@@ -21,6 +21,7 @@ from backend.shared.models import (
     HfRepoDetails,
     HfRepoResult,
     LocalModelFile,
+    ModelShardInfo,
     NodeModelInventory,
     NodeStatus,
     PullModelRequest,
@@ -441,6 +442,10 @@ def _build_gguf_file_list(
                 fits_multi_gpu_nodes=fits_multi,
                 shard_count=total_shards,
                 shard_files=[p for _, p, _ in parts],
+                shards=[
+                    ModelShardInfo(filename=p, size_gb=round(sz / (1024**3), 2))
+                    for _, p, sz in parts
+                ],
             )
         )
 
@@ -665,7 +670,7 @@ def build_models_router(cluster: ClusterState, data_dir: Path) -> APIRouter:
             inv: NodeModelInventory | None = None
             try:
                 async with httpx.AsyncClient(
-                    timeout=6.0, auth=cluster.agent_auth(), verify=cluster.httpx_verify
+                    timeout=10.0, auth=cluster.agent_auth(), verify=cluster.httpx_verify
                 ) as client:
                     url = (
                         f"{node.agent_url}/files/models?refresh=1"
@@ -743,6 +748,27 @@ def build_models_router(cluster: ClusterState, data_dir: Path) -> APIRouter:
         await asyncio.gather(*(_fetch(n) for n in cluster.nodes.values() if n.online))
         inventories = sorted(by_node.values(), key=lambda inv: inv.node_id)
         return inventories
+
+    @router.get("/models/downloads", response_model=list[DownloadJob])
+    async def get_downloads() -> list[DownloadJob]:
+        jobs: list[DownloadJob] = []
+
+        async def _fetch_dl(node: Any) -> list[DownloadJob]:
+            try:
+                async with httpx.AsyncClient(
+                    timeout=4.0, auth=cluster.agent_auth(), verify=cluster.httpx_verify
+                ) as client:
+                    r = await client.get(f"{node.agent_url}/files/downloads")
+                    if r.status_code == 200:
+                        return [DownloadJob.model_validate(item) for item in r.json()]
+            except (httpx.HTTPError, ValueError):
+                return []
+            return []
+
+        results = await asyncio.gather(*(_fetch_dl(n) for n in cluster.nodes.values() if n.online))
+        for batch in results:
+            jobs.extend(batch)
+        return jobs
 
     @router.post("/models/pull", response_model=DownloadJob)
     async def pull_model(req: PullModelRequest) -> DownloadJob:

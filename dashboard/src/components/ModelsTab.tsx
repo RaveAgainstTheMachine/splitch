@@ -2,6 +2,8 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useDialogLightDismiss } from "../utils/dialog";
 import { pathBasename, truncateMiddle } from "../utils/paths";
 import {
+  ChevronDown,
+  ChevronRight,
   HardDrive,
   Loader2,
   Play,
@@ -75,6 +77,8 @@ export function ModelsTab({
   const [manageMode, setManageMode] = useState(false);
   const [nodeFilter, setNodeFilter] = useState<string>("all");
   const [recomputingAliases, setRecomputingAliases] = useState(false);
+  const [aliasNotice, setAliasNotice] = useState<string | null>(null);
+  const [expandedShards, setExpandedShards] = useState<Record<string, boolean>>({});
   const [selectedModels, setSelectedModels] = useState<Record<string, boolean>>({});
   const [dismissedDownloads, setDismissedDownloads] = useState<Record<string, boolean>>({});
   const [downloadNotice, setDownloadNotice] = useState("");
@@ -174,11 +178,33 @@ export function ModelsTab({
 
   useEffect(() => {
     void fetchInventory();
-    const timer = window.setInterval(
-      () => void fetchInventory(),
-      hasActiveDownloads ? 1500 : 15000
-    );
+    const timer = window.setInterval(() => void fetchInventory(), 15000);
     return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    if (!hasActiveDownloads) return;
+    let cancelled = false;
+    const pollDownloads = async () => {
+      try {
+        const res = await fetch("/api/models/downloads");
+        if (!res.ok || cancelled) return;
+        const jobs = (await res.json()) as DownloadJob[];
+        setInventory((prev) =>
+          prev.map((inv) => ({
+            ...inv,
+            downloads: jobs.filter((j) => j.node_id === inv.node_id)
+          }))
+        );
+      } catch {
+        // ignore transient poll errors
+      }
+    };
+    const timer = window.setInterval(() => void pollDownloads(), 600);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
   }, [hasActiveDownloads]);
 
   useEffect(() => {
@@ -653,7 +679,17 @@ export function ModelsTab({
     try {
       const res = await fetch("/api/aliases/recompute", { method: "POST" });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = (await res.json().catch(() => ({}))) as { updated?: string[] };
       await onStatusRefresh();
+      const manualCount = aliases.filter((a) => a.managed_by !== "auto").length;
+      const updatedList = data.updated ?? [];
+      if (manualCount > 0) {
+        setAliasNotice(
+          `Auto aliases recomputed (${updatedList.length} updated). ${manualCount} manual alias${manualCount === 1 ? "" : "es"} preserved — click Reset on any row to switch to Auto.`
+        );
+      } else {
+        setAliasNotice(`Auto aliases recomputed (${updatedList.length} updated).`);
+      }
       onError(null);
     } catch (err) {
       onError(err instanceof Error ? err.message : "Failed to recompute auto aliases");
@@ -966,21 +1002,65 @@ export function ModelsTab({
                             ))}
                           </span>
                         )}
-                        {(f.shard_count ?? 1) > 1 && (
-                          <span
-                            className={`pill ${f.incomplete_shards ? "pill--warn" : ""}`}
-                            style={{ marginLeft: "0.45rem" }}
-                            title={
-                              f.incomplete_shards
-                                ? `Missing shards: ${f.shards_present ?? 0}/${f.shard_count} present`
-                                : `${f.shard_count} GGUF shards`
-                            }
-                          >
-                            {f.incomplete_shards
-                              ? `Incomplete (${f.shards_present ?? 0}/${f.shard_count} shards)`
-                              : `${f.shard_count} shards`}
-                          </span>
-                        )}
+                        {(f.shard_count ?? 1) > 1 && (() => {
+                          const shardKey = `${inv.node_id}:${f.filename}`;
+                          const shardsOpen = Boolean(expandedShards[shardKey]);
+                          const shardList =
+                            f.shards && f.shards.length > 0
+                              ? f.shards
+                              : (f.shard_files ?? []).map((sf) => ({ filename: sf, size_gb: 0 }));
+                          return (
+                            <>
+                              <button
+                                type="button"
+                                className={`shard-toggle ${f.incomplete_shards ? "shard-toggle--warn" : ""}`}
+                                aria-expanded={shardsOpen}
+                                title={
+                                  f.incomplete_shards
+                                    ? `Missing shards: ${f.shards_present ?? 0}/${f.shard_count} present`
+                                    : "Show shard filenames and sizes"
+                                }
+                                onClick={() =>
+                                  setExpandedShards((prev) => ({
+                                    ...prev,
+                                    [shardKey]: !prev[shardKey]
+                                  }))
+                                }
+                              >
+                                {shardsOpen ? (
+                                  <ChevronDown size={11} aria-hidden="true" />
+                                ) : (
+                                  <ChevronRight size={11} aria-hidden="true" />
+                                )}
+                                {f.incomplete_shards
+                                  ? `Incomplete (${f.shards_present ?? 0}/${f.shard_count})`
+                                  : `${f.shard_count} shards`}
+                              </button>
+                              {shardsOpen && shardList.length > 0 && (
+                                <div className="shard-list">
+                                  {shardList.map((sh) => (
+                                    <div key={sh.filename} className="shard-list__row">
+                                      <code className="code-truncate" title={sh.filename}>
+                                        {truncateMiddle(sh.filename, 48)}
+                                      </code>
+                                      {sh.size_gb > 0 && (
+                                        <span className="shard-list__size">
+                                          {sh.size_gb.toFixed(2)} GB
+                                        </span>
+                                      )}
+                                    </div>
+                                  ))}
+                                  <div className="shard-list__total">
+                                    <span>
+                                      {f.shards_present ?? shardList.length}/{f.shard_count} shards
+                                    </span>
+                                    <strong>{f.size_gb.toFixed(2)} GB total</strong>
+                                  </div>
+                                </div>
+                              )}
+                            </>
+                          );
+                        })()}
                       </td>
                       <td>
                         <span className="pill">{engineTag}</span>
@@ -1019,25 +1099,38 @@ export function ModelsTab({
                             <>
                               <button
                                 type="button"
-                                className={`btn btn--sm ${isLoaded ? "" : "btn--accent"}`}
-                                disabled={isLoading || isUnloading || Boolean(f.incomplete_shards)}
+                                className={`btn btn--sm ${isLoaded || isLoading ? "" : "btn--accent"}`}
+                                disabled={
+                                  Boolean(
+                                    engineModel != null &&
+                                      (busyAction === `${inv.node_id}:${engineModel.id}:load` ||
+                                        busyAction === `${inv.node_id}:${engineModel.id}:unload`)
+                                  ) || Boolean(f.incomplete_shards)
+                                }
                                 title={
                                   f.incomplete_shards
                                     ? "Cannot load incomplete sharded GGUF — delete and re-pull"
-                                    : undefined
+                                    : isLoading
+                                      ? "Engine reported status: loading — click to cancel/unload"
+                                      : undefined
                                 }
                                 onClick={() =>
                                   void onModelAction(
                                     inv.node_id,
                                     engineModel.id,
-                                    isLoaded ? "unload" : "load"
+                                    isLoaded || isLoading ? "unload" : "load"
                                   )
                                 }
                               >
-                                {isLoading || isUnloading ? (
+                                {(busyAction === `${inv.node_id}:${engineModel.id}:load` ||
+                                  isUnloading) ? (
                                   <>
                                     <Loader2 size={12} className="spin" aria-hidden="true" />{" "}
                                     {isUnloading ? "Unloading…" : "Loading…"}
+                                  </>
+                                ) : isLoading ? (
+                                  <>
+                                    <Square size={11} aria-hidden="true" /> Cancel
                                   </>
                                 ) : isLoaded ? (
                                   <>
@@ -1131,6 +1224,11 @@ export function ModelsTab({
         sortDesc={sortDesc}
         searching={searching}
         onSearchSubmit={searchHf}
+        onClearResults={() => {
+          setRepos([]);
+          setSelectedRepo(null);
+          setSortStatusText("");
+        }}
         onSortChange={handleSortChange}
         onDirectionToggle={handleDirectionToggle}
         downloadNotice={downloadNotice}
@@ -1180,6 +1278,11 @@ export function ModelsTab({
             </button>
           </div>
         </div>
+        {aliasNotice && (
+          <p className="muted" style={{ marginTop: 0, marginBottom: "0.5rem", fontSize: "0.8rem" }}>
+            {aliasNotice}
+          </p>
+        )}
 
         <div
           tabIndex={0}

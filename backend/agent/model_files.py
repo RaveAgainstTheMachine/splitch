@@ -19,7 +19,7 @@ from backend.shared.model_metadata import (
     read_dir_metadata,
     read_gguf_metadata,
 )
-from backend.shared.models import LocalModelFile
+from backend.shared.models import LocalModelFile, ModelShardInfo
 from backend.shared.tasks import spawn_bg
 
 GGUF_SHARD_RE = re.compile(
@@ -96,6 +96,7 @@ def collapse_gguf_shards(raw_entries: list[tuple[Path, float, bool]]) -> list[Lo
                 shards_present=present,
                 incomplete_shards=(present != total_shards or not has_first),
                 shard_files=[p.name for _, p, _ in parts],
+                shards=[ModelShardInfo(filename=p.name, size_gb=sz) for _, p, sz in parts],
                 capabilities=caps,
                 model_kind=kind,  # type: ignore[arg-type]
                 is_component=is_comp,

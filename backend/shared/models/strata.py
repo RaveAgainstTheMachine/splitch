@@ -64,6 +64,8 @@ class NodeStrataStatus(BaseModel):
     node_id: str
     installed: bool = False
     version: str = ""
+    latest_version: str = ""
+    update_available: bool = False
     binary_path: str = ""
     running: bool = False
     healthy: bool = False
