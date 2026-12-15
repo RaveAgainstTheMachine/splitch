@@ -415,11 +415,12 @@ def test_tar_case_distinct_terminfo_linux_vs_windows_and_exact_duplicate(
             _file("python/share/terminfo/2/2621a", b"lower"),
         ],
     )
+    orig_platform = sys.platform
     out_linux = tmp_path / "out_linux"
     out_linux.mkdir()
     monkeypatch.setattr(archive_mod.sys, "platform", "linux")
     safe_extract_archive(terminfo_arc, out_linux)
-    if sys.platform.startswith("linux"):
+    if orig_platform.startswith("linux"):
         assert (out_linux / "python/share/terminfo/2/2621A").read_bytes() == b"upper"
         assert (out_linux / "python/share/terminfo/2/2621a").read_bytes() == b"lower"
 
