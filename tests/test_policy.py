@@ -394,8 +394,8 @@ def test_post_splitch_work_gpu_util_grace_prevents_false_cooldown() -> None:
     # Without recent Splitch work, 98% GPU util flags gpu_busy
     assert check_node_eligibility(gpu, "coder-heavy", control, guards) == "gpu-rig_gpu_busy"
 
-    # Immediately after a Splitch job finishes (in_flight == 0), grace window prevents false yield
-    gpu.last_splitch_work_ts = time.time()
+    # 20s after stopping/finishing a heavy Splitch job, grace window still prevents false cooldown
+    gpu.last_splitch_work_ts = time.time() - 20.0
     assert check_node_eligibility(gpu, "coder-heavy", control, guards) is None
 
     # A real non-LLM game (high non_llm_vram_mb) STILL yields immediately despite grace window

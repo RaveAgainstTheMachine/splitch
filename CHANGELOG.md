@@ -3,6 +3,11 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.48.2] - 2026-12-15
+
+### Post-Stop GPU Cooldown Grace Window
+- **Prevent False GPU Cooldown After Stopping Heavy Prompts (`backend/router/policy.py`, `tests/test_policy.py`):** Increased `SPLITCH_POST_WORK_GRACE_S` from `10.0s` to `35.0s` so lingering `llama-server` GPU utilization after stopping a chat does not falsely trigger `gaming_yield` and a 60s `gpu_cooldown`, while real non-LLM VRAM spikes (`non_llm_vram_mb >= threshold`) still yield immediately.
+
 ## [0.48.1] - 2026-12-15
 
 ### Vision Modality Accuracy, Reclaimable LLM VRAM Routing & Clean Chat Shard Labels
