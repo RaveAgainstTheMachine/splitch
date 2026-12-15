@@ -3,6 +3,12 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.48.3] - 2026-12-15
+
+### Vision Preflight Guard & Accurate `auto` Vision Badge
+- **Fail-Fast Vision Check in `auto` Chat (`backend/router/chat_stream_runner.py`, `tests/test_auto_aliases.py`):** When `auto` is given an image and the resolved target model lacks `"vision"` capability (e.g. a stale/manual `vision` alias or text-only GGUF without `mmproj`), Splitch now returns a clear actionable error instead of forwarding to `llama-server` for an opaque HTTP 500.
+- **Accurate `auto` Vision Badge (`dashboard/src/components/ChatTab.tsx`):** Only displays the `vision` badge on `auto` when the `vision` alias's primary or fallback model actually reports `"vision"` capability.
+
 ## [0.48.2] - 2026-12-15
 
 ### Post-Stop GPU Cooldown Grace Window

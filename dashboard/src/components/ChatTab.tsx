@@ -517,10 +517,20 @@ export function ChatTab({
     const activeRoleNames: string[] = [];
     for (const a of snapshot?.aliases ?? []) {
       activeRoleNames.push(a.alias);
-      for (const c of capLookup.get(`${a.primary_node}:${a.primary_model}`) ?? []) {
+      const primaryCaps = capLookup.get(`${a.primary_node}:${a.primary_model}`) ?? [];
+      const fallbackCaps =
+        a.fallback_node && a.fallback_model
+          ? (capLookup.get(`${a.fallback_node}:${a.fallback_model}`) ?? [])
+          : [];
+      for (const c of primaryCaps) {
         autoCaps.add(c);
       }
-      if (a.task_kind === "vision") autoCaps.add("vision");
+      if (
+        a.task_kind === "vision" &&
+        (primaryCaps.includes("vision") || fallbackCaps.includes("vision"))
+      ) {
+        autoCaps.add("vision");
+      }
       if (a.task_kind === "code") autoCaps.add("coder");
       if (a.task_kind === "embed") autoCaps.add("embed");
       if (a.alias === "reasoning") autoCaps.add("reasoning");

@@ -42,7 +42,11 @@ from backend.router.chat_store import APPROVAL_REQUIRED_TOOLS, ChatStore
 from backend.router.media_api import MediaService
 from backend.router.memory_distiller import MemoryDistillScheduler
 from backend.router.memory_store import MemoryStore
-from backend.router.policy import estimate_node_model_vram_mb, resolve_route
+from backend.router.policy import (
+    _request_has_images,
+    estimate_node_model_vram_mb,
+    resolve_route,
+)
 from backend.router.swarm import SwarmManager
 from backend.router.telemetry import ClusterState
 from backend.shared.models import (
@@ -237,6 +241,41 @@ async def stream_chat_events(
                             {"message": f"No eligible Splitch node available: {skip_reasons}"},
                         )
                     return
+
+                if (
+                    _round == 0
+                    and (
+                        conv.model.strip() in ("auto", "splitch/auto", "")
+                        or effective_requested_model in ("auto", "splitch/auto", "vision", "")
+                    )
+                    and _request_has_images(req_body)
+                ):
+                    t_snap = decision.node.telemetry
+                    target_obj = (
+                        next(
+                            (
+                                m
+                                for m in (*t_snap.models, *t_snap.strata_models)
+                                if m.id == decision.target_model
+                            ),
+                            None,
+                        )
+                        if t_snap
+                        else None
+                    )
+                    if target_obj is not None and "vision" not in (target_obj.capabilities or []):
+                        yield _sse(
+                            "error",
+                            {
+                                "message": (
+                                    f"No vision-capable model is available "
+                                    f"('{decision.node.node_id}/{decision.target_model}' lacks "
+                                    f"vision/mmproj support). Download the matching mmproj-*.gguf "
+                                    f"into your models directory or select a multimodal model."
+                                )
+                            },
+                        )
+                        return
 
                 req_body["model"] = decision.target_model
                 is_llama_primary = (

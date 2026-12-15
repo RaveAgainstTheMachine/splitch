@@ -995,4 +995,67 @@ def test_llama_server_text_only_modalities_suppresses_false_vision_and_reclaimab
     assert decision.target_model == "Qwen3-4B-Q4_K_M"
 
 
+def test_auto_chat_with_image_fails_fast_when_no_vision_model_capable(tmp_path: Path) -> None:
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from backend.router.chat_api import build_chat_router
+    from backend.router.config import NodeConfig, SplitchConfig
+    from backend.router.telemetry import ClusterState
+    from backend.shared.models import ChatSendRequest
+
+    cfg = SplitchConfig(
+        nodes=[
+            NodeConfig(
+                id="pc",
+                display_name="PC",
+                role="gpu",
+                agent_url="http://127.0.0.1:19991",
+                engine_url="http://127.0.0.1:19992",
+            )
+        ]
+    )
+    cluster = ClusterState(cfg, data_dir=tmp_path)
+    cluster.nodes["pc"].online = True
+    cluster.nodes["pc"].telemetry = NodeTelemetry(
+        node_id="pc",
+        platform="linux",
+        timestamp=1700000000.0,
+        engine="llama-server",
+        engine_healthy=True,
+        storage_mounted=True,
+        vram_total_mb=24576.0,
+        vram_free_mb=20000.0,
+        models=[
+            LoadedModel(id="Qwen3.8-27B-UD-Q4_K_XL", status="loaded", capabilities=[]),
+        ],
+    )
+    cluster.aliases["vision"] = AliasConfig(
+        alias="vision",
+        task_kind="vision",
+        primary_node="pc",
+        primary_model="Qwen3.8-27B-UD-Q4_K_XL",
+        managed_by="manual",
+    )
+
+    skills_dir = tmp_path / "skills"
+    skills_dir.mkdir(exist_ok=True)
+    app = FastAPI()
+    app.include_router(build_chat_router(cluster, tmp_path, skills_dir))
+    with TestClient(app) as tc:
+        conv = tc.post("/api/chat/conversations", json={"title": "vis", "model": "auto"}).json()
+        req = ChatSendRequest(
+            content="what is this?",
+            images=["data:image/png;base64,iVBORw0KGgo="],
+            model="auto",
+        )
+        r = tc.post(
+            f"/api/chat/conversations/{conv['id']}/send",
+            json=req.model_dump(),
+        )
+        assert r.status_code == 200
+        assert "lacks vision/mmproj support" in r.text
+
+
+
 
