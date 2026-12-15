@@ -4,6 +4,7 @@ import { ArtifactSplitPane, type InspectedArtifact } from "./ArtifactPreview";
 import type { ConfirmState } from "./ConfirmDialog";
 import { useDialogLightDismiss } from "../utils/dialog";
 import { classifyClientMcpEgress } from "../utils/mcp";
+import { formatModelDisplayName, isNonFirstShardModel } from "../utils/paths";
 import { AgentStepsBar } from "./chat/AgentStepsBar";
 import { ArtifactPane } from "./chat/ArtifactPane";
 import { CodeBlock } from "./chat/ChatCodeBlocks";
@@ -544,16 +545,17 @@ export function ChatTab({
     for (const a of snapshot?.aliases ?? []) {
       opts.push({
         value: a.alias,
-        label: `${a.alias}${a.managed_by === "auto" ? " [auto]" : ""} → ${a.primary_node}/${a.primary_model}`,
+        label: `${a.alias}${a.managed_by === "auto" ? " [auto]" : ""} → ${a.primary_node}/${formatModelDisplayName(a.primary_model)}`,
         group: "Aliases",
         capabilities: capLookup.get(`${a.primary_node}:${a.primary_model}`)
       });
     }
     for (const n of snapshot?.nodes ?? []) {
       for (const m of [...(n.telemetry?.models ?? []), ...(n.telemetry?.strata_models ?? [])]) {
+        if (isNonFirstShardModel(m.id)) continue;
         opts.push({
           value: `${n.node_id}/${m.id}`,
-          label: `${n.node_id}/${m.id} (${m.status})`,
+          label: `${n.node_id}/${formatModelDisplayName(m.id)} (${m.status})`,
           group: n.display_name,
           capabilities: m.capabilities
         });

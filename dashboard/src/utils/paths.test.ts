@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { pathBasename, trimPathSlashes, truncateMiddle } from "./paths";
+import {
+  formatModelDisplayName,
+  isNonFirstShardModel,
+  pathBasename,
+  trimPathSlashes,
+  truncateMiddle
+} from "./paths";
 
 describe("paths utilities", () => {
   it("extracts basename across POSIX and Windows separators", () => {
@@ -22,5 +28,16 @@ describe("paths utilities", () => {
     expect(shortened.endsWith("Q4_K_M.gguf")).toBe(true);
     expect(shortened).toContain("…");
     expect(truncateMiddle("short-model", 44)).toBe("short-model");
+  });
+
+  it("formats shard suffixes and detects non-first GGUF shards", () => {
+    expect(formatModelDisplayName("Qwen3.8-Flash-Next-IQ2_XS-00001-of-00002")).toBe(
+      "Qwen3.8-Flash-Next-IQ2_XS"
+    );
+    expect(formatModelDisplayName("Qwen3.8-Flash-Next-IQ2_XS-00001-of-00002.gguf")).toBe(
+      "Qwen3.8-Flash-Next-IQ2_XS.gguf"
+    );
+    expect(isNonFirstShardModel("Qwen3.8-Flash-Next-IQ2_XS-00001-of-00002")).toBe(false);
+    expect(isNonFirstShardModel("Qwen3.8-Flash-Next-IQ2_XS-00002-of-00002")).toBe(true);
   });
 });

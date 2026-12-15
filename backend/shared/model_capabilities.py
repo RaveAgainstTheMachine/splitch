@@ -86,6 +86,7 @@ def infer_model_capabilities(
     has_mmproj: bool = False,
     extra_tags: list[str] | None = None,
     metadata: Any = None,
+    allow_name_vision: bool = True,
 ) -> list[str]:
     """Infer normalized capability badges for a model name/repo/filename."""
     low = (name or "").strip().lower()
@@ -100,7 +101,7 @@ def infer_model_capabilities(
         or "vision" in tags_low
         or "multimodal" in tags_low
         or "image-text-to-text" in tags_low
-        or _VL_RE.search(low)
+        or (allow_name_vision and _VL_RE.search(low))
     ):
         caps.append("vision")
     if "coder" in tags_low or "coding" in tags_low or _CODER_RE.search(low):

@@ -191,7 +191,17 @@ def check_node_eligibility(
                 for (nid, mid), v in (reserved_vram_mb or {}).items()
                 if nid == node.node_id and mid != target_model
             )
-            effective_free = max(0.0, vram_free - pending_other)
+            other_slots_busy = any(
+                cnt > 0
+                for (nid, mid), cnt in (active_model_slots or {}).items()
+                if nid == node.node_id and mid != target_model
+            )
+            reclaimable_llm_mb = (
+                sum(float(p.vram_mb) for p in t.gpu_processes if p.is_llm)
+                if (not other_slots_busy and t.engine in ("llama-server", "ollama", "mlx-lm"))
+                else 0.0
+            )
+            effective_free = max(0.0, vram_free + reclaimable_llm_mb - pending_other)
             required_free_mb = max(float(guards.min_vram_free_mb), est_vram_mb)
             if effective_free < required_free_mb:
                 return f"{node.node_id}_vram_low"

@@ -3,6 +3,13 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.48.1] - 2026-12-15
+
+### Vision Modality Accuracy, Reclaimable LLM VRAM Routing & Clean Chat Shard Labels
+- **Accurate Vision Capability Detection (`backend/shared/model_capabilities.py`, `backend/agent/model_files.py`, `backend/agent/telemetry_poller.py`):** Respected `llama-server`'s `architecture.input_modalities` and on-disk `mmproj` presence so standalone text-only `.gguf` models (e.g., `Qwen3.8` without `mmproj`) no longer receive false `"vision"` tags or fail image requests after `auto` routing.
+- **Reclaimable Idle LLM VRAM in Auto-Routing (`backend/router/policy.py`):** Counted idle LLM process VRAM (`gpu_processes` where `is_llm=True`) as reclaimable when no other active slot holds that model, allowing `auto` chat routing to swap away from a loaded large model instead of rejecting the node with `vram_low`.
+- **Clean Chat Dropdown Shard Labels (`dashboard/src/utils/paths.ts`, `dashboard/src/components/ChatTab.tsx`):** Stripped `-00001-of-0000N` shard suffixes from Chat model dropdown labels via `formatModelDisplayName()` and filtered non-first shards on the client as defense-in-depth.
+
 ## [0.48.0] - 2026-12-15
 
 ### Accurate Xet Progress, Strata Update Recovery, Rebalanced Auto-Aliases & Split-Model Shard UI

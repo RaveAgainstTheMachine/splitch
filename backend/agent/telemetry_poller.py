@@ -77,6 +77,16 @@ def _normalize_models(payload: dict) -> list[LoadedModel]:
         raw_caps = item.get("capabilities")
         if isinstance(raw_caps, list):
             extra_tags.extend(str(c) for c in raw_caps if isinstance(c, str))
+        explicit_text_only = False
+        arch = item.get("architecture")
+        if isinstance(arch, dict):
+            arch_inp = arch.get("input_modalities")
+            if isinstance(arch_inp, list):
+                inp_low = [str(x).lower() for x in arch_inp]
+                if any(x in ("image", "vision") for x in inp_low):
+                    extra_tags.append("vision")
+                elif len(inp_low) > 0:
+                    explicit_text_only = True
         modalities = item.get("modalities")
         if isinstance(modalities, dict):
             inp = modalities.get("input") or []
@@ -84,7 +94,11 @@ def _normalize_models(payload: dict) -> list[LoadedModel]:
                 extra_tags.append("vision")
         elif isinstance(modalities, list) and any("vision" in str(x).lower() or "image" in str(x).lower() for x in modalities):
             extra_tags.append("vision")
-        caps = infer_model_capabilities(mid, extra_tags=extra_tags)
+        caps = infer_model_capabilities(
+            mid,
+            extra_tags=extra_tags,
+            allow_name_vision=not explicit_text_only,
+        )
         kind, is_comp = classify_model_kind(mid, capabilities=caps)
         if is_comp:
             continue

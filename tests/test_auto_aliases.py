@@ -918,3 +918,81 @@ def test_loaded_4b_does_not_hijack_heavy_and_vram_fit_wins_and_shards_filtered()
     assert aliases["vision"].primary_model == "Qwen3.8-27B-UD-Q4_K_XL"
 
 
+def test_llama_server_text_only_modalities_suppresses_false_vision_and_reclaimable_llm_vram() -> None:
+    from backend.agent.telemetry_poller import _normalize_models
+    from backend.router.config import GuardConfig
+    from backend.router.policy import resolve_route
+    from backend.shared.models import ControlState, GpuProcess
+
+    norm = _normalize_models(
+        {
+            "data": [
+                {
+                    "id": "Qwen3.8-27B-UD-Q4_K_XL",
+                    "status": {"value": "unloaded"},
+                    "architecture": {"input_modalities": ["text"], "output_modalities": ["text"]},
+                },
+                {
+                    "id": "Qwen3.8-VL-27B",
+                    "status": {"value": "unloaded"},
+                    "architecture": {"input_modalities": ["text", "image"], "output_modalities": ["text"]},
+                },
+            ]
+        }
+    )
+    by_id = {m.id: m for m in norm}
+    assert "vision" not in by_id["Qwen3.8-27B-UD-Q4_K_XL"].capabilities
+    assert "vision" in by_id["Qwen3.8-VL-27B"].capabilities
+
+    # When an idle LLM occupies 21 GB of a 24 GB GPU, auto-routing to another model
+    # must reclaim that idle LLM VRAM instead of failing with pc_vram_low.
+    pc = _make_node(
+        "pc",
+        vram_total_mb=24576.0,
+        models=[
+            LoadedModel(
+                id="Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-00001-of-00002",
+                status="loaded",
+                size_bytes=21 * 1024**3,
+                capabilities=["moe"],
+            ),
+            LoadedModel(
+                id="Qwen3-4B-Q4_K_M",
+                status="unloaded",
+                params_b=4.0,
+                size_bytes=int(2.4 * 1024**3),
+                capabilities=[],
+            ),
+        ],
+    )
+    assert pc.telemetry is not None
+    pc.telemetry.engine = "llama-server"
+    pc.telemetry.engine_healthy = True
+    pc.telemetry.storage_mounted = True
+    pc.telemetry.vram_free_mb = 2000.0
+    pc.telemetry.gpu_processes = [
+        GpuProcess(pid=1234, name="llama-server", vram_mb=21500.0, is_llm=True)
+    ]
+
+    aliases = {
+        "fast": AliasConfig(
+            alias="fast",
+            task_kind="chat",
+            primary_node="pc",
+            primary_model="Qwen3-4B-Q4_K_M",
+        )
+    }
+    decision, reasons = resolve_route(
+        endpoint="/v1/chat/completions",
+        requested_model="auto",
+        body={"messages": [{"role": "user", "content": "hi"}]},
+        nodes={"pc": pc},
+        aliases=aliases,
+        control=ControlState(),
+        guards=GuardConfig(),
+    )
+    assert decision is not None, reasons
+    assert decision.target_model == "Qwen3-4B-Q4_K_M"
+
+
+

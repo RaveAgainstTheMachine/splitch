@@ -61,7 +61,12 @@ def collapse_gguf_shards(raw_entries: list[tuple[Path, float, bool]]) -> list[Lo
         meta = cached_gguf_metadata(entry) if entry.suffix.lower() == ".gguf" else None
         is_comp_hint = is_mmproj_filename(entry.name) or (meta.is_component if meta else False)
         has_mmproj = str(entry.parent) in mmproj_dirs and not is_comp_hint
-        caps = infer_model_capabilities(entry.name, has_mmproj=has_mmproj, metadata=meta)
+        caps = infer_model_capabilities(
+            entry.name,
+            has_mmproj=has_mmproj,
+            metadata=meta,
+            allow_name_vision=has_mmproj or entry.suffix.lower() != ".gguf",
+        )
         kind, is_comp = classify_model_kind(entry.name, capabilities=caps, metadata=meta)
         files.append(
             LocalModelFile(
@@ -84,7 +89,12 @@ def collapse_gguf_shards(raw_entries: list[tuple[Path, float, bool]]) -> list[Lo
         present = len(parts)
         meta = cached_gguf_metadata(primary) if primary.suffix.lower() == ".gguf" else None
         has_mmproj = str(primary.parent) in mmproj_dirs
-        caps = infer_model_capabilities(primary.name, has_mmproj=has_mmproj, metadata=meta)
+        caps = infer_model_capabilities(
+            primary.name,
+            has_mmproj=has_mmproj,
+            metadata=meta,
+            allow_name_vision=has_mmproj or primary.suffix.lower() != ".gguf",
+        )
         kind, is_comp = classify_model_kind(primary.name, capabilities=caps, metadata=meta)
         files.append(
             LocalModelFile(
