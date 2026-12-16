@@ -176,6 +176,8 @@ def test_audit_installed_binaries_detects_hash_drift(tmp_path: Path, monkeypatch
 
     monkeypatch.setenv("SPLITCH_DATA_DIR", str(tmp_path / "splitch-data"))
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg-data"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "localappdata"))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
     bin_file = tmp_path / "llama-server"
     bin_file.write_bytes(b"original-binary")
     recorded = hashlib.sha256(b"original-binary").hexdigest()
