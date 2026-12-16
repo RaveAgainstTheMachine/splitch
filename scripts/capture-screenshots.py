@@ -366,13 +366,19 @@ async def capture_all() -> None:
                     raise AssertionError(f"Timed out waiting for: {expr}")
 
                 async def snap(filename: str) -> None:
-                    res = await cdp("Page.captureScreenshot", {"format": "png"})
+                    params = (
+                        {"format": "webp", "quality": 92}
+                        if filename.endswith(".webp")
+                        else {"format": "png"}
+                    )
+                    res = await cdp("Page.captureScreenshot", params)
                     data = base64.b64decode(res["data"])
                     out = SHOTS_DIR / filename
                     out.write_bytes(data)
                     print(f"Saved {out} ({len(data)} bytes)")
 
                 await cdp("Page.enable")
+                await cdp("Emulation.setEmulatedMedia", {"features": [{"name": "prefers-color-scheme", "value": "dark"}]})
                 await cdp("Emulation.setDeviceMetricsOverride", {"width": 1440, "height": 900, "deviceScaleFactor": 1, "mobile": False})
                 await cdp("Page.navigate", {"url": f"http://127.0.0.1:{port}/"})
                 await wait_until("Boolean(document.querySelector('button[aria-label=\"Chat layout\"]'))")
@@ -425,6 +431,70 @@ async def capture_all() -> None:
                 )
                 await asyncio.sleep(0.25)
                 await snap("settings-agent.png")
+
+                # 4. settings.png: Settings -> Connect Clients
+                await eval_js(
+                    "Array.from(document.querySelectorAll('.settings-nav__item'))"
+                    ".find(b => (b.textContent || '').includes('Connect Clients'))?.click()"
+                )
+                await asyncio.sleep(0.25)
+                await snap("settings.png")
+
+                # 5. settings-routing.png: Settings -> Routing & Guards
+                await eval_js(
+                    "Array.from(document.querySelectorAll('.settings-nav__item'))"
+                    ".find(b => (b.textContent || '').includes('Routing & Guards'))?.click()"
+                )
+                await asyncio.sleep(0.25)
+                await snap("settings-routing.png")
+
+                # 6. appearance.png: Settings -> Appearance
+                await eval_js(
+                    "Array.from(document.querySelectorAll('.settings-nav__item'))"
+                    ".find(b => (b.textContent || '').includes('Appearance'))?.click()"
+                )
+                await asyncio.sleep(0.25)
+                await snap("appearance.png")
+
+                # Close Settings modal before capturing main rail tabs
+                await eval_js("document.querySelector('dialog.settings-dialog .settings-modal__header button')?.click()")
+                await wait_until("!document.querySelector('dialog.settings-dialog[open]')")
+
+                async def select_rail_tab(label: str) -> None:
+                    await eval_js(
+                        "Array.from(document.querySelectorAll('[role=\"tab\"]'))"
+                        f".find(b => (b.getAttribute('aria-label') || b.textContent || '').includes({label!r}))?.click()"
+                    )
+
+                # 7. overview.webp: Cluster Overview
+                await select_rail_tab("Overview")
+                await wait_until("Boolean(document.querySelector('.node-card'))")
+                await asyncio.sleep(0.3)
+                await snap("overview.webp")
+
+                # 8. media-studio.png: Media Studio
+                await select_rail_tab("Media Studio")
+                await wait_until("Boolean(document.querySelector('.media-engine-manager, .media-studio'))")
+                await asyncio.sleep(0.3)
+                await snap("media-studio.png")
+
+                # 9. models.png: Models & Aliases
+                await select_rail_tab("Models & Aliases")
+                await wait_until("Boolean(document.querySelector('.aliases-table, .models-tab'))")
+                await asyncio.sleep(0.35)
+                await snap("models.png")
+
+                # 10. mcp-servers.png: MCP Servers
+                await select_rail_tab("MCP Servers")
+                await wait_until("Boolean(document.querySelector('.mcp-panel, .mcp-table, main'))")
+                await asyncio.sleep(0.3)
+                await snap("mcp-servers.png")
+
+                # 11. skills.png: Skills Library
+                await select_rail_tab("Skills Library")
+                await wait_until("Boolean(document.querySelector('.skills-panel, .skills-table, main'))")
+                await asyncio.sleep(0.3)
+                await snap("skills.png")
         finally:
             chrome.terminate()
             try:

@@ -75,7 +75,7 @@ Full methodology, multi-node split tables, and reproduction commands: **[Live Be
 </p>
 
 <details>
-<summary><strong>Screenshots Gallery (10 Views)</strong> — Overview (live theme cycle · ⚠️ flashbang warning: bright Light Mode frame), Media Studio, Models, Workspace &amp; Git, MCP, Skills &amp; Settings</summary>
+<summary><strong>Screenshots Gallery (10 Views)</strong> — Overview, Media Studio, Models &amp; Aliases, Workspace &amp; Git, MCP, Skills &amp; Settings</summary>
 
 <br />
 
@@ -83,10 +83,10 @@ Full methodology, multi-node split tables, and reproduction commands: **[Live Be
   <tr>
     <td width="50%" valign="top">
       <a href="docs/assets/screenshots/overview.webp">
-        <img src="docs/assets/screenshots/overview.webp" alt="Cluster Overview (Theme & Accent Cycling)" width="100%" loading="lazy" />
+        <img src="docs/assets/screenshots/overview.webp" alt="Cluster Overview" width="100%" loading="lazy" />
       </a>
       <br />
-      <strong>Cluster Overview</strong> — <sub>Multi-GPU &amp; Apple Silicon MLX telemetry, Gaming Auto-Yield &amp; live traces · ⚠️ <em>Flashbang warning: cycles through Midnight, OLED, Slate, Charcoal &amp; bright Light Mode</em></sub>
+      <strong>Cluster Overview</strong> — <sub>Multi-GPU &amp; Apple Silicon MLX telemetry, Gaming Auto-Yield &amp; explainable live traces</sub>
     </td>
     <td width="50%" valign="top">
       <a href="docs/assets/screenshots/media-studio.png">
@@ -134,7 +134,7 @@ Full methodology, multi-node split tables, and reproduction commands: **[Live Be
         <img src="docs/assets/screenshots/settings.png" alt="Settings & Client Setup" width="100%" loading="lazy" />
       </a>
       <br />
-      <strong>Settings &amp; Client Setup</strong> — <sub>One-click configs for Hermes, Claude Code, Codex CLI, OpenCode &amp; live protocol probes</sub>
+      <strong>Settings &amp; Client Setup</strong> — <sub>One-click configs for OpenAI &amp; Anthropic-compatible clients &amp; live protocol probes</sub>
     </td>
     <td width="50%" valign="top">
       <a href="docs/assets/screenshots/settings-agent.png">

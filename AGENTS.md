@@ -4,11 +4,13 @@ This repository contains **Splitch** (`v0.53.0`), a multi-node local AI orchestr
 
 ## 1. Mandatory Pre-Flight Harness
 
-Before committing, opening a PR, or deploying, run the workspace pre-flight verification harness:
+Before committing, opening a PR, or deploying code changes, run the workspace pre-flight verification harness:
 
 ```bash
 ./scripts/preflight.sh
 ```
+
+**Docs-Only Fast Path:** Commits that modify **only** documentation (`README.md`, `AGENTS.md`, `CHANGELOG.md`, `docs/wiki/*.md`) or static assets (`docs/assets/screenshots/*`) may skip `./scripts/bump-version.sh`, full `./scripts/preflight.sh`, and new release tags. Only ensure zero private data leaks and valid internal links before committing and pushing.
 
 **`dev`-First CI Gate:** Always push release/feature commits to `dev` first and wait for all 4 GitHub Actions runners (`Linux`, `Headless Chromium`, `macos-latest`, `windows-latest`) to pass green (`gh run watch`) **before** fast-forward merging to `main`, tagging `vX.Y.Z`, or deploying to cluster nodes.
 
