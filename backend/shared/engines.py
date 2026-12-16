@@ -11,6 +11,7 @@ Powers:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import platform
@@ -672,6 +673,7 @@ def install_llama_from_archives(
                 "asset": main_archive.name,
                 "cudart_asset": cudart_archive.name if cudart_archive else None,
                 "binary_path": str(final_bin),
+                "binary_sha256": sha256_file(final_bin),
                 "shim_path": str(shim),
                 "installed_at": prev_meta.get("installed_at", now),
                 "updated_at": now,
@@ -707,14 +709,29 @@ def install_llama_from_archives(
         )
 
 
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 256), b""):
+            h.update(chunk)
+    return h.hexdigest().lower()
+
+
+def _extract_asset_sha256(asset: dict) -> str | None:
+    raw = str(asset.get("digest") or "").strip().lower().removeprefix("sha256:")
+    return raw if re.fullmatch(r"[0-9a-f]{64}", raw) else None
+
+
 def _download_file(
     url: str,
     dest: Path,
     *,
     progress: TerminalProgress | None = None,
     label: str | None = None,
-) -> None:
+    expected_sha256: str | None = None,
+) -> str:
     headers = {"User-Agent": "splitch-updater"}
+    hasher = hashlib.sha256()
     with (
         httpx.Client(timeout=300.0, headers=headers, follow_redirects=True) as client,
         client.stream("GET", url) as resp,
@@ -730,7 +747,15 @@ def _download_file(
         with bar_ctx as bar, dest.open("wb") as fh:
             for chunk in resp.iter_bytes(chunk_size=1024 * 256):
                 fh.write(chunk)
+                hasher.update(chunk)
                 bar.advance(len(chunk))
+    actual = hasher.hexdigest().lower()
+    if expected_sha256 and actual != expected_sha256.lower():
+        dest.unlink(missing_ok=True)
+        raise ValueError(
+            f"SHA-256 digest mismatch for {dest.name}: expected {expected_sha256.lower()}, got {actual}"
+        )
+    return actual
 
 
 def select_sd_assets(
@@ -921,6 +946,7 @@ def install_sd_from_archives(
                 "asset": main_archive.name,
                 "cudart_asset": cudart_archive.name if cudart_archive else None,
                 "binary_path": str(final_primary),
+                "binary_sha256": sha256_file(final_primary),
                 "shim_path": primary_shim,
                 "installed_at": prev_meta.get("installed_at", now),
                 "updated_at": now,
@@ -1056,6 +1082,7 @@ def install_or_update_engine(
                     main_path,
                     progress=progress,
                     label=str(main_a["name"]),
+                    expected_sha256=_extract_asset_sha256(main_a),
                 )
                 if rt_a:
                     rt_path = tmp_dir / str(rt_a["name"])
@@ -1064,8 +1091,9 @@ def install_or_update_engine(
                         rt_path,
                         progress=progress,
                         label=str(rt_a["name"]),
+                        expected_sha256=_extract_asset_sha256(rt_a),
                     )
-            except httpx.HTTPError as exc:
+            except (httpx.HTTPError, ValueError) as exc:
                 return EngineActionResult(
                     ok=False,
                     engine="sd.cpp",
@@ -1162,6 +1190,7 @@ def install_or_update_engine(
                 main_path,
                 progress=progress,
                 label=str(main_a["name"]),
+                expected_sha256=_extract_asset_sha256(main_a),
             )
             if rt_a:
                 rt_path = tmp_dir / str(rt_a["name"])
@@ -1170,8 +1199,9 @@ def install_or_update_engine(
                     rt_path,
                     progress=progress,
                     label=str(rt_a["name"]),
+                    expected_sha256=_extract_asset_sha256(rt_a),
                 )
-        except httpx.HTTPError as exc:
+        except (httpx.HTTPError, ValueError) as exc:
             return EngineActionResult(
                 ok=False,
                 engine="llama.cpp",

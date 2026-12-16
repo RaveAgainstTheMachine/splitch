@@ -33,6 +33,8 @@ curl http://localhost:8080/v1/models
 | `POST` | `/api/auth/logout` | Clear the Web UI session cookie. |
 | `GET` | `/api/status` | Full `DashboardSnapshot` (control state, node telemetry, aliases, recent routing traces). |
 | `GET` | `/api/system/doctor?check_updates=false` | Structured environment diagnostics (Python, `uv`, Node, GPU, engine binary, local engines, SQLite, auth). |
+| `GET` | `/api/security/audit?refresh=false` | Return the cached or fresh offline supply-chain, MCP, Skill, and binary integrity audit report. |
+| `POST` | `/api/security/audit` | Run an on-demand supply-chain, OSV.dev CVE (`include_cve=true`), MCP, Skill, and binary integrity audit. |
 | `GET` | `/api/system/engine?check_remote=false` | Hardware accelerator detection, installed engine binaries/build tags, and matched upstream `llama.cpp` release asset. |
 | `GET` | `/api/system/update-status?fetch=false` | Current version, git branch/SHA, dirty status, and upstream commit diff (`fetch=true` runs `git fetch`). |
 | `POST` | `/api/control` | Update `gaming_mode` (`bool`) and/or `force_node` (`"auto"` or node ID). |

@@ -438,6 +438,14 @@ export function SkillsTab({
                   <tr key={s.id}>
                     <th scope="row">
                       <code>{s.id}</code>
+                      {(s.risk_level === "high" || s.risk_level === "critical") && (
+                        <span
+                          className="cap-tag cap-tag--warn skill-risk-tag"
+                          title={`Static audit flagged ${s.risk_count ?? 1} ${s.risk_level}-risk pattern(s) in SKILL.md`}
+                        >
+                          {s.risk_level} risk
+                        </span>
+                      )}
                       <div className="muted">{s.name}</div>
                     </th>
                     <td className="wrap-cell">{s.description || "—"}</td>

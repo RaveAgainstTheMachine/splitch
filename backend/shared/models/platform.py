@@ -17,6 +17,8 @@ class SkillItem(BaseModel):
     content: str
     source_url: str | None = None
     updated_at: float = 0.0
+    risk_level: Literal["none", "medium", "high", "critical"] = "none"
+    risk_count: int = 0
 
 
 class SkillUpsertRequest(BaseModel):
@@ -26,6 +28,32 @@ class SkillUpsertRequest(BaseModel):
     content: str
     enabled: bool = True
     source_url: str | None = None
+
+
+class SecurityFinding(BaseModel):
+    severity: Literal["critical", "high", "medium", "low"]
+    category: Literal["cve", "mcp", "skill", "binary"]
+    target: str
+    title: str
+    detail: str = ""
+    remediation: str = ""
+    advisory_id: str | None = None
+    advisory_url: str | None = None
+
+
+class SecurityAuditReport(BaseModel):
+    scanned_at: float
+    include_cve: bool = True
+    osv_status: Literal["ok", "offline", "skipped"] = "skipped"
+    packages_checked: int = 0
+    mcp_checked: int = 0
+    skills_checked: int = 0
+    binaries_checked: int = 0
+    critical_count: int = 0
+    high_count: int = 0
+    medium_count: int = 0
+    low_count: int = 0
+    findings: list[SecurityFinding] = Field(default_factory=list)
 
 
 class SkillImportRequest(BaseModel):

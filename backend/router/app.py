@@ -26,6 +26,7 @@ from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSoc
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
 
 from backend.desktop.icons import render_svg_text
 from backend.router.anthropic_api import (
@@ -77,6 +78,7 @@ from backend.router.metrics import render_prometheus_metrics
 from backend.router.models_api import build_models_router
 from backend.router.provision_api import JoinTokenManager, build_provision_router
 from backend.router.proxy import build_openai_models_list, forward_inference
+from backend.router.security_audit import run_security_audit
 from backend.router.settings_api import build_settings_router
 from backend.router.skills_api import build_skills_router
 from backend.router.strata_api import build_strata_router
@@ -106,6 +108,7 @@ from backend.shared.models import (
     NodeStatus,
     NodeUpdateRequest,
     NodeUpdateRunResult,
+    SecurityAuditReport,
     StorageCleanResponse,
     StorageUsageResponse,
     UiThemeConfig,
@@ -671,6 +674,38 @@ async def get_status() -> DashboardSnapshot:
 @app.get("/api/system/doctor", response_model=DoctorReport)
 async def get_system_doctor(check_updates: bool = False) -> DoctorReport:
     return await asyncio.to_thread(run_doctor, check_engine_updates=check_updates)
+
+
+_last_security_audit: SecurityAuditReport | None = None
+
+
+@app.get("/api/security/audit", response_model=SecurityAuditReport)
+async def get_security_audit(refresh: bool = False) -> SecurityAuditReport:
+    global _last_security_audit
+    if _last_security_audit is not None and not refresh:
+        return _last_security_audit
+    _last_security_audit = await run_security_audit(
+        data_dir=DATA_DIR,
+        skills_dir=SKILLS_DIR,
+        include_cve=False,
+    )
+    return _last_security_audit
+
+
+class _SecurityAuditRequest(BaseModel):
+    include_cve: bool = True
+
+
+@app.post("/api/security/audit", response_model=SecurityAuditReport)
+async def post_security_audit(req: _SecurityAuditRequest | None = None) -> SecurityAuditReport:
+    global _last_security_audit
+    include_cve = req.include_cve if req is not None else True
+    _last_security_audit = await run_security_audit(
+        data_dir=DATA_DIR,
+        skills_dir=SKILLS_DIR,
+        include_cve=include_cve,
+    )
+    return _last_security_audit
 
 
 @app.get("/api/system/engine", response_model=EngineStatus)

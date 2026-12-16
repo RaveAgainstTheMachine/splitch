@@ -3,6 +3,17 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.52.0] - 2026-12-16
+
+### Supply-Chain, OSV.dev CVE & Binary Integrity Security Audit
+- **OSV.dev CVE, MCP, Skill & Binary Auditor (`backend/router/security_audit.py`, `backend/router/app.py`, `backend/router/skills_api.py`):**
+  - Added on-demand `GET`/`POST /api/security/audit` cross-checking installed Python (`PyPI`), dashboard (`npm` lockfile), and `npx`/`uvx` MCP server packages against `OSV.dev` (`/v1/querybatch`), with an offline static-only mode (`include_cve=false`).
+  - Added static MCP auditing (unpinned `@latest`/unversioned `npx`/`uvx`, shell wrappers, plaintext remote `http://`, inline secret env vars) and `SKILL.md` scanning (`curl | sh`, obfuscated `base64 -d | sh`, credential paths, prompt-injection bypass phrases), surfacing `risk_level` / `risk_count` on `SkillItem`.
+- **Fail-Closed Engine Binary Digest Verification (`backend/shared/engines.py`):**
+  - Verified GitHub Release `asset["digest"]` (`sha256:...`) during `llama-server` and `sd.cpp` downloads (unlinking and failing closed on mismatch) and persisted `binary_sha256` into `llama-install.json` / `sd-install.json` for on-disk drift detection.
+- **Dashboard Audit UI (`dashboard/src/components/settings/SecuritySystemPane.tsx`, `dashboard/src/components/SkillsTab.tsx`, `dashboard/src/styles/panels.css`, `tests/test_security_audit.py`, `tests/test_ui_e2e.py`):**
+  - Added the `Supply-Chain & CVE Audit` panel in `Settings → Security & System` and risk badges on flagged skills in `Skills Library`.
+
 ## [0.51.0] - 2026-12-16
 
 ### Auto-`mmproj` Vision Pairing, Sticky Icon Rail & Return-to-Top

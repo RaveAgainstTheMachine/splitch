@@ -153,6 +153,18 @@ def _build_test_spa_app(tmp_path: Path) -> tuple[FastAPI, dict]:
         model_files[:] = [f for f in model_files if f["filename"] not in names]
         return {"ok": True, "deleted": deleted, "errors": {}}
 
+    @app.post("/api/security/audit")
+    async def security_audit_post(payload: dict | None = None):
+        from backend.router.security_audit import run_security_audit
+
+        include_cve = bool(payload.get("include_cve", True)) if isinstance(payload, dict) else True
+        return await run_security_audit(
+            data_dir=data_dir,
+            skills_dir=skills_dir,
+            include_cve=include_cve,
+            repo_root=tmp_path,
+        )
+
     from backend.router.chat_store import ChatStore
     from backend.router.memory_api import build_memory_router
     from backend.router.memory_store import MemoryStore
@@ -782,6 +794,36 @@ async def test_ui_overview_settings_media_models_memory_e2e(tmp_path: Path) -> N
                 )
                 await wait_until(
                     "(document.querySelector('link[rel=\"icon\"]')?.getAttribute('href') || '').toLowerCase().includes('%23f59e0b')"
+                )
+
+                # 9b. Switch to Security & System -> uncheck OSV.dev -> Run Security Audit -> verify summary renders
+                await eval_js(
+                    "Array.from(document.querySelectorAll('.settings-nav__item'))"
+                    ".find(b => b.textContent.includes('Security')).click()"
+                )
+                await wait_until(
+                    "(document.querySelector('.settings-pane')?.textContent || '').includes('Supply-Chain & CVE Audit')"
+                )
+                await eval_js("""(() => {
+                    const labels = Array.from(document.querySelectorAll('.settings-pane label.fit-switch'));
+                    const cveLabel = labels.find(l => (l.textContent || '').includes('Check OSV.dev CVEs'));
+                    const cb = cveLabel?.querySelector('input[type="checkbox"]');
+                    if (cb && cb.checked) cb.click();
+                })()""")
+                await wait_until("""(() => {
+                    const labels = Array.from(document.querySelectorAll('.settings-pane label.fit-switch'));
+                    const cveLabel = labels.find(l => (l.textContent || '').includes('Check OSV.dev CVEs'));
+                    const cb = cveLabel?.querySelector('input[type="checkbox"]');
+                    return Boolean(cb && !cb.checked);
+                })()""")
+                await eval_js("""(() => {
+                    const btn = Array.from(document.querySelectorAll('.settings-pane button'))
+                        .find(b => (b.textContent || '').includes('Run Security Audit'));
+                    btn?.click();
+                })()""")
+                await wait_until(
+                    "Boolean(document.querySelector('.audit-summary')) && "
+                    "(document.querySelector('.audit-summary')?.textContent || '').includes('OSV: skipped')"
                 )
 
                 # Close Settings modal, switch to Media Studio, verify Jeveration loading -> ready transition & focused UI

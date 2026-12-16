@@ -316,6 +316,34 @@ export interface SkillItem {
   content: string;
   source_url: string | null;
   updated_at: number;
+  risk_level?: "none" | "medium" | "high" | "critical";
+  risk_count?: number;
+}
+
+export interface SecurityFinding {
+  severity: "critical" | "high" | "medium" | "low";
+  category: "cve" | "mcp" | "skill" | "binary";
+  target: string;
+  title: string;
+  detail: string;
+  remediation: string;
+  advisory_id?: string | null;
+  advisory_url?: string | null;
+}
+
+export interface SecurityAuditReport {
+  scanned_at: number;
+  include_cve: boolean;
+  osv_status: "ok" | "offline" | "skipped";
+  packages_checked: number;
+  mcp_checked: number;
+  skills_checked: number;
+  binaries_checked: number;
+  critical_count: number;
+  high_count: number;
+  medium_count: number;
+  low_count: number;
+  findings: SecurityFinding[];
 }
 
 export interface SyncResult {

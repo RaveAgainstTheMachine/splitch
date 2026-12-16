@@ -1480,6 +1480,70 @@ dialog h2 {
   min-inline-size: 0;
 }
 
+.audit-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  margin-block-start: 0.55rem;
+  font-size: 0.78rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.audit-list {
+  list-style: none;
+  margin: 0.65rem 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.audit-row {
+  padding: 0.55rem 0.7rem;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  font-size: 0.8rem;
+}
+
+.audit-row__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.audit-row__link {
+  margin-inline-start: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  color: var(--accent);
+  font-size: 0.75rem;
+  text-decoration: none;
+}
+
+.audit-row__link:hover {
+  text-decoration: underline;
+}
+
+.audit-row__detail {
+  font-size: 0.75rem;
+}
+
+.audit-row__remediation {
+  font-size: 0.75rem;
+  color: var(--text);
+}
+
+.skill-risk-tag {
+  margin-inline-start: 0.4rem;
+}
+
 @container (width < 640px) {
   .data-table,
   .data-table thead,

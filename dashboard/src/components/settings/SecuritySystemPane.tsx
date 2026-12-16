@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Cpu, Download, RefreshCw, RotateCcw, Save } from "lucide-react";
+import { Cpu, Download, ExternalLink, RefreshCw, RotateCcw, Save, ShieldAlert, ShieldCheck } from "lucide-react";
 import type {
   ClusterUpdateJob,
   DashboardSnapshot,
@@ -8,6 +8,7 @@ import type {
   EngineStatus,
   NodeUpdateStepStatus,
   RuntimeSettings,
+  SecurityAuditReport,
   UpdateStatus
 } from "../../types";
 
@@ -71,6 +72,9 @@ export function SecuritySystemPane({
   const [clusterJob, setClusterJob] = useState<ClusterUpdateJob | null>(null);
   const [startingJob, setStartingJob] = useState(false);
   const [reconnecting, setReconnecting] = useState(false);
+  const [auditReport, setAuditReport] = useState<SecurityAuditReport | null>(null);
+  const [auditing, setAuditing] = useState(false);
+  const [includeCve, setIncludeCve] = useState(true);
   const pollTimerRef = useRef<number | null>(null);
   const healthTimerRef = useRef<number | null>(null);
 
@@ -111,6 +115,24 @@ export function SecuritySystemPane({
     } finally {
       setLoadingSys(false);
       setCheckingUpdates(false);
+    }
+  };
+
+  const runSupplyChainAudit = async () => {
+    setAuditing(true);
+    try {
+      const res = await fetch("/api/security/audit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ include_cve: includeCve })
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      setAuditReport((await res.json()) as SecurityAuditReport);
+      onLocalError?.(null);
+    } catch (err) {
+      onLocalError?.(err instanceof Error ? err.message : "Security audit failed");
+    } finally {
+      setAuditing(false);
     }
   };
 
@@ -665,6 +687,102 @@ export function SecuritySystemPane({
               </div>
             ))}
           </div>
+        )}
+      </div>
+
+      <div className="settings-card">
+        <div className="panel-head">
+          <h3>Supply-Chain &amp; CVE Audit</h3>
+          <div className="row-actions">
+            <label className="fit-switch">
+              <input
+                type="checkbox"
+                {...({ switch: "" } as Record<string, string>)}
+                checked={includeCve}
+                onChange={(e) => setIncludeCve(e.target.checked)}
+              />
+              <span>Check OSV.dev CVEs</span>
+            </label>
+            <button
+              type="button"
+              className="btn btn--sm btn--accent"
+              disabled={auditing}
+              onClick={() => void runSupplyChainAudit()}
+            >
+              <ShieldCheck size={12} aria-hidden="true" />
+              {auditing ? "Auditing…" : "Run Security Audit"}
+            </button>
+          </div>
+        </div>
+        <p className="muted">
+          Cross-checks installed Python, dashboard, and MCP packages against OSV.dev advisories (on-demand only),
+          verifies engine binary SHA-256 digests, and flags unpinned MCPs or risky SKILL.md patterns.
+        </p>
+
+        {auditReport && (
+          <>
+            <div className="audit-summary">
+              <span className={auditReport.critical_count > 0 ? "cap-tag cap-tag--warn" : "muted"}>
+                Critical: <strong>{auditReport.critical_count}</strong>
+              </span>
+              <span className={auditReport.high_count > 0 ? "cap-tag cap-tag--warn" : "muted"}>
+                High: <strong>{auditReport.high_count}</strong>
+              </span>
+              <span className="muted">
+                Medium: <strong>{auditReport.medium_count}</strong>
+              </span>
+              <span className="muted">
+                Packages: <strong>{auditReport.packages_checked}</strong>
+              </span>
+              <span className="muted">
+                MCP: <strong>{auditReport.mcp_checked}</strong> · Skills: <strong>{auditReport.skills_checked}</strong> · Binaries: <strong>{auditReport.binaries_checked}</strong>
+              </span>
+              <span className="muted">
+                OSV: <strong>{auditReport.osv_status}</strong>
+              </span>
+            </div>
+
+            {auditReport.findings.length === 0 ? (
+              <p className="muted" style={{ marginTop: "0.5rem" }}>
+                <ShieldCheck size={13} aria-hidden="true" /> No supply-chain, CVE, or binary integrity findings.
+              </p>
+            ) : (
+              <ul className="audit-list">
+                {auditReport.findings.map((f, idx) => (
+                  <li key={`${f.category}:${f.target}:${idx}`} className="audit-row">
+                    <div className="audit-row__head">
+                      <span
+                        className={`cap-tag ${
+                          f.severity === "critical" || f.severity === "high"
+                            ? "cap-tag--warn"
+                            : ""
+                        }`}
+                      >
+                        <ShieldAlert size={11} aria-hidden="true" /> {f.severity}
+                      </span>
+                      <span className="cap-tag">{f.category.toUpperCase()}</span>
+                      <strong>{f.target}</strong>
+                      <span>{f.title}</span>
+                      {f.advisory_url && (
+                        <a
+                          href={f.advisory_url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="audit-row__link"
+                        >
+                          {f.advisory_id || "Advisory"} <ExternalLink size={11} aria-hidden="true" />
+                        </a>
+                      )}
+                    </div>
+                    {f.detail && <div className="muted audit-row__detail">{f.detail}</div>}
+                    {f.remediation && (
+                      <div className="audit-row__remediation">{f.remediation}</div>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </>
         )}
       </div>
     </div>

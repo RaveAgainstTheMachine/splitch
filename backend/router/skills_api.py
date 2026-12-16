@@ -14,6 +14,7 @@ from urllib.parse import urlparse
 import httpx
 from fastapi import APIRouter, HTTPException
 
+from backend.router.security_audit import scan_skill_content, summarize_skill_risk
 from backend.router.telemetry import ClusterState
 from backend.shared.models import (
     SkillImportRequest,
@@ -96,6 +97,7 @@ def scan_installed_skills(skills_dir: Path) -> list[SkillItem]:
             continue
         name, desc = parse_skill_frontmatter(content, entry.name)
         m = meta.get(entry.name, {})
+        risk_level, risk_count = summarize_skill_risk(scan_skill_content(entry.name, content))
         items.append(
             SkillItem(
                 id=entry.name,
@@ -105,6 +107,8 @@ def scan_installed_skills(skills_dir: Path) -> list[SkillItem]:
                 content=content,
                 source_url=m.get("source_url"),
                 updated_at=mtime,
+                risk_level=risk_level,
+                risk_count=risk_count,
             )
         )
     return items
@@ -271,6 +275,7 @@ def build_skills_router(cluster: ClusterState, skills_dir: Path) -> APIRouter:
             return time.time()
 
         ts = await asyncio.to_thread(_write)
+        risk_level, risk_count = summarize_skill_risk(scan_skill_content(skill_id, final_content))
         return SkillItem(
             id=skill_id,
             name=req.name.strip() or skill_id,
@@ -279,6 +284,8 @@ def build_skills_router(cluster: ClusterState, skills_dir: Path) -> APIRouter:
             content=final_content,
             source_url=req.source_url,
             updated_at=ts,
+            risk_level=risk_level,
+            risk_count=risk_count,
         )
 
     @router.post("/{skill_id}/toggle", response_model=SkillItem)
