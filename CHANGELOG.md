@@ -3,6 +3,15 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.53.0] - 2026-12-16
+
+### UI/UX Precision, Components Separation, Settings Unification & Docs Sync
+- **Centered Left Rail & 75% Active Indicator (`dashboard/src/App.tsx`, `dashboard/src/styles/base.css`):** Removed the horizontal `.tablist` class leak from `.nav-rail__tabs`, centered `.nav-rail__sep`, and styled the selected rail icon indicator as a centered `75%`-width bottom border.
+- **Node Models vs. Components Separation (`dashboard/src/components/ModelsTab.tsx`, `dashboard/src/styles/panels.css`):** Moved sidecar components (`mmproj`, `t5`, `vae`, `clip`, `imatrix`) out of runnable `Node Models` (and its node filter counts / `Select All`) into a collapsible `Model Components & Projectors` disclosure below the table.
+- **`Aliases` Layout & Inline Auto-Score/Reasoning (`dashboard/src/components/ModelsTab.tsx`, `dashboard/src/App.tsx`, `dashboard/src/styles/panels.css`):** Bounded `col-alias` (`22rem` default / `20rem` manage) with `vertical-align: top` and restored the muted `.alias-reason` subline (`score · reason`) under `Auto` aliases.
+- **Unified Settings Inputs & Subcards (`dashboard/src/styles/panels.css`, `dashboard/src/styles/studio-settings.css`, `dashboard/src/components/settings/SecuritySystemPane.tsx`):** Styled all text, number, URL, search, and password inputs uniformly with `:focus-visible` accent rings and recessed `var(--bg)` surfaces inside `.settings-subcard`.
+- **Docs & Screenshots (`scripts/capture-screenshots.py`, `docs/wiki/Security-and-Troubleshooting.md`, `docs/assets/screenshots/`):** Updated screenshot generator selectors for the `v0.50+` layout, refreshed screenshots, and updated Security wiki docs.
+
 ## [0.52.0] - 2026-12-16
 
 ### Supply-Chain, OSV.dev CVE & Binary Integrity Security Audit

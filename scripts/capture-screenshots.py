@@ -59,9 +59,9 @@ def _seed_sample_git_repo(repo_dir: Path) -> None:
     subprocess.run(["git", "commit", "-m", "security: fail-closed nonces & MCP env signing"], cwd=repo_dir, check=True, capture_output=True)
 
     # Create 1 staged + 1 unstaged file for Source Control panel
-    (repo_dir / "src" / "chat.py").write_text("def route():\n    return 'v0.37.4'\n", encoding="utf-8")
+    (repo_dir / "src" / "chat.py").write_text("def route():\n    return 'v0.53.0'\n", encoding="utf-8")
     subprocess.run(["git", "add", "src/chat.py"], cwd=repo_dir, check=True)
-    (repo_dir / "README.md").write_text("# Splitch Demo v0.37.4\n", encoding="utf-8")
+    (repo_dir / "README.md").write_text("# Splitch Demo v0.53.0\n", encoding="utf-8")
 
 
 async def capture_all() -> None:
@@ -281,7 +281,7 @@ async def capture_all() -> None:
             slug="implementation_plan.md",
             title="Security Hardening Plan",
             kind="plan",
-            content="# Rollout Plan (`v0.37.4`)\n\n- Enforce non-empty nonces in HMAC & Ed25519 verifiers\n- Sign `env` in `/mcp/execute` + block `LD_*`/`PATH`/`NODE_OPTIONS`\n- Evict oldest entry in `NonceReplayCache`\n",
+            content="# Rollout Plan (`v0.53.0`)\n\n- Enforce non-empty nonces in HMAC & Ed25519 verifiers\n- Sign `env` in `/mcp/execute` + block `LD_*`/`PATH`/`NODE_OPTIONS`\n- Evict oldest entry in `NonceReplayCache`\n",
             summary="Plan ready for approval",
         )
         store.set_artifact_status(c1.id, art.id, "awaiting_approval")
@@ -375,7 +375,7 @@ async def capture_all() -> None:
                 await cdp("Page.enable")
                 await cdp("Emulation.setDeviceMetricsOverride", {"width": 1440, "height": 900, "deviceScaleFactor": 1, "mobile": False})
                 await cdp("Page.navigate", {"url": f"http://127.0.0.1:{port}/"})
-                await wait_until("Boolean(document.querySelector('.chat-layout-group'))")
+                await wait_until("Boolean(document.querySelector('button[aria-label=\"Chat layout\"]'))")
                 await eval_js(
                     "Array.from(document.querySelectorAll('.chat-conv-item'))"
                     ".find(el => (el.textContent || '').includes('Architecture & Plan'))?.click()"
@@ -384,18 +384,22 @@ async def capture_all() -> None:
 
                 await wait_until("Boolean(document.querySelector('.status-pill--ok'))")
                 # 1. chat-preview.png: Spacious 2-Pane Split (Architect + Reviewer, rich markdown, LIVE)
+                await eval_js("document.querySelector('button[aria-label=\"Chat layout\"]').click()")
+                await wait_until("Boolean(document.querySelector('[aria-label=\"Chat layout menu\"]'))")
                 await eval_js(
-                    "Array.from(document.querySelectorAll('.chat-layout-group button'))"
-                    ".find(b => (b.textContent || '').trim() === 'Split').click()"
+                    "Array.from(document.querySelectorAll('[aria-label=\"Chat layout menu\"] button'))"
+                    ".find(b => (b.textContent || '').includes('Split')).click()"
                 )
                 await wait_until("Boolean(document.querySelector('.chat-multi-split .chat-pane-card'))")
                 await asyncio.sleep(0.3)
                 await snap("chat-preview.png")
 
                 # 2. workspace-git.png: Single pane + Workspace Explorer -> Changes + Graph + ArtifactPane
+                await eval_js("document.querySelector('button[aria-label=\"Chat layout\"]').click()")
+                await wait_until("Boolean(document.querySelector('[aria-label=\"Chat layout menu\"]'))")
                 await eval_js(
-                    "Array.from(document.querySelectorAll('.chat-layout-group button'))"
-                    ".find(b => (b.textContent || '').trim() === 'Single').click()"
+                    "Array.from(document.querySelectorAll('[aria-label=\"Chat layout menu\"] button'))"
+                    ".find(b => (b.textContent || '').includes('Single')).click()"
                 )
                 await eval_js("document.querySelector('button[aria-label=\"Expand chat sidebar\"]')?.click()")
                 await eval_js(

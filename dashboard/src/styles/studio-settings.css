@@ -71,17 +71,10 @@
   white-space: nowrap;
 }
 
-.media-field input[type="number"],
-.media-field input[type="text"],
+.media-field input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+.media-field select,
 .media-field textarea {
   width: 100%;
-  background: var(--surface-2);
-  color: var(--text);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 0.42rem 0.6rem;
-  font: inherit;
-  font-size: 0.84rem;
 }
 
 .media-field textarea {

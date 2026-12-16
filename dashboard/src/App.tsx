@@ -548,7 +548,7 @@ export default function App() {
       <div className="shell-body">
         <aside className="nav-rail" aria-label="Primary navigation">
           <div
-            className="tablist nav-rail__tabs"
+            className="nav-rail__tabs"
             role="tablist"
             aria-label="Splitch workspace sections"
             aria-orientation="vertical"
@@ -824,6 +824,11 @@ export default function App() {
                                   <span className="pill" title={metaTitle}>Manual</span>
                                 )}
                               </div>
+                              {isAuto && (a.auto_score != null || a.auto_reason) && (
+                                <div className="alias-reason" title={metaTitle}>
+                                  {metaTitle}
+                                </div>
+                              )}
                             </th>
                             <td>
                               <div className="target-stack">

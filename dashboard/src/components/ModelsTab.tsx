@@ -473,9 +473,28 @@ export function ModelsTab({
     [inventory, nodeFilter]
   );
 
-  const managedInventoryEntries = useMemo(
+  const runnableInventory = useMemo(
+    () =>
+      filteredInventory.map((inv) => ({
+        ...inv,
+        files: inv.files.filter((f) => !f.is_component)
+      })),
+    [filteredInventory]
+  );
+
+  const componentEntries = useMemo(
     () =>
       filteredInventory.flatMap((inv) =>
+        inv.files
+          .filter((f) => f.is_component)
+          .map((f) => ({ nodeId: inv.node_id, storagePath: inv.storage_path, file: f }))
+      ),
+    [filteredInventory]
+  );
+
+  const managedInventoryEntries = useMemo(
+    () =>
+      runnableInventory.flatMap((inv) =>
         inv.files
           .filter((f) => f.managed)
           .map((f) => ({
@@ -485,7 +504,7 @@ export function ModelsTab({
             sizeGb: f.size_gb
           }))
       ),
-    [filteredInventory]
+    [runnableInventory]
   );
 
   const selectedEntries = useMemo(
@@ -814,7 +833,7 @@ export function ModelsTab({
                   className={`btn btn--sm ${nodeFilter === "all" ? "btn--accent" : ""}`}
                   onClick={() => setNodeFilter("all")}
                 >
-                  All Nodes ({inventory.reduce((sum, inv) => sum + inv.files.length, 0)})
+                  All Nodes ({inventory.reduce((sum, inv) => sum + inv.files.filter((f) => !f.is_component).length, 0)})
                 </button>
                 {inventory.map((inv) => (
                   <button
@@ -823,7 +842,7 @@ export function ModelsTab({
                     className={`btn btn--sm ${nodeFilter === inv.node_id ? "btn--accent" : ""}`}
                     onClick={() => setNodeFilter(inv.node_id)}
                   >
-                    {inv.node_id} ({inv.files.length})
+                    {inv.node_id} ({inv.files.filter((f) => !f.is_component).length})
                   </button>
                 ))}
               </div>
@@ -930,7 +949,7 @@ export function ModelsTab({
               </tr>
             </thead>
             <tbody>
-              {filteredInventory.flatMap((inv) =>
+              {runnableInventory.flatMap((inv) =>
                 inv.files.map((f) => {
                   const engineModel = findEngineModel(inv.node_id, f.filename);
                   const isLoaded = engineModel?.status === "loaded";
@@ -1206,7 +1225,7 @@ export function ModelsTab({
                   );
                 })
               )}
-              {filteredInventory.every((inv) => inv.files.length === 0) && (
+              {runnableInventory.every((inv) => inv.files.length === 0) && (
                 <tr>
                   <td colSpan={manageMode ? 7 : 5} className="muted empty-cell">
                     {inventoryLoading ? "Loading models…" : "No models on disk."}
@@ -1216,6 +1235,59 @@ export function ModelsTab({
             </tbody>
           </table>
         </div>
+
+        {componentEntries.length > 0 && (
+          <details className="components-disclosure" open={manageMode || undefined}>
+            <summary className="components-disclosure__summary">
+              <span>Model Components &amp; Projectors ({componentEntries.length})</span>
+              <span className="muted">
+                Sidecar vision projectors (mmproj), text encoders, and VAEs auto-paired by engines
+              </span>
+            </summary>
+            <div className="table-wrapper table-wrapper--fit">
+              <table className="data-table components-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Node</th>
+                    <th scope="col">Component</th>
+                    <th scope="col">Size</th>
+                    <th scope="col">{manageMode ? "Action" : "Source"}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {componentEntries.map(({ nodeId, storagePath, file: cf }) => (
+                    <tr key={`${nodeId}:${cf.path}`}>
+                      <th scope="row">
+                        <span className="node-tag">{nodeId}</span>
+                      </th>
+                      <td>
+                        <code className="code-truncate" title={cf.filename}>
+                          {truncateMiddle(cf.filename, 56)}
+                        </code>
+                      </td>
+                      <td className="model-cell__size">{cf.size_gb} GB</td>
+                      <td className="muted">
+                        {manageMode && cf.managed ? (
+                          <button
+                            type="button"
+                            className="btn btn--sm btn--danger"
+                            onClick={() => deleteGguf(nodeId, cf.filename)}
+                          >
+                            <Trash2 size={12} aria-hidden="true" /> Delete
+                          </button>
+                        ) : cf.managed ? (
+                          <span title={storagePath}>Paired sidecar</span>
+                        ) : (
+                          cf.source_label || "External"
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </details>
+        )}
       </section>
 
       <HfCatalogPane
@@ -1353,8 +1425,13 @@ export function ModelsTab({
                 const isCanonical = ["fast", "heavy", "coder", "vision", "reasoning", "embed"].includes(
                   a.alias
                 );
-                const popoverId = `alias-score-${a.alias.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
                 const showKind = a.task_kind !== a.alias;
+                const reasonText = [
+                  a.auto_score != null ? `${a.auto_score.toFixed(1)} pts` : "",
+                  a.auto_reason ?? ""
+                ]
+                  .filter(Boolean)
+                  .join(" · ");
                 return (
                   <tr key={a.alias}>
                     <th scope="row">
@@ -1369,28 +1446,12 @@ export function ModelsTab({
                         ) : (
                           <span className="pill">Manual</span>
                         )}
-                        {isAuto && (a.auto_score != null || a.auto_reason) && (
-                          <>
-                            <button
-                              type="button"
-                              className="alias-why-btn"
-                              popoverTarget={popoverId}
-                              aria-label={`Scoring details for ${a.alias}`}
-                            >
-                              {a.auto_score != null ? `${a.auto_score.toFixed(0)} pts` : "Why"}
-                            </button>
-                            <div id={popoverId} popover="auto" className="alias-score-popover">
-                              <strong>{a.alias}</strong> ·{" "}
-                              {a.auto_score != null ? `${a.auto_score.toFixed(1)} pts` : "Auto"}
-                              {a.auto_reason && (
-                                <div className="muted" style={{ marginTop: "0.25rem" }}>
-                                  {a.auto_reason}
-                                </div>
-                              )}
-                            </div>
-                          </>
-                        )}
                       </div>
+                      {isAuto && reasonText && (
+                        <div className="alias-reason" title={reasonText}>
+                          {reasonText}
+                        </div>
+                      )}
                     </th>
                     <td>
                       <div className="target-stack">

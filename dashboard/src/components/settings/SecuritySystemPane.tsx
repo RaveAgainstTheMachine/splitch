@@ -690,7 +690,7 @@ export function SecuritySystemPane({
         )}
       </div>
 
-      <div className="settings-card">
+      <div className="settings-subcard settings-stack">
         <div className="panel-head">
           <h3>Supply-Chain &amp; CVE Audit</h3>
           <div className="row-actions">

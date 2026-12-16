@@ -51,18 +51,31 @@
   flex: 1 1 280px;
 }
 
-input[type="text"],
-input[type="search"],
-input[type="url"],
+input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]):not([type="hidden"]),
 select,
 textarea {
   background: var(--surface-2);
   color: var(--text);
   border: 1px solid var(--border);
   border-radius: 6px;
-  padding: 0.45rem 0.65rem;
+  padding: 0.42rem 0.65rem;
+  min-block-size: 2rem;
   font: inherit;
-  font-size: 0.85rem;
+  font-size: 0.84rem;
+  transition: border-color 0.14s ease;
+}
+
+input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]):not([type="hidden"]):focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.settings-subcard input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]):not([type="hidden"]),
+.settings-subcard select,
+.settings-subcard textarea {
+  background: var(--bg);
 }
 
 textarea {
@@ -1115,24 +1128,43 @@ dialog h2 {
   width: 100%;
 }
 
+.aliases-table th,
+.aliases-table td,
+.aliases-edit-table th,
+.aliases-edit-table td {
+  vertical-align: top;
+  padding-block: 0.65rem;
+}
+
 .aliases-edit-table .col-alias {
-  width: 24%;
+  width: 20rem;
 }
 
 .aliases-edit-table .col-targets {
-  width: 56%;
+  width: auto;
 }
 
 .aliases-edit-table .col-actions {
-  width: 20%;
+  width: 11.5rem;
 }
 
 .aliases-table .col-alias {
-  width: 28%;
+  width: 22rem;
 }
 
 .aliases-table .col-targets {
-  width: 72%;
+  width: auto;
+}
+
+.alias-reason {
+  margin-block-start: 0.2rem;
+  font-size: 0.72rem;
+  font-weight: 400;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .alias-cell__top {
@@ -1544,6 +1576,55 @@ dialog h2 {
   margin-inline-start: 0.4rem;
 }
 
+.components-disclosure {
+  margin-block-start: 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.components-disclosure__summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.55rem 0.75rem;
+  cursor: pointer;
+  user-select: none;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text);
+  list-style: none;
+}
+
+.components-disclosure__summary .muted {
+  font-size: 0.74rem;
+  font-weight: 400;
+}
+
+.components-disclosure[open] .components-disclosure__summary {
+  border-bottom: 1px solid var(--border);
+}
+
+.components-table {
+  table-layout: fixed;
+  width: 100%;
+}
+
+.components-table th:first-child {
+  width: 4.5rem;
+}
+
+.components-table th:nth-child(3) {
+  width: 5.5rem;
+}
+
+.components-table th:nth-child(4) {
+  width: 9rem;
+}
+
 @container (width < 640px) {
   .data-table,
   .data-table thead,
@@ -1587,6 +1668,12 @@ dialog h2 {
     --label-3: "Size";
     --label-4: "Status";
     --label-5: "Action";
+  }
+
+  .components-table {
+    --label-2: "Component";
+    --label-3: "Size";
+    --label-4: "Source";
   }
 
   .mcp-table {

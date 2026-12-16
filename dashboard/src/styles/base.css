@@ -480,8 +480,9 @@ code {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 0.25rem;
+  gap: 0.3rem;
   overflow: visible;
+  width: 100%;
 }
 
 .nav-rail__footer {
@@ -489,13 +490,15 @@ code {
   flex-direction: column;
   align-items: center;
   gap: 0.25rem;
+  width: 100%;
 }
 
 .nav-rail__sep {
   inline-size: 24px;
   block-size: 1px;
+  align-self: center;
   background: var(--border);
-  margin: 0.3rem 0;
+  margin: 0.25rem auto;
 }
 
 .nav-rail__btn,
@@ -529,11 +532,12 @@ code {
 .nav-rail__tabs [role="tab"][aria-selected="true"]::after {
   content: "";
   position: absolute;
-  inset-inline-start: -8px;
-  inset-block: 7px;
-  inline-size: 2px;
-  border-block-end: 0;
-  border-inline-start: 2px solid var(--accent);
+  inset-block-end: 0;
+  inset-inline-start: 50%;
+  transform: translateX(-50%);
+  inline-size: 75%;
+  block-size: 2px;
+  background: var(--accent);
   border-radius: 2px;
 }
 
@@ -568,6 +572,7 @@ code {
   .nav-rail__tabs,
   .nav-rail__footer {
     flex-direction: row;
+    width: auto;
   }
 
   .nav-rail__sep {
@@ -577,10 +582,11 @@ code {
   }
 
   .nav-rail__tabs [role="tab"][aria-selected="true"]::after {
-    inset: auto 6px -5px;
-    inline-size: auto;
-    border-inline-start: 0;
-    border-block-end: 2px solid var(--accent);
+    inset-block-end: 0;
+    inset-inline-start: 50%;
+    transform: translateX(-50%);
+    inline-size: 75%;
+    block-size: 2px;
   }
 }
 

@@ -133,6 +133,20 @@ def _build_test_spa_app(tmp_path: Path) -> tuple[FastAPI, dict]:
             "shard_files": ["Qwen2.5-VL-7B-Q4_K_M.gguf"],
             "capabilities": ["vision"],
         },
+        {
+            "filename": "mmproj-BF16.gguf",
+            "path": "/tmp/models/Qwen2.5-VL-7B-Q4_K_M/mmproj-BF16.gguf",
+            "size_gb": 0.9,
+            "managed": True,
+            "format": "gguf",
+            "shard_count": 1,
+            "shards_present": 1,
+            "incomplete_shards": False,
+            "shard_files": ["mmproj-BF16.gguf"],
+            "capabilities": ["component"],
+            "is_component": True,
+            "model_kind": "component",
+        },
     ]
 
     @app.get("/api/models/inventory")
@@ -825,6 +839,17 @@ async def test_ui_overview_settings_media_models_memory_e2e(tmp_path: Path) -> N
                     "Boolean(document.querySelector('.audit-summary')) && "
                     "(document.querySelector('.audit-summary')?.textContent || '').includes('OSV: skipped')"
                 )
+                # Verify unified Settings inputs (no unstyled white browser defaults)
+                inputs_unified = await eval_js("""(() => {
+                    const inputs = Array.from(document.querySelectorAll(
+                        'dialog.settings-dialog input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"])'
+                    ));
+                    return inputs.length > 0 && inputs.every(el => {
+                        const cs = getComputedStyle(el);
+                        return cs.backgroundColor !== 'rgb(255, 255, 255)' && parseFloat(cs.borderRadius) >= 4;
+                    });
+                })()""")
+                assert inputs_unified is True
 
                 # Close Settings modal, switch to Media Studio, verify Jeveration loading -> ready transition & focused UI
                 await eval_js(
@@ -891,6 +916,31 @@ async def test_ui_overview_settings_media_models_memory_e2e(tmp_path: Path) -> N
                     "if (!t || !w) return false; "
                     "const headers = Array.from(t.querySelectorAll('thead th')).map(th => th.textContent.trim()); "
                     "return !headers.includes('Location') && w.scrollWidth <= w.clientWidth + 1; })()"
+                )
+                # Verify slim left icon rail separator is centered and active ::after indicator is centered ~75% width
+                rail_aligned = await eval_js("""(() => {
+                    const rail = document.querySelector('.nav-rail');
+                    const sep = document.querySelector('.nav-rail__sep');
+                    const activeBtn = document.querySelector('.nav-rail__tabs [role="tab"][aria-selected="true"]');
+                    if (!rail || !sep || !activeBtn) return false;
+                    const rr = rail.getBoundingClientRect();
+                    const sr = sep.getBoundingClientRect();
+                    const br = activeBtn.getBoundingClientRect();
+                    const afterCs = getComputedStyle(activeBtn, '::after');
+                    const afterW = parseFloat(afterCs.width || '0');
+                    const railMid = (rr.left + rr.right) / 2;
+                    const sepMid = (sr.left + sr.right) / 2;
+                    return Math.abs(railMid - sepMid) <= 2 && Math.abs(afterW / br.width - 0.75) <= 0.08;
+                })()""")
+                assert rail_aligned is True
+                # Verify component files (mmproj) are isolated into .components-disclosure, not runnable Node Models
+                assert not await eval_js(
+                    "Boolean(document.querySelector('.inventory-table [title*=\"mmproj-BF16.gguf\"]')) || "
+                    "(document.querySelector('.inventory-table')?.textContent || '').includes('mmproj')"
+                )
+                assert await eval_js(
+                    "Boolean(document.querySelector('.components-disclosure')) && "
+                    "(document.querySelector('.components-disclosure__summary')?.textContent || '').includes('Model Components & Projectors (1)')"
                 )
                 # Verify slim left icon rail is present
                 assert await eval_js(
