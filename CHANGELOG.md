@@ -3,6 +3,12 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.49.0] - 2026-12-16
+
+### Aliases UI Redesign & Anti-Badge-Soup Hierarchy
+- **2-Column Default + Manage Cogwheel (`dashboard/src/components/ModelsTab.tsx`, `dashboard/src/styles/panels.css`, `tests/test_ui_e2e.py`):** Collapsed the `Aliases` table to `Alias | Routing Targets` by default, moving `Edit`, `Reset`, and `Delete` actions behind a header `Manage` / `Done` cogwheel toggle matching `Node Models`.
+- **Clean Typographic Hierarchy & Native Popover Scoring (`dashboard/src/components/ModelsTab.tsx`, `dashboard/src/App.tsx`, `dashboard/src/styles/panels.css`):** Replaced stacked boxed badges in the `Alias` and `Routing Targets` columns with unboxed bold alias names, deduplicated muted task kinds, subtle `Auto` dot / `Manual` indicators, unboxed monospace model names, and a native HTML `popover="auto"` breakdown for auto-alias scores and selection reasons.
+
 ## [0.48.3] - 2026-12-15
 
 ### Vision Preflight Guard & Accurate `auto` Vision Badge

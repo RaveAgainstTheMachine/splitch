@@ -801,22 +801,26 @@ export default function App() {
                           <tr key={a.alias}>
                             <th scope="row">
                               <div className="alias-cell__top">
-                                <code>{a.alias}</code>
-                                <span
-                                  className={`pill ${isAuto ? "pill--accent" : ""}`}
-                                  title={metaTitle}
-                                >
-                                  {isAuto ? "Auto" : "Manual"}
-                                </span>
-                                <span className="pill">{a.task_kind}</span>
+                                <span className="alias-name">{a.alias}</span>
+                                {a.task_kind !== a.alias && (
+                                  <span className="alias-kind">· {a.task_kind}</span>
+                                )}
+                                {isAuto ? (
+                                  <span className="alias-mode alias-mode--auto" title={metaTitle}>
+                                    <span className="alias-mode__dot" aria-hidden="true" />
+                                    Auto
+                                  </span>
+                                ) : (
+                                  <span className="pill" title={metaTitle}>Manual</span>
+                                )}
                               </div>
                             </th>
                             <td>
                               <div className="target-stack">
                                 <div className="target-row">
                                   <span className="node-tag">{a.primary_node}</span>
-                                  <code className="code-truncate" title={a.primary_model}>
-                                    {truncateMiddle(a.primary_model, 60)}
+                                  <code className="code-truncate alias-model" title={a.primary_model}>
+                                    {truncateMiddle(a.primary_model, 64)}
                                   </code>
                                 </div>
                                 {a.fallback_node && a.fallback_model && (
@@ -826,8 +830,8 @@ export default function App() {
                                   >
                                     <span className="target-row__arrow" aria-hidden="true">↳</span>
                                     <span className="node-tag">{a.fallback_node}</span>
-                                    <code className="code-truncate" title={a.fallback_model}>
-                                      {truncateMiddle(a.fallback_model, 56)}
+                                    <code className="code-truncate alias-model" title={a.fallback_model}>
+                                      {truncateMiddle(a.fallback_model, 60)}
                                     </code>
                                   </div>
                                 )}

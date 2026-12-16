@@ -75,6 +75,7 @@ export function ModelsTab({
   const [startingPulls, setStartingPulls] = useState<Record<string, boolean>>({});
   const [downloadsOpen, setDownloadsOpen] = useState(true);
   const [manageMode, setManageMode] = useState(false);
+  const [aliasManageMode, setAliasManageMode] = useState(false);
   const [nodeFilter, setNodeFilter] = useState<string>("all");
   const [recomputingAliases, setRecomputingAliases] = useState(false);
   const [aliasNotice, setAliasNotice] = useState<string | null>(null);
@@ -1265,6 +1266,15 @@ export function ModelsTab({
           <div className="row-actions">
             <button
               type="button"
+              className={`btn btn--sm ${aliasManageMode ? "btn--accent" : ""}`}
+              aria-pressed={aliasManageMode}
+              title={aliasManageMode ? "Done managing aliases" : "Manage aliases (edit, reset, delete)"}
+              onClick={() => setAliasManageMode((prev) => !prev)}
+            >
+              <Settings size={12} aria-hidden="true" /> {aliasManageMode ? "Done" : "Manage"}
+            </button>
+            <button
+              type="button"
               className="btn btn--sm"
               disabled={recomputingAliases}
               onClick={() => void recomputeAutoAliases()}
@@ -1290,17 +1300,17 @@ export function ModelsTab({
           aria-labelledby={aliasCaptionId}
           className="table-wrapper table-wrapper--fit"
         >
-          <table className="data-table aliases-edit-table">
+          <table className={`data-table ${aliasManageMode ? "aliases-edit-table" : "aliases-table"}`}>
             <colgroup>
               <col className="col-alias" />
               <col className="col-targets" />
-              <col className="col-actions" />
+              {aliasManageMode && <col className="col-actions" />}
             </colgroup>
             <thead>
               <tr>
                 <th scope="col">Alias</th>
                 <th scope="col">Routing Targets</th>
-                <th scope="col">Actions</th>
+                {aliasManageMode && <th scope="col">Actions</th>}
               </tr>
             </thead>
             <tbody>
@@ -1309,69 +1319,94 @@ export function ModelsTab({
                 const isCanonical = ["fast", "heavy", "coder", "vision", "reasoning", "embed"].includes(
                   a.alias
                 );
-                const metaTitle = isAuto
-                  ? `${a.auto_score != null ? `${a.auto_score.toFixed(1)} pts · ` : ""}${a.auto_reason || "Auto-managed"}`
-                  : "Manually pinned by user";
+                const popoverId = `alias-score-${a.alias.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
+                const showKind = a.task_kind !== a.alias;
                 return (
                   <tr key={a.alias}>
                     <th scope="row">
                       <div className="alias-cell__top">
-                        <code>{a.alias}</code>
-                        <span className={`pill ${isAuto ? "pill--accent" : ""}`} title={metaTitle}>
-                          {isAuto ? "Auto" : "Manual"}
-                        </span>
-                        <span className="pill">{a.task_kind}</span>
+                        <span className="alias-name">{a.alias}</span>
+                        {showKind && <span className="alias-kind">· {a.task_kind}</span>}
+                        {isAuto ? (
+                          <span className="alias-mode alias-mode--auto">
+                            <span className="alias-mode__dot" aria-hidden="true" />
+                            Auto
+                          </span>
+                        ) : (
+                          <span className="pill">Manual</span>
+                        )}
+                        {isAuto && (a.auto_score != null || a.auto_reason) && (
+                          <>
+                            <button
+                              type="button"
+                              className="alias-why-btn"
+                              popoverTarget={popoverId}
+                              aria-label={`Scoring details for ${a.alias}`}
+                            >
+                              {a.auto_score != null ? `${a.auto_score.toFixed(0)} pts` : "Why"}
+                            </button>
+                            <div id={popoverId} popover="auto" className="alias-score-popover">
+                              <strong>{a.alias}</strong> ·{" "}
+                              {a.auto_score != null ? `${a.auto_score.toFixed(1)} pts` : "Auto"}
+                              {a.auto_reason && (
+                                <div className="muted" style={{ marginTop: "0.25rem" }}>
+                                  {a.auto_reason}
+                                </div>
+                              )}
+                            </div>
+                          </>
+                        )}
                       </div>
-                      {isAuto && (a.auto_score != null || a.auto_reason) && (
-                        <div className="alias-cell__meta" title={metaTitle}>
-                          {metaTitle}
-                        </div>
-                      )}
                     </th>
                     <td>
                       <div className="target-stack">
                         <div className="target-row">
                           <span className="node-tag">{a.primary_node}</span>
-                          <code className="code-truncate" title={a.primary_model}>
-                            {truncateMiddle(a.primary_model, 56)}
+                          <code className="code-truncate alias-model" title={a.primary_model}>
+                            {truncateMiddle(a.primary_model, aliasManageMode ? 54 : 72)}
                           </code>
                         </div>
                         {a.fallback_node && a.fallback_model && (
-                          <div className="target-row target-row--fallback" title={`Fallback: ${a.fallback_node}/${a.fallback_model}`}>
+                          <div
+                            className="target-row target-row--fallback"
+                            title={`Fallback: ${a.fallback_node}/${a.fallback_model}`}
+                          >
                             <span className="target-row__arrow" aria-hidden="true">↳</span>
                             <span className="node-tag">{a.fallback_node}</span>
-                            <code className="code-truncate" title={a.fallback_model}>
-                              {truncateMiddle(a.fallback_model, 52)}
+                            <code className="code-truncate alias-model" title={a.fallback_model}>
+                              {truncateMiddle(a.fallback_model, aliasManageMode ? 50 : 68)}
                             </code>
                           </div>
                         )}
                       </div>
                     </td>
-                    <td>
-                      <div className="row-actions">
-                        <button type="button" className="btn btn--sm" onClick={() => openAliasDialog(a)}>
-                          Edit
-                        </button>
-                        {!isAuto && isCanonical && (
+                    {aliasManageMode && (
+                      <td>
+                        <div className="row-actions">
+                          <button type="button" className="btn btn--sm" onClick={() => openAliasDialog(a)}>
+                            Edit
+                          </button>
+                          {!isAuto && isCanonical && (
+                            <button
+                              type="button"
+                              className="btn btn--sm"
+                              title="Release manual pin and let Splitch auto-manage this alias"
+                              onClick={() => void resetAliasToAuto(a.alias)}
+                            >
+                              <RotateCcw size={11} aria-hidden="true" /> Reset
+                            </button>
+                          )}
                           <button
                             type="button"
-                            className="btn btn--sm"
-                            title="Release manual pin and let Splitch auto-manage this alias"
-                            onClick={() => void resetAliasToAuto(a.alias)}
+                            className="btn btn--sm btn--danger"
+                            aria-label={`Delete alias ${a.alias}`}
+                            onClick={() => deleteAlias(a.alias)}
                           >
-                            <RotateCcw size={11} aria-hidden="true" /> Reset
+                            <Trash2 size={12} aria-hidden="true" />
                           </button>
-                        )}
-                        <button
-                          type="button"
-                          className="btn btn--sm btn--danger"
-                          aria-label={`Delete alias ${a.alias}`}
-                          onClick={() => deleteAlias(a.alias)}
-                        >
-                          <Trash2 size={12} aria-hidden="true" />
-                        </button>
-                      </div>
-                    </td>
+                        </div>
+                      </td>
+                    )}
                   </tr>
                 );
               })}

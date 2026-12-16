@@ -1138,17 +1138,86 @@ dialog h2 {
 .alias-cell__top {
   display: flex;
   align-items: center;
-  gap: 0.35rem;
+  gap: 0.45rem;
   flex-wrap: wrap;
 }
 
-.alias-cell__meta {
-  margin-top: 0.2rem;
-  font-size: 0.72rem;
+.alias-name {
+  font-weight: 600;
+  font-size: 0.88rem;
+  color: var(--text);
+  letter-spacing: -0.01em;
+}
+
+.alias-kind {
+  font-size: 0.74rem;
   color: var(--muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+}
+
+.alias-mode {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 0.72rem;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.alias-mode--auto {
+  color: var(--accent);
+}
+
+.alias-mode__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
+}
+
+.alias-why-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+  padding: 0.05rem 0.32rem;
+  font-size: 0.71rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.alias-why-btn:hover {
+  color: var(--text);
+  border-color: var(--accent);
+}
+
+.alias-score-popover {
+  margin: auto;
+  padding: 0.65rem 0.85rem;
+  max-width: 34ch;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 12px 32px rgb(0 0 0 / 0.35);
+  font-size: 0.8rem;
+  line-height: 1.45;
+  white-space: normal;
+}
+
+.alias-score-popover::backdrop {
+  background: rgb(0 0 0 / 0.25);
+}
+
+.alias-model {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  font-size: 0.82rem;
+  color: var(--text);
 }
 
 .target-stack {

@@ -911,15 +911,30 @@ async def test_ui_overview_settings_media_models_memory_e2e(tmp_path: Path) -> N
                     "!document.querySelector('input[aria-label=\"Select all managed models\"]')"
                 )
 
-                # Verify Add Alias dialog live status indicator and zero horizontal overflow on Aliases table
+                # Verify default 2-column Aliases table has zero horizontal overflow and hides row actions
+                await wait_until(
+                    "(() => { const w = document.querySelector('.aliases-table')?.closest('.table-wrapper'); "
+                    "if (!w) return false; "
+                    "const editBtn = Array.from(document.querySelectorAll('.aliases-table button')).find(b => (b.textContent || '').trim() === 'Edit'); "
+                    "return !editBtn && w.scrollWidth <= w.clientWidth + 1; })()"
+                )
+                # Toggle Aliases Manage mode to reveal 3-column edit table and verify actions fit without overflow
+                await eval_js(
+                    "document.querySelector('button[title=\"Manage aliases (edit, reset, delete)\"]')?.click()"
+                )
                 await wait_until(
                     "(() => { const w = document.querySelector('.aliases-edit-table')?.closest('.table-wrapper'); "
                     "if (!w) return false; "
-                    "const editBtn = document.querySelector('.aliases-edit-table button'); "
+                    "const editBtn = Array.from(document.querySelectorAll('.aliases-edit-table button')).find(b => (b.textContent || '').trim() === 'Edit'); "
                     "if (!editBtn) return w.scrollWidth <= w.clientWidth + 1; "
                     "return w.scrollWidth <= w.clientWidth + 1 && "
                     "editBtn.getBoundingClientRect().right <= w.getBoundingClientRect().right + 2; })()"
                 )
+                await eval_js(
+                    "document.querySelector('button[title=\"Manage aliases (edit, reset, delete)\"]')?.click()"
+                )
+                await wait_until("Boolean(document.querySelector('.aliases-table'))")
+                # Verify Add Alias dialog live status indicator
                 await eval_js(
                     "Array.from(document.querySelectorAll('button'))"
                     ".find(b => (b.textContent || '').includes('Add Alias')).click()"
