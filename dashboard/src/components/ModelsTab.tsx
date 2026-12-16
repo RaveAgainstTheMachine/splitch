@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useDialogLightDismiss } from "../utils/dialog";
-import { pathBasename, truncateMiddle } from "../utils/paths";
+import { parseModelDisplayMeta, pathBasename, truncateMiddle } from "../utils/paths";
 import {
   ChevronDown,
   ChevronRight,
@@ -895,12 +895,21 @@ export function ModelsTab({
           </div>
         )}
 
-        <div tabIndex={0} role="region" aria-labelledby={invCaptionId} className="table-wrapper">
-          <table className="data-table inventory-table">
+        <div tabIndex={0} role="region" aria-labelledby={invCaptionId} className="table-wrapper table-wrapper--fit">
+          <table className={`data-table inventory-table ${manageMode ? "inventory-table--manage" : ""}`}>
+            <colgroup>
+              {manageMode && <col className="col-inv-check" />}
+              <col className="col-inv-node" />
+              <col className="col-inv-model" />
+              <col className="col-inv-size" />
+              <col className="col-inv-status" />
+              {manageMode && <col className="col-inv-loc" />}
+              <col className="col-inv-action" />
+            </colgroup>
             <thead>
               <tr>
                 {manageMode && (
-                  <th scope="col" style={{ width: "2rem" }}>
+                  <th scope="col">
                     <input
                       type="checkbox"
                       aria-label="Select all managed models"
@@ -911,11 +920,10 @@ export function ModelsTab({
                   </th>
                 )}
                 <th scope="col">Node</th>
-                <th scope="col">Filename</th>
-                <th scope="col">Engine</th>
+                <th scope="col">Model</th>
                 <th scope="col">Size</th>
                 <th scope="col">Status</th>
-                <th scope="col">Location</th>
+                {manageMode && <th scope="col">Location</th>}
                 <th scope="col">Action</th>
               </tr>
             </thead>
@@ -980,29 +988,48 @@ export function ModelsTab({
                         <span className="node-tag">{inv.node_id}</span>
                       </th>
                       <td>
-                        <code className="code-truncate" title={f.filename}>
-                          {truncateMiddle(f.filename, 52)}
-                        </code>
-                        {caps.length > 0 && (
-                          <span className="repo-slice__badges" style={{ marginLeft: "0.4rem" }}>
-                            {caps.slice(0, 4).map((cap) => (
-                              <span
-                                key={cap}
-                                className={`pill ${
-                                  cap === "vision"
-                                    ? "pill--accent"
-                                    : cap === "uncen"
-                                      ? "pill--warn"
-                                      : cap === "image-gen" || cap === "video-gen"
-                                        ? "pill--ok"
-                                        : ""
-                                }`}
-                              >
-                                {cap}
-                              </span>
-                            ))}
-                          </span>
-                        )}
+                        {(() => {
+                          const parsed = parseModelDisplayMeta(f.filename);
+                          return (
+                            <div className="model-cell">
+                              <div className="model-cell__head">
+                                <span
+                                  className="model-cell__title"
+                                  title={`${f.filename}${f.managed ? ` — ${inv.storage_path}` : f.source_label ? ` — ${f.source_label}` : ""}`}
+                                >
+                                  {truncateMiddle(parsed.title, 48)}
+                                </span>
+                                {parsed.quant && (
+                                  <span className="model-cell__quant">{parsed.quant}</span>
+                                )}
+                              </div>
+                              <div className="model-cell__sub">
+                                <span className="model-cell__engine">{engineTag}</span>
+                                {caps.slice(0, 4).map((cap) => (
+                                  <span
+                                    key={cap}
+                                    className={`cap-tag ${
+                                      cap === "vision"
+                                        ? "cap-tag--accent"
+                                        : cap === "uncen"
+                                          ? "cap-tag--warn"
+                                          : cap === "image-gen" || cap === "video-gen"
+                                            ? "cap-tag--ok"
+                                            : ""
+                                    }`}
+                                  >
+                                    {cap}
+                                  </span>
+                                ))}
+                                {!manageMode && !f.managed && (
+                                  <span className="model-cell__source">
+                                    · {f.source_label || "External"}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })()}
                         {(f.shard_count ?? 1) > 1 && (() => {
                           const shardKey = `${inv.node_id}:${f.filename}`;
                           const shardsOpen = Boolean(expandedShards[shardKey]);
@@ -1063,37 +1090,42 @@ export function ModelsTab({
                           );
                         })()}
                       </td>
-                      <td>
-                        <span className="pill">{engineTag}</span>
-                      </td>
-                      <td>{f.size_gb} GB</td>
+                      <td className="model-cell__size">{f.size_gb} GB</td>
                       <td>
                         {engineModel ? (
                           <span
-                            className={`pill ${
-                              isLoaded ? "pill--ok" : isLoading ? "pill--accent" : ""
+                            className={`model-status ${
+                              isLoaded
+                                ? "model-status--loaded"
+                                : isLoading
+                                  ? "model-status--loading"
+                                  : "model-status--idle"
                             }`}
                           >
+                            <span className="model-status__dot" aria-hidden="true" />
                             {isLoading ? "Loading…" : isLoaded ? "Loaded" : "Unloaded"}
                           </span>
                         ) : (
                           <span
-                            className="pill"
+                            className="model-status model-status--idle"
                             title={
                               f.is_component
                                 ? "Sidecar/component file used by a parent model"
                                 : "File is on disk"
                             }
                           >
+                            <span className="model-status__dot" aria-hidden="true" />
                             {f.is_component ? "Component" : "On disk"}
                           </span>
                         )}
                       </td>
-                      <td className="muted">
-                        {f.managed
-                          ? inv.storage_path
-                          : f.source_label || "External (read-only)"}
-                      </td>
+                      {manageMode && (
+                        <td className="muted model-cell__loc" title={f.managed ? inv.storage_path : f.source_label || "External (read-only)"}>
+                          {f.managed
+                            ? inv.storage_path
+                            : f.source_label || "External (read-only)"}
+                        </td>
+                      )}
                       <td>
                         <div className="row-actions">
                           {engineModel && !f.is_component && (
@@ -1174,7 +1206,7 @@ export function ModelsTab({
               )}
               {filteredInventory.every((inv) => inv.files.length === 0) && (
                 <tr>
-                  <td colSpan={manageMode ? 8 : 7} className="muted empty-cell">
+                  <td colSpan={manageMode ? 7 : 5} className="muted empty-cell">
                     {inventoryLoading ? "Loading models…" : "No models on disk."}
                   </td>
                 </tr>

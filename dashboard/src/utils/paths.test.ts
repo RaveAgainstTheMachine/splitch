@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   formatModelDisplayName,
   isNonFirstShardModel,
+  parseModelDisplayMeta,
   pathBasename,
   trimPathSlashes,
   truncateMiddle
@@ -39,5 +40,28 @@ describe("paths utilities", () => {
     );
     expect(isNonFirstShardModel("Qwen3.8-Flash-Next-IQ2_XS-00001-of-00002")).toBe(false);
     expect(isNonFirstShardModel("Qwen3.8-Flash-Next-IQ2_XS-00002-of-00002")).toBe(true);
+  });
+
+  it("parses clean model titles and quantization labels from filenames", () => {
+    expect(parseModelDisplayMeta("Qwen3-Coder-30B-A3B-Instruct-UD-Q4_K_XL.gguf")).toEqual({
+      title: "Qwen3-Coder-30B-A3B-Instruct-UD",
+      quant: "Q4_K_XL",
+      raw: "Qwen3-Coder-30B-A3B-Instruct-UD-Q4_K_XL.gguf"
+    });
+    expect(parseModelDisplayMeta("Qwen3.8-Flash-Next-IQ2_XS-00001-of-00002.gguf")).toEqual({
+      title: "Qwen3.8-Flash-Next",
+      quant: "IQ2_XS",
+      raw: "Qwen3.8-Flash-Next-IQ2_XS-00001-of-00002.gguf"
+    });
+    expect(parseModelDisplayMeta("Qwen2.5-Coder-14B-Instruct-4bit")).toEqual({
+      title: "Qwen2.5-Coder-14B-Instruct",
+      quant: "4bit",
+      raw: "Qwen2.5-Coder-14B-Instruct-4bit"
+    });
+    expect(parseModelDisplayMeta("custom-model")).toEqual({
+      title: "custom-model",
+      quant: null,
+      raw: "custom-model"
+    });
   });
 });

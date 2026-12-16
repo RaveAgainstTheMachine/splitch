@@ -338,6 +338,43 @@ describe("ChatToolbar", () => {
     expect(onExportMarkdown).toHaveBeenCalledTimes(1);
     expect(onCloseToolbarMenu).toHaveBeenCalledTimes(1);
   });
+
+  it("opens Layout popover and dispatches layout mode and Compare callbacks", () => {
+    const onSetChatLayoutMode = vi.fn();
+    const onCompareModels = vi.fn();
+    const el = mount(
+      <ChatToolbar
+        {...makeToolbarProps({
+          chatLayout: "single",
+          onSetChatLayoutMode,
+          onCompareModels
+        })}
+      />
+    );
+
+    const layoutBtn = el.querySelector('button[aria-label="Chat layout"]') as HTMLButtonElement;
+    expect(layoutBtn).not.toBeNull();
+    expect(layoutBtn.getAttribute("aria-expanded")).toBe("false");
+    expect(el.querySelector('[aria-label="Chat layout menu"]')).toBeNull();
+
+    act(() => layoutBtn.click());
+    expect(layoutBtn.getAttribute("aria-expanded")).toBe("true");
+    const menu = el.querySelector('[aria-label="Chat layout menu"]')!;
+    expect(menu).not.toBeNull();
+
+    const splitItem = Array.from(menu.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Split")
+    ) as HTMLButtonElement;
+    act(() => splitItem.click());
+    expect(onSetChatLayoutMode).toHaveBeenCalledWith("split");
+
+    act(() => layoutBtn.click());
+    const compareItem = Array.from(
+      el.querySelector('[aria-label="Chat layout menu"]')!.querySelectorAll("button")
+    ).find((b) => b.textContent?.includes("Compare")) as HTMLButtonElement;
+    act(() => compareItem.click());
+    expect(onCompareModels).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("useChatStream", () => {

@@ -588,7 +588,6 @@ export function ChatComposer({
               className="composer-mode-group"
               role="group"
               aria-label="Agent Mode"
-              style={{ display: "inline-flex", gap: "0.2rem" }}
             >
               <button
                 type="button"

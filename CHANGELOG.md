@@ -3,6 +3,14 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.50.0] - 2026-12-16
+
+### Slim Left Icon Rail, Unboxed `Node Models`, Quiet Chat Chrome & Humanized Errors
+- **Slim Left Icon Rail (`dashboard/src/App.tsx`, `dashboard/src/styles/base.css`, `tests/test_ui_e2e.py`):** Moved primary navigation from the horizontal top bar into a `52px` vertical icon rail separating daily workspaces (`Agent Chat`, `Media Studio`) from cluster management (`Overview`, `Models & Aliases`, `MCP Servers`, `Skills Library`) with `Lock` and `Settings` anchored at the bottom.
+- **Unboxed `Node Models` & Parsed Model Titles (`dashboard/src/components/ModelsTab.tsx`, `dashboard/src/utils/paths.ts`, `dashboard/src/styles/panels.css`):** Added `parseModelDisplayMeta()` for clean model titles and quant suffixes, collapsed `Node Models` to 5 default columns (`Node | Model | Size | Status | Action`) hiding `Location` until `Manage` is toggled, moved engine/capabilities into a quiet borderless subline, and replaced boxed status pills with dot+text indicators.
+- **Agent Chat Chrome Reduction (`dashboard/src/components/chat/ChatToolbar.tsx`, `dashboard/src/components/chat/ChatComposer.tsx`, `dashboard/src/styles/chat.css`):** Collapsed `Single | Split | Tile` and `Compare` into a single `Layout` popover with active indicators, unboxed toolbar capability tags, and converted idle composer chips to borderless ghost controls.
+- **Humanized Error Banner (`dashboard/src/components/ErrorBanner.tsx`, `dashboard/src/App.tsx`, `dashboard/src/styles/base.css`):** Added `humanizeErrorMessage()` and `<ErrorBanner>` translating raw upstream JSON errors (`mmproj`, OOM/VRAM, connection, auth) into plain-English summaries with actionable hints, collapsible raw `Details`, and a dismiss button.
+
 ## [0.49.0] - 2026-12-16
 
 ### Aliases UI Redesign & Anti-Badge-Soup Hierarchy

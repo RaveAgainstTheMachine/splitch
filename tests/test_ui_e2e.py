@@ -542,12 +542,14 @@ async def test_ui_confirm_delete_trash_bulk_and_pin_e2e(tmp_path: Path) -> None:
                     "document.querySelector('.chat-pin-btn').getAttribute('aria-pressed') === 'true'"
                 )
 
-                # 5b. Verify unified single topbar (< 12% viewport height) & collapsible/resizable sidebar
+                # 5b. Verify slim topbar (<= 56px) + slim left icon rail (<= 56px, vertical tablist)
                 topbar_ok = await eval_js(
                     "(() => {"
                     "  const tb = document.querySelector('.topbar');"
-                    "  const tl = document.querySelector('.topbar [role=\"tablist\"]');"
-                    "  return Boolean(tb && tl && tb.contains(tl) && tb.getBoundingClientRect().height <= 56);"
+                    "  const rail = document.querySelector('.nav-rail');"
+                    "  const tl = document.querySelector('.nav-rail [role=\"tablist\"][aria-orientation=\"vertical\"]');"
+                    "  return Boolean(tb && rail && tl && rail.contains(tl) && "
+                    "    tb.getBoundingClientRect().height <= 56 && rail.getBoundingClientRect().width <= 56);"
                     "})()"
                 )
                 assert topbar_ok is True
@@ -837,8 +839,20 @@ async def test_ui_overview_settings_media_models_memory_e2e(tmp_path: Path) -> N
                     raise AssertionError(f"{exc} (actual inventory={actual[:300]!r})") from exc
 
                 await wait_until(
-                    "Array.from(document.querySelectorAll('.inventory-table .pill')).some(p => p.textContent.trim() === 'vision') && "
-                    "Array.from(document.querySelectorAll('.inventory-table .pill')).some(p => p.textContent.trim() === 'moe')"
+                    "Array.from(document.querySelectorAll('.inventory-table .cap-tag')).some(p => p.textContent.trim() === 'vision') && "
+                    "Array.from(document.querySelectorAll('.inventory-table .cap-tag')).some(p => p.textContent.trim() === 'moe')"
+                )
+                # Default Node Models table is 5 columns (Location hidden) with zero horizontal overflow
+                await wait_until(
+                    "(() => { const t = document.querySelector('.inventory-table'); "
+                    "const w = t?.closest('.table-wrapper'); "
+                    "if (!t || !w) return false; "
+                    "const headers = Array.from(t.querySelectorAll('thead th')).map(th => th.textContent.trim()); "
+                    "return !headers.includes('Location') && w.scrollWidth <= w.clientWidth + 1; })()"
+                )
+                # Verify slim left icon rail is present
+                assert await eval_js(
+                    "Boolean(document.querySelector('.nav-rail [role=\"tablist\"][aria-orientation=\"vertical\"]'))"
                 )
                 # Expand split-model shard disclosure and verify shard filename + total footer
                 await eval_js("document.querySelector('.inventory-table .shard-toggle')?.click()")
@@ -861,7 +875,8 @@ async def test_ui_overview_settings_media_models_memory_e2e(tmp_path: Path) -> N
                     ".find(b => b.hasAttribute('aria-pressed') && (b.textContent || '').includes('Manage')).click()"
                 )
                 await wait_until(
-                    "Boolean(document.querySelector('input[aria-label=\"Select all managed models\"]'))"
+                    "Boolean(document.querySelector('input[aria-label=\"Select all managed models\"]')) && "
+                    "Array.from(document.querySelectorAll('.inventory-table thead th')).some(th => th.textContent.trim() === 'Location')"
                 )
 
                 await eval_js(
@@ -1059,11 +1074,13 @@ async def test_ui_overview_settings_media_models_memory_e2e(tmp_path: Path) -> N
                 await eval_js("document.querySelector('dialog[open] button[aria-label=\"Close\"]')?.click() || document.querySelector('dialog[open]')?.close()")
                 await wait_until("!document.querySelector('dialog[open]')")
 
-                # Test Independent Multi-Pane Chat (Single | Split | Tile + Broadcast) WITHOUT active swarm
-                await wait_until("Boolean(document.querySelector('.chat-layout-group'))")
+                # Test Independent Multi-Pane Chat (Layout popover: Single | Split | Tile + Broadcast) WITHOUT active swarm
+                await wait_until("Boolean(document.querySelector('button[aria-label=\"Chat layout\"]'))")
+                await eval_js("document.querySelector('button[aria-label=\"Chat layout\"]').click()")
+                await wait_until("Boolean(document.querySelector('[aria-label=\"Chat layout menu\"]'))")
                 await eval_js(
-                    "Array.from(document.querySelectorAll('.chat-layout-group button'))"
-                    ".find(b => (b.textContent || '').trim() === 'Split').click()"
+                    "Array.from(document.querySelectorAll('[aria-label=\"Chat layout menu\"] button'))"
+                    ".find(b => (b.textContent || '').includes('Split')).click()"
                 )
                 await wait_until(
                     "Boolean(document.querySelector('.chat-multi-split')) && "
@@ -1077,9 +1094,11 @@ async def test_ui_overview_settings_media_models_memory_e2e(tmp_path: Path) -> N
                 await wait_until(
                     "document.querySelector('select[aria-label=\"Pane role\"]')?.value === 'reviewer'"
                 )
+                await eval_js("document.querySelector('button[aria-label=\"Chat layout\"]').click()")
+                await wait_until("Boolean(document.querySelector('[aria-label=\"Chat layout menu\"]'))")
                 await eval_js(
-                    "Array.from(document.querySelectorAll('.chat-layout-group button'))"
-                    ".find(b => (b.textContent || '').trim() === 'Tile').click()"
+                    "Array.from(document.querySelectorAll('[aria-label=\"Chat layout menu\"] button'))"
+                    ".find(b => (b.textContent || '').includes('Tile')).click()"
                 )
                 await wait_until(
                     "Boolean(document.querySelector('.chat-multi-tile')) && "
@@ -1093,9 +1112,11 @@ async def test_ui_overview_settings_media_models_memory_e2e(tmp_path: Path) -> N
                     "Array.from(document.querySelectorAll('button'))"
                     ".find(b => (b.textContent || '').includes('Broadcast'))?.getAttribute('aria-pressed') === 'true'"
                 )
+                await eval_js("document.querySelector('button[aria-label=\"Chat layout\"]').click()")
+                await wait_until("Boolean(document.querySelector('[aria-label=\"Chat layout menu\"]'))")
                 await eval_js(
-                    "Array.from(document.querySelectorAll('.chat-layout-group button'))"
-                    ".find(b => (b.textContent || '').trim() === 'Single').click()"
+                    "Array.from(document.querySelectorAll('[aria-label=\"Chat layout menu\"] button'))"
+                    ".find(b => (b.textContent || '').includes('Single')).click()"
                 )
                 await wait_until("!document.querySelector('.chat-pane-card')")
 
@@ -1424,13 +1445,14 @@ async def test_ui_swarm_artifacts_composer_and_rules_e2e(tmp_path: Path) -> None
                     "Array.from(document.querySelectorAll('.swarm-layout-group button'))"
                     ".find(b => (b.textContent || '').trim() === 'Single').click()"
                 )
+                await eval_js("document.querySelector('button[aria-label=\"Chat layout\"]').click()")
                 await wait_until(
-                    "Boolean(Array.from(document.querySelectorAll('.chat-toolbar button'))"
-                    ".find(b => (b.textContent || '').trim() === 'Compare'))"
+                    "Boolean(Array.from(document.querySelectorAll('[aria-label=\"Chat layout menu\"] button'))"
+                    ".find(b => (b.textContent || '').includes('Compare')))"
                 )
                 await eval_js(
-                    "Array.from(document.querySelectorAll('.chat-toolbar button'))"
-                    ".find(b => (b.textContent || '').trim() === 'Compare').click()"
+                    "Array.from(document.querySelectorAll('[aria-label=\"Chat layout menu\"] button'))"
+                    ".find(b => (b.textContent || '').includes('Compare')).click()"
                 )
                 await wait_until(
                     "Boolean(document.querySelector('.chat-multi-split')) && "

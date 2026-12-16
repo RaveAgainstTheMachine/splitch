@@ -1314,6 +1314,172 @@ dialog h2 {
   padding: 1rem 0.65rem;
 }
 
+.inventory-table {
+  table-layout: fixed;
+  width: 100%;
+}
+
+.col-inv-check {
+  width: 2.25rem;
+}
+
+.col-inv-node {
+  width: 4.5rem;
+}
+
+.col-inv-model {
+  width: auto;
+}
+
+.col-inv-size {
+  width: 5.5rem;
+}
+
+.col-inv-status {
+  width: 6.5rem;
+}
+
+.col-inv-loc {
+  width: 13rem;
+}
+
+.col-inv-action {
+  width: 6.5rem;
+}
+
+.inventory-table--manage .col-inv-action {
+  width: 14.5rem;
+}
+
+.model-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 0.22rem;
+  min-inline-size: 0;
+}
+
+.model-cell__head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.45rem;
+  min-inline-size: 0;
+}
+
+.model-cell__title {
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.model-cell__quant {
+  flex-shrink: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+
+.model-cell__sub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+
+.model-cell__engine {
+  color: var(--muted);
+}
+
+.model-cell__source {
+  color: var(--muted);
+  opacity: 0.85;
+}
+
+.model-cell__size {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.model-cell__loc {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.76rem;
+}
+
+.cap-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.1rem 0.36rem;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--surface-2) 80%, transparent);
+  color: var(--muted);
+  font-size: 0.69rem;
+  font-weight: 500;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
+.cap-tag--accent {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+}
+
+.cap-tag--warn {
+  background: color-mix(in srgb, var(--warn) 14%, transparent);
+  color: var(--warn);
+}
+
+.cap-tag--ok {
+  background: color-mix(in srgb, var(--ok) 14%, transparent);
+  color: var(--ok);
+}
+
+.model-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.76rem;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.model-status__dot {
+  inline-size: 6px;
+  block-size: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
+}
+
+.model-status--loaded {
+  color: var(--ok);
+}
+
+.model-status--loading {
+  color: var(--accent);
+}
+
+.model-status--idle {
+  color: var(--muted);
+}
+
+.model-status--idle .model-status__dot {
+  opacity: 0.45;
+}
+
+.model-row__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+  min-inline-size: 0;
+}
+
 @container (width < 640px) {
   .data-table,
   .data-table thead,
@@ -1353,9 +1519,9 @@ dialog h2 {
   }
 
   .inventory-table {
-    --label-2: "Filename";
+    --label-2: "Model";
     --label-3: "Size";
-    --label-4: "Location";
+    --label-4: "Status";
     --label-5: "Action";
   }
 

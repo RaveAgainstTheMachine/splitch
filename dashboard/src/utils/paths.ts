@@ -26,3 +26,24 @@ export function isNonFirstShardModel(id: string): boolean {
 export function formatModelDisplayName(id: string): string {
   return id.replace(SHARD_SUFFIX_RE, "$1");
 }
+
+export interface ParsedModelLabel {
+  title: string;
+  quant: string | null;
+  raw: string;
+}
+
+const QUANT_RE =
+  /(?:^|[-_.])((?:I?Q[1-8]_[A-Z0-9_]+|F16|F32|BF16|FP16|FP8|MXFP4|TQ[12]_[0-9]|[23468]bit))$/i;
+
+export function parseModelDisplayMeta(filename: string): ParsedModelLabel {
+  const raw = filename;
+  const cleaned = formatModelDisplayName(filename).replace(/\.(gguf|strata|safetensors)$/i, "");
+  const m = QUANT_RE.exec(cleaned);
+  if (m) {
+    const quant = m[1];
+    const title = cleaned.slice(0, cleaned.length - m[0].length) || cleaned;
+    return { title, quant, raw };
+  }
+  return { title: cleaned, quant: null, raw };
+}

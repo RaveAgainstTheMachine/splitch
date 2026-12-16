@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { ChatTab } from "./components/ChatTab";
 import { ConfirmDialog, type ConfirmState } from "./components/ConfirmDialog";
+import { ErrorBanner } from "./components/ErrorBanner";
 import type { SettingsTabId } from "./components/SettingsDialog";
 import { truncateMiddle } from "./utils/paths";
 
@@ -490,55 +491,15 @@ export default function App() {
     <div className={`shell ${activeTab === "chat" ? "shell--ide" : ""}`}>
       <header className="topbar">
         <div className="brand">
-          <SplitchLogo size={26} />
+          <SplitchLogo size={24} />
           <h1>
             <SplitchWordmark />
           </h1>
           {snapshot?.version && (
-            <span className="pill" title={`Running Splitch v${snapshot.version}`}>
+            <span className="brand__version" title={`Running Splitch v${snapshot.version}`}>
               v{snapshot.version}
             </span>
           )}
-        </div>
-
-        <div
-          className="tablist topbar__tabs"
-          role="tablist"
-          aria-label="Splitch workspace sections"
-          {...({ focusgroup: "tablist nomemory" } as Record<string, string>)}
-        >
-          {(
-            [
-              { id: "chat", label: "Agent Chat", icon: MessageSquare, dividerAfter: false },
-              { id: "media", label: "Media Studio", icon: Sparkles, dividerAfter: true },
-              { id: "overview", label: "Overview", icon: Activity, dividerAfter: false },
-              { id: "models", label: "Models & Aliases", icon: Layers, dividerAfter: false },
-              { id: "mcp", label: "MCP Servers", icon: Wrench, dividerAfter: false },
-              { id: "skills", label: "Skills Library", icon: BookOpen, dividerAfter: false }
-            ] as const
-          ).map(({ id, label, icon: Icon, dividerAfter }) => {
-            const selected = activeTab === id;
-            return (
-              <button
-                key={id}
-                ref={(el) => {
-                  tabRefs.current[id] = el;
-                }}
-                type="button"
-                role="tab"
-                id={tabIds[id]}
-                className={dividerAfter ? "tab--divider-after" : undefined}
-                aria-selected={selected}
-                tabIndex={selected ? 0 : -1}
-                {...(selected ? ({ focusgroupstart: "" } as Record<string, string>) : {})}
-                onClick={() => selectTab(id)}
-                onKeyDown={(e) => handleTabKeyDown(e, id)}
-              >
-                <Icon size={13} aria-hidden="true" />
-                <span>{label}</span>
-              </button>
-            );
-          })}
         </div>
 
         <div className="topbar__meta">
@@ -580,36 +541,84 @@ export default function App() {
               </span>
             )}
           </button>
-          {authStatus.auth_required && authStatus.authenticated && (
-            <button
-              type="button"
-              className="btn btn--ghost topbar__icon-btn"
-              onClick={() => void logoutSession()}
-              title="Lock session (log out)"
-              aria-label="Lock session"
-            >
-              <Lock size={14} aria-hidden="true" />
-            </button>
-          )}
-          <button
-            type="button"
-            className="btn btn--ghost topbar__icon-btn"
-            onClick={() => openSettings("clients")}
-            aria-label="Settings"
-            title="Settings"
-          >
-            <Settings size={15} aria-hidden="true" />
-          </button>
         </div>
       </header>
 
-      {errorMsg && (
-        <div role="alert" className="banner banner--error">
-          {errorMsg}
-        </div>
-      )}
+      <div className="shell-body">
+        <aside className="nav-rail" aria-label="Primary navigation">
+          <div
+            className="tablist nav-rail__tabs"
+            role="tablist"
+            aria-label="Splitch workspace sections"
+            aria-orientation="vertical"
+            {...({ focusgroup: "tablist nomemory" } as Record<string, string>)}
+          >
+            {(
+              [
+                { id: "chat", label: "Agent Chat", icon: MessageSquare, dividerAfter: false },
+                { id: "media", label: "Media Studio", icon: Sparkles, dividerAfter: true },
+                { id: "overview", label: "Overview", icon: Activity, dividerAfter: false },
+                { id: "models", label: "Models & Aliases", icon: Layers, dividerAfter: false },
+                { id: "mcp", label: "MCP Servers", icon: Wrench, dividerAfter: false },
+                { id: "skills", label: "Skills Library", icon: BookOpen, dividerAfter: false }
+              ] as const
+            ).map(({ id, label, icon: Icon, dividerAfter }) => {
+              const selected = activeTab === id;
+              return (
+                <Fragment key={id}>
+                  <button
+                    ref={(el) => {
+                      tabRefs.current[id] = el;
+                    }}
+                    type="button"
+                    role="tab"
+                    id={tabIds[id]}
+                    className="nav-rail__btn"
+                    aria-selected={selected}
+                    aria-label={label}
+                    title={label}
+                    tabIndex={selected ? 0 : -1}
+                    {...(selected ? ({ focusgroupstart: "" } as Record<string, string>) : {})}
+                    onClick={() => selectTab(id)}
+                    onKeyDown={(e) => handleTabKeyDown(e, id)}
+                  >
+                    <Icon size={17} aria-hidden="true" />
+                    <span className="visually-hidden">{label}</span>
+                  </button>
+                  {dividerAfter && <span className="nav-rail__sep" aria-hidden="true" />}
+                </Fragment>
+              );
+            })}
+          </div>
 
-      <div className="tabs">
+          <div className="nav-rail__footer">
+            {authStatus.auth_required && authStatus.authenticated && (
+              <button
+                type="button"
+                className="nav-rail__btn"
+                onClick={() => void logoutSession()}
+                title="Lock session (log out)"
+                aria-label="Lock session"
+              >
+                <Lock size={16} aria-hidden="true" />
+              </button>
+            )}
+            <button
+              type="button"
+              className="nav-rail__btn"
+              onClick={() => openSettings("clients")}
+              aria-label="Settings"
+              title="Settings"
+            >
+              <Settings size={17} aria-hidden="true" />
+            </button>
+          </div>
+        </aside>
+
+        <main className="shell-main">
+          {errorMsg && <ErrorBanner message={errorMsg} onDismiss={() => setErrorMsg(null)} />}
+
+          <div className="tabs">
         <div className="tabpanels-stage">
           <div
             ref={(el) => {
@@ -1055,6 +1064,8 @@ export default function App() {
           </div>
         </div>
       </div>
+        </main>
+      </div>
 
       <Suspense fallback={null}>
         <SettingsDialog
@@ -1329,13 +1340,18 @@ function NodeCard({
                 const key = `${node.node_id}:${m.id}:${action}`;
                 return (
                   <li key={m.id} className="model-row">
-                    <div>
-                      <code>{m.id}</code>
-                      <span className={`pill ${isLoaded ? "pill--ok" : ""}`}>{m.status}</span>
+                    <div className="model-row__meta">
+                      <span className="alias-model" title={m.id}>
+                        {truncateMiddle(m.id, 38)}
+                      </span>
+                      <span className={`model-status ${isLoaded ? "model-status--loaded" : "model-status--idle"}`}>
+                        <span className="model-status__dot" aria-hidden="true" />
+                        {m.status}
+                      </span>
                       {(m.capabilities ?? []).slice(0, 3).map((cap) => (
                         <span
                           key={cap}
-                          className={`pill ${cap === "vision" ? "pill--accent" : cap === "uncen" ? "pill--warn" : ""}`}
+                          className={`cap-tag ${cap === "vision" ? "cap-tag--accent" : cap === "uncen" ? "cap-tag--warn" : ""}`}
                         >
                           {cap}
                         </span>

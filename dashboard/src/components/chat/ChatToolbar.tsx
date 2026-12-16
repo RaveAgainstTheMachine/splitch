@@ -1,3 +1,4 @@
+import { useState } from "react";
 import {
   Columns2,
   Cpu,
@@ -104,6 +105,9 @@ export function ChatToolbar({
   hasMessages,
   onExportMarkdown
 }: ChatToolbarProps) {
+  const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
+  const controlsActive = effectiveConfig.swarm_enabled || effectiveConfig.auto_approve;
+
   return (
     <header className="chat-toolbar">
       <div className="chat-toolbar__group">
@@ -142,7 +146,10 @@ export function ChatToolbar({
             {(modelOptions.find((o) => o.value === effectiveConfig.model)?.capabilities ?? [])
               .slice(0, 3)
               .map((cap) => (
-                <span key={cap} className={`pill ${cap === "uncen" ? "pill--warn" : ""}`}>
+                <span
+                  key={cap}
+                  className={`cap-tag ${cap === "vision" ? "cap-tag--accent" : cap === "uncen" ? "cap-tag--warn" : ""}`}
+                >
                   {cap}
                 </span>
               ))}
@@ -186,40 +193,73 @@ export function ChatToolbar({
       </div>
 
       <div className="chat-toolbar__group chat-toolbar__toggles">
-        <div className="chat-layout-group" role="group" aria-label="Chat pane layout">
-          {(["single", "split", "tile"] as const).map((mode) => (
-            <button
-              key={mode}
-              type="button"
-              className={`btn btn--sm ${chatLayout === mode ? "btn--accent" : "btn--ghost"}`}
-              onClick={() => onSetChatLayoutMode(mode)}
-              aria-pressed={chatLayout === mode}
-              title={
-                mode === "single"
-                  ? "Single chat pane"
-                  : mode === "split"
-                    ? "Split 2 independent chats side-by-side"
-                    : "Tile up to 4 independent chats"
-              }
-            >
-              {mode === "split" && <Columns2 size={12} aria-hidden="true" />}
-              {mode === "tile" && <LayoutGrid size={12} aria-hidden="true" />}
-              {mode === "single" ? "Single" : mode === "split" ? "Split" : "Tile"}
-            </button>
-          ))}
-        </div>
-
-        {modelOptions.length >= 2 && (
+        <div className="chat-toolbar__controls-anchor">
           <button
             type="button"
-            className="btn btn--sm btn--ghost"
-            onClick={onCompareModels}
-            title="Compare 2 models side-by-side with Broadcast"
+            className={`btn btn--sm ${layoutMenuOpen || chatLayout !== "single" ? "btn--accent" : "btn--ghost"}`}
+            aria-expanded={layoutMenuOpen}
+            aria-label="Chat layout"
+            title="Switch pane layout or compare 2 models"
+            onClick={() => setLayoutMenuOpen((v) => !v)}
           >
-            <GitCompareArrows size={12} aria-hidden="true" />
-            Compare
+            {chatLayout === "split" ? (
+              <Columns2 size={13} aria-hidden="true" />
+            ) : (
+              <LayoutGrid size={13} aria-hidden="true" />
+            )}
+            <span>{chatLayout === "single" ? "Layout" : chatLayout === "split" ? "Split" : "Tile"}</span>
+            {chatLayout !== "single" && <span className="toolbar-dot" aria-hidden="true" />}
           </button>
-        )}
+
+          {layoutMenuOpen && (
+            <div className="chat-toolbar__popover" role="menu" aria-label="Chat layout menu">
+              {(["single", "split", "tile"] as const).map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={chatLayout === mode}
+                  className={`btn btn--sm chat-layout-popover__item ${chatLayout === mode ? "btn--accent" : "btn--ghost"}`}
+                  onClick={() => {
+                    onSetChatLayoutMode(mode);
+                    setLayoutMenuOpen(false);
+                  }}
+                >
+                  {mode === "split" ? (
+                    <Columns2 size={13} aria-hidden="true" />
+                  ) : (
+                    <LayoutGrid size={13} aria-hidden="true" />
+                  )}
+                  <span>
+                    {mode === "single"
+                      ? "Single pane"
+                      : mode === "split"
+                        ? "Split (2 panes)"
+                        : "Tile (up to 4 panes)"}
+                  </span>
+                </button>
+              ))}
+              {modelOptions.length >= 2 && (
+                <>
+                  <span className="chat-layout-popover__sep" aria-hidden="true" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="btn btn--sm btn--ghost chat-layout-popover__item"
+                    onClick={() => {
+                      onCompareModels();
+                      setLayoutMenuOpen(false);
+                    }}
+                    title="Compare 2 models side-by-side with Broadcast"
+                  >
+                    <GitCompareArrows size={13} aria-hidden="true" />
+                    <span>Compare 2 Models</span>
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+        </div>
 
         {chatLayout !== "single" && (
           <button
@@ -314,6 +354,7 @@ export function ChatToolbar({
           >
             <SlidersHorizontal size={13} aria-hidden="true" />
             <span>Controls</span>
+            {controlsActive && <span className="toolbar-dot" aria-hidden="true" />}
           </button>
 
           {toolbarMenuOpen && (
