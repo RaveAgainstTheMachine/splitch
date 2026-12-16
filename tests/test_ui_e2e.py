@@ -967,6 +967,31 @@ async def test_ui_overview_settings_media_models_memory_e2e(tmp_path: Path) -> N
                 await eval_js("document.querySelector('dialog[open]')?.close()")
                 await wait_until("!document.querySelector('dialog[open]')")
 
+                # Verify sticky left icon rail & Return-to-Top button when scrolled down
+                await eval_js("""(() => {
+                    const pad = document.createElement('div');
+                    pad.id = 'e2e-scroll-spacer';
+                    pad.style.height = '1800px';
+                    document.querySelector('.shell-main')?.appendChild(pad);
+                    window.scrollTo(0, 800);
+                    window.dispatchEvent(new Event('scroll'));
+                })()""")
+                await wait_until("Boolean(document.querySelector('button.scroll-to-top'))")
+                rail_locked = await eval_js("""(() => {
+                    const rail = document.querySelector('.nav-rail');
+                    const settingsBtn = document.querySelector('.nav-rail button[aria-label="Settings"]');
+                    if (!rail || !settingsBtn) return false;
+                    const rr = rail.getBoundingClientRect();
+                    const sr = settingsBtn.getBoundingClientRect();
+                    return rr.top >= 40 && rr.top <= 56 && sr.bottom <= window.innerHeight + 1;
+                })()""")
+                assert rail_locked is True
+                await eval_js("document.querySelector('button.scroll-to-top').click()")
+                await wait_until("window.scrollY < 5")
+                await eval_js("document.getElementById('e2e-scroll-spacer')?.remove()")
+                await eval_js("document.querySelector('dialog[open]')?.close()")
+                await wait_until("!document.querySelector('dialog[open]')")
+
                 # Switch back to Agent Chat, open Context & Memory -> Long-Term Memory, create/promote/delete
                 await eval_js(
                     "Array.from(document.querySelectorAll('[role=\"tab\"]'))"

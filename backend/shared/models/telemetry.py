@@ -309,6 +309,7 @@ class PullModelRequest(BaseModel):
     filename: str = ""
     format: Literal["gguf", "mlx", "strata"] = "gguf"
     shard_files: list[str] = Field(default_factory=list)
+    mmproj_filename: str = ""
 
 
 class HfRepoResult(BaseModel):
@@ -343,6 +344,8 @@ class HfGgufFile(BaseModel):
     shard_count: int = 1
     shard_files: list[str] = Field(default_factory=list)
     shards: list[ModelShardInfo] = Field(default_factory=list)
+    mmproj_filename: str | None = None
+    mmproj_size_gb: float | None = None
 
 
 class HfRepoDetails(BaseModel):

@@ -124,17 +124,23 @@ def scan_local_ggufs(storage_path: str, extra_model_dirs: list[str]) -> list[Loc
     seen_paths: set[str] = set()
     primary_root = Path(storage_path)
     if primary_root.exists():
-        for pat in ("*.gguf", "*.strata"):
-            for entry in sorted(primary_root.glob(pat)):
-                if not entry.is_file():
-                    continue
-                try:
-                    size_gb = round(entry.stat().st_size / (1024**3), 2)
-                except OSError:
-                    continue
-                resolved = str(entry.resolve())
-                seen_paths.add(resolved)
-                raw_entries.append((entry, size_gb, True))
+        scan_roots = [primary_root]
+        with contextlib.suppress(OSError):
+            for sub in sorted(primary_root.iterdir()):
+                if sub.is_dir() and sub.name != "mlx" and not sub.name.startswith("."):
+                    scan_roots.append(sub)
+        for sroot in scan_roots:
+            for pat in ("*.gguf", "*.strata"):
+                for entry in sorted(sroot.glob(pat)):
+                    if not entry.is_file():
+                        continue
+                    try:
+                        size_gb = round(entry.stat().st_size / (1024**3), 2)
+                    except OSError:
+                        continue
+                    resolved = str(entry.resolve())
+                    seen_paths.add(resolved)
+                    raw_entries.append((entry, size_gb, True))
 
     for extra in extra_model_dirs:
         root = Path(extra)
@@ -274,6 +280,13 @@ def _dir_mtime_sig(storage_path: str, extra_model_dirs: list[str]) -> tuple[int,
             sig.append(os.stat(raw).st_mtime_ns)
         except OSError:
             sig.append(0)
+    with contextlib.suppress(OSError):
+        p = Path(storage_path)
+        if p.is_dir():
+            for sub in sorted(p.iterdir()):
+                if sub.is_dir() and sub.name != "mlx" and not sub.name.startswith("."):
+                    with contextlib.suppress(OSError):
+                        sig.append(sub.stat().st_mtime_ns)
     return tuple(sig)
 
 

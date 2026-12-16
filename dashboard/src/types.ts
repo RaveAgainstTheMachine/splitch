@@ -291,6 +291,8 @@ export interface HfGgufFile {
   shard_count?: number;
   shard_files?: string[];
   shards?: ModelShardInfo[];
+  mmproj_filename?: string | null;
+  mmproj_size_gb?: number | null;
 }
 
 export interface HfRepoDetails {

@@ -460,6 +460,10 @@ code {
 }
 
 .nav-rail {
+  position: sticky;
+  inset-block-start: 48px;
+  block-size: calc(100dvh - 48px);
+  align-self: flex-start;
   inline-size: 52px;
   flex-shrink: 0;
   display: flex;
@@ -551,6 +555,8 @@ code {
   }
 
   .nav-rail {
+    position: sticky;
+    inset-block-start: 48px;
     inline-size: 100%;
     block-size: auto;
     flex-direction: row;
@@ -575,6 +581,39 @@ code {
     inline-size: auto;
     border-inline-start: 0;
     border-block-end: 2px solid var(--accent);
+  }
+}
+
+.scroll-to-top {
+  position: fixed;
+  inset-block-end: 1.25rem;
+  inset-inline-end: 1.35rem;
+  z-index: 30;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  block-size: 2rem;
+  padding: 0 0.7rem;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.28);
+  transition: border-color 0.15s ease, color 0.15s ease, transform 0.15s ease;
+}
+
+.scroll-to-top:hover,
+.scroll-to-top:focus-visible {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .scroll-to-top:hover {
+    transform: translateY(-1px);
   }
 }
 

@@ -3,6 +3,17 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.51.0] - 2026-12-16
+
+### Auto-`mmproj` Vision Pairing, Sticky Icon Rail & Return-to-Top
+- **Automatic Companion `mmproj` Download & Pairing (`backend/router/models_api.py`, `backend/agent/downloads.py`, `backend/agent/model_files.py`, `backend/agent/main.py`, `dashboard/src/components/models/HfCatalogPane.tsx`, `dashboard/src/components/ModelsTab.tsx`):**
+  - HF GGUF file listings now detect and attach the best companion `mmproj*.gguf` from the same repo (preferring stem token match + `BF16` -> `F16` -> `Q8_0` -> `F32`) and surface `+ mmproj (X.XX GB)` inline.
+  - `POST /api/models/pull` auto-populates `mmproj_filename` when omitted, and `run_hf_download()` stores vision GGUFs + companion `mmproj` inside a dedicated per-model subdirectory (`<storage>/<model-stem>/`) so `llama-server --models-dir` natively auto-pairs them without filename collisions or false `vision` tags on flat text models.
+  - `scan_local_ggufs()`, `_dir_mtime_sig()`, and `_delete_single_model_file()` support 1-level managed subdirectories and cleanly remove companion `mmproj*.gguf` + empty subdirectories on delete.
+- **Sticky Locked Icon Rail & Return-to-Top (`dashboard/src/styles/base.css`, `dashboard/src/components/ScrollToTopButton.tsx`, `dashboard/src/App.tsx`, `tests/test_ui_e2e.py`):**
+  - Locked `.nav-rail` (all tab icons + `Lock` and `Settings`) to the viewport with `position: sticky` across all tabs.
+  - Added `<ScrollToTopButton>` on all scrollable pages (`Overview`, `Models & Aliases`, `MCP Servers`, `Skills Library`, `Media Studio`) when scrolled past `360px`.
+
 ## [0.50.0] - 2026-12-16
 
 ### Slim Left Icon Rail, Unboxed `Node Models`, Quiet Chat Chrome & Humanized Errors

@@ -104,7 +104,8 @@ export interface HfCatalogPaneProps {
     filename: string,
     nodeId: string,
     format: "gguf" | "mlx",
-    shardFiles?: string[]
+    shardFiles?: string[],
+    mmprojFilename?: string | null
   ) => void | Promise<void>;
 }
 
@@ -723,7 +724,8 @@ export function HfCatalogPane({
                                               f.quant === "MLX" || searchFormat === "mlx"
                                                 ? "mlx"
                                                 : "gguf",
-                                              f.shard_files
+                                              f.shard_files,
+                                              f.mmproj_filename
                                             )
                                           }
                                         >
@@ -767,6 +769,15 @@ export function HfCatalogPane({
                                             <span>{stem}</span>
                                             {ext}
                                           </code>
+                                          {f.mmproj_filename && (
+                                            <span
+                                              className="cap-tag cap-tag--accent"
+                                              title={`Auto-downloads companion vision projector: ${f.mmproj_filename}`}
+                                            >
+                                              + mmproj
+                                              {f.mmproj_size_gb ? ` (${f.mmproj_size_gb.toFixed(2)} GB)` : ""}
+                                            </span>
+                                          )}
                                         </div>
 
                                         <div className="gguf-slice__right">

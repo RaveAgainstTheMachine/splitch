@@ -974,3 +974,193 @@ def test_get_models_downloads_and_shard_sizes(
         agent_mod.state.downloads.clear()
 
 
+def test_select_companion_mmproj_and_gguf_file_list(tmp_path: Path) -> None:
+    from backend.router.config import SplitchConfig
+    from backend.router.models_api import _build_gguf_file_list, _select_companion_mmproj
+    from backend.router.telemetry import ClusterState
+
+    mmprojs = [
+        ("mmproj-Q8_0.gguf", 500_000_000),
+        ("mmproj-F16.gguf", 900_000_000),
+        ("mmproj-BF16.gguf", 950_000_000),
+    ]
+    picked = _select_companion_mmproj("Qwen2.5-VL-7B-Instruct-Q4_K_M.gguf", mmprojs)
+    assert picked is not None and picked[0] == "mmproj-BF16.gguf"
+
+    # When multiple size-specific mmprojs exist, prefer stem token overlap
+    multi_mm = [
+        ("Qwen2.5-VL-3B-mmproj-f16.gguf", 400_000_000),
+        ("Qwen2.5-VL-7B-mmproj-f16.gguf", 800_000_000),
+    ]
+    picked_7b = _select_companion_mmproj("Qwen2.5-VL-7B-Instruct-Q4_K_M.gguf", multi_mm)
+    assert picked_7b is not None and picked_7b[0] == "Qwen2.5-VL-7B-mmproj-f16.gguf"
+
+    cluster = ClusterState(SplitchConfig(), data_dir=tmp_path)
+    entries = [
+        {"type": "file", "path": "Qwen2.5-VL-7B-Q4_K_M.gguf", "size": 4_500_000_000},
+        {"type": "file", "path": "mmproj-BF16.gguf", "size": 1_073_741_824},
+    ]
+    files = _build_gguf_file_list(entries, cluster, format="gguf")
+    by_name = {f.filename: f for f in files}
+    assert by_name["Qwen2.5-VL-7B-Q4_K_M.gguf"].mmproj_filename == "mmproj-BF16.gguf"
+    assert by_name["Qwen2.5-VL-7B-Q4_K_M.gguf"].mmproj_size_gb == 1.0
+    assert by_name["mmproj-BF16.gguf"].mmproj_filename is None
+
+
+async def test_run_hf_download_with_mmproj_pairs_in_subdir_and_deletes_cleanly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from backend.agent.model_files import scan_local_ggufs
+
+    monkeypatch.setattr(agent_mod, "STORAGE_PATH", str(tmp_path))
+    monkeypatch.setattr(agent_mod, "ENGINE_URL", "http://127.0.0.1:1")
+    monkeypatch.setenv("SPLITCH_HF_PROTOCOL", "http")
+
+    class _VlHfHandler(BaseHTTPRequestHandler):
+        def do_HEAD(self) -> None:
+            self.send_response(200)
+            self.send_header("Content-Length", "16")
+            self.end_headers()
+
+        def do_GET(self) -> None:
+            payload = b"MMPROJ" if "mmproj" in self.path else b"WEIGHTS"
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+    # Flat text-only GGUF sitting in storage root must NOT inherit vision from a subdir mmproj
+    (tmp_path / "Llama-3-8B-Q4_K_M.gguf").write_bytes(b"FLAT")
+
+    with _loopback_hf_server(_VlHfHandler) as base_url:
+        _patch_hf_redirect(monkeypatch, base_url)
+        job = DownloadJob(
+            id="dl-vl-1",
+            node_id="pc",
+            repo_id="org/Qwen2.5-VL-7B-GGUF",
+            filename="Qwen2.5-VL-7B-Q4_K_M.gguf",
+            status="downloading",
+        )
+        async def _noop_refresh(_stem: str) -> None:
+            return
+
+        async def _noop_poll() -> None:
+            return
+
+        await agent_mod._run_hf_download_impl(
+            job,
+            storage_path=str(tmp_path),
+            refresh_engine_cb=_noop_refresh,
+            poll_once_cb=_noop_poll,
+            async_client_cls=httpx.AsyncClient,
+            mmproj_filename="mmproj-BF16.gguf",
+        )
+        assert job.status == "completed"
+        assert job.percent == 100.0
+
+    subdir = tmp_path / "Qwen2.5-VL-7B-Q4_K_M"
+    assert (subdir / "Qwen2.5-VL-7B-Q4_K_M.gguf").is_file()
+    assert (subdir / "mmproj-BF16.gguf").is_file()
+
+    scanned = {f.filename: f for f in scan_local_ggufs(str(tmp_path), [])}
+    assert "Qwen2.5-VL-7B-Q4_K_M.gguf" in scanned
+    assert "vision" in scanned["Qwen2.5-VL-7B-Q4_K_M.gguf"].capabilities
+    assert "vision" not in scanned["Llama-3-8B-Q4_K_M.gguf"].capabilities
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=agent_mod.app), base_url="http://testserver"
+    ) as ac:
+        del_res = await ac.delete("/files/models/Qwen2.5-VL-7B-Q4_K_M.gguf")
+        assert del_res.status_code == 200
+        assert not (subdir / "Qwen2.5-VL-7B-Q4_K_M.gguf").exists()
+        assert not (subdir / "mmproj-BF16.gguf").exists()
+        assert not subdir.exists()
+
+
+async def test_router_pull_model_auto_attaches_companion_mmproj(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastapi import FastAPI
+
+    from backend.router.config import SplitchConfig
+    from backend.router.models_api import build_models_router
+    from backend.router.telemetry import ClusterState
+    from backend.shared.models import NodeStatus
+
+    captured_payloads: list[dict[str, Any]] = []
+
+    class _HfAndAgentHandler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            if "/api/models/" in self.path and "/tree/main" in self.path:
+                body = json.dumps(
+                    [
+                        {"type": "file", "path": "Qwen2.5-VL-7B-Q4_K_M.gguf", "size": 4_000_000_000},
+                        {"type": "file", "path": "mmproj-F16.gguf", "size": 800_000_000},
+                    ]
+                ).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            self.send_response(404)
+            self.end_headers()
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("content-length") or 0)
+            raw = self.rfile.read(length)
+            payload = json.loads(raw.decode())
+            captured_payloads.append(payload)
+            resp = json.dumps(
+                {
+                    "id": "dl-auto-mm",
+                    "node_id": "pc",
+                    "repo_id": payload["repo_id"],
+                    "filename": payload["filename"],
+                    "status": "downloading",
+                }
+            ).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(resp)))
+            self.end_headers()
+            self.wfile.write(resp)
+
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+    with _loopback_hf_server(_HfAndAgentHandler) as base_url:
+        monkeypatch.setenv("HF_ENDPOINT", base_url)
+        cluster = ClusterState(SplitchConfig(), data_dir=tmp_path)
+        cluster.nodes["pc"] = NodeStatus(
+            node_id="pc",
+            display_name="PC",
+            role="gpu",
+            agent_url=base_url,
+            engine_url="http://127.0.0.1:8081",
+            online=True,
+        )
+        router_app = FastAPI()
+        router_app.include_router(build_models_router(cluster, tmp_path))
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=router_app), base_url="http://testserver"
+        ) as ac:
+            r = await ac.post(
+                "/api/models/pull",
+                json={
+                    "node_id": "pc",
+                    "repo_id": "org/Qwen2.5-VL-7B-GGUF",
+                    "filename": "Qwen2.5-VL-7B-Q4_K_M.gguf",
+                    "format": "gguf",
+                },
+            )
+            assert r.status_code == 200
+            assert len(captured_payloads) == 1
+            assert captured_payloads[0]["mmproj_filename"] == "mmproj-F16.gguf"
+
+
+

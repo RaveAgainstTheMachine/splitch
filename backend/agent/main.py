@@ -177,7 +177,7 @@ from backend.shared.mcp_stdio import (
 from backend.shared.model_capabilities import (
     classify_model_kind,  # noqa: F401
     infer_model_capabilities,  # noqa: F401
-    is_mmproj_filename,  # noqa: F401
+    is_mmproj_filename,
 )
 from backend.shared.models import (
     AgentMcpExecRequest,
@@ -787,6 +787,7 @@ async def _run_hf_download(
     *,
     hf_token_override: str = "",
     shard_files: list[str] | None = None,
+    mmproj_filename: str | None = None,
 ) -> None:
     await _run_hf_download_impl(
         job,
@@ -796,6 +797,7 @@ async def _run_hf_download(
         async_client_cls=httpx.AsyncClient,
         hf_token_override=hf_token_override,
         shard_files=shard_files,
+        mmproj_filename=mmproj_filename,
     )
 
 
@@ -845,6 +847,11 @@ async def pull_model_file(req: PullModelRequest, request: Request) -> DownloadJo
             raise HTTPException(
                 status_code=400, detail="Only safe .gguf shard filenames are allowed"
             )
+    mmproj_req = (req.mmproj_filename or "").strip()
+    if mmproj_req and (".." in mmproj_req or not mmproj_req.lower().endswith(".gguf")):
+        raise HTTPException(
+            status_code=400, detail="Only safe .gguf mmproj filenames are allowed"
+        )
     mounted, _, _ = await asyncio.to_thread(_collect_storage, STORAGE_PATH)
     if not mounted:
         raise HTTPException(status_code=503, detail=f"Storage not mounted: {STORAGE_PATH}")
@@ -862,6 +869,7 @@ async def pull_model_file(req: PullModelRequest, request: Request) -> DownloadJo
             job,
             hf_token_override=hf_token_hdr,
             shard_files=req.shard_files or None,
+            mmproj_filename=mmproj_req or None,
         ),
         name=f"hf_dl_{job.id}",
     )
@@ -923,13 +931,22 @@ async def _delete_single_model_file(filename: str, *, refresh_index: bool = True
         target = (root / filename).resolve()
         if not target.is_relative_to(root):
             raise HTTPException(status_code=403, detail="Path traversal blocked")
+        search_dir = root
+        if not target.exists() and root.is_dir():
+            for sub in root.iterdir():
+                if sub.is_dir() and sub.name != "mlx" and not sub.name.startswith("."):
+                    cand = (sub / filename).resolve()
+                    if cand.is_relative_to(root) and cand.exists():
+                        target = cand
+                        search_dir = sub.resolve()
+                        break
         m = _GGUF_SHARD_RE.match(filename) if low_name.endswith(".gguf") else None
         if m:
             total_shards = int(m.group("total"))
             prefix_lo = m.group("prefix").lower()
             siblings = [
                 p
-                for p in root.glob("*.gguf")
+                for p in search_dir.glob("*.gguf")
                 if p.is_file()
                 and (sm := _GGUF_SHARD_RE.match(p.name)) is not None
                 and sm.group("prefix").lower() == prefix_lo
@@ -941,6 +958,17 @@ async def _delete_single_model_file(filename: str, *, refresh_index: bool = True
             for p in siblings or [target]:
                 await asyncio.to_thread(p.unlink)
                 deleted_names.append(p.name)
+            if search_dir != root:
+                remaining_weights = [
+                    p for p in search_dir.glob("*.gguf")
+                    if p.is_file() and not is_mmproj_filename(p.name)
+                ]
+                if not remaining_weights:
+                    for mp in search_dir.glob("*.gguf"):
+                        if mp.is_file() and is_mmproj_filename(mp.name):
+                            await asyncio.to_thread(mp.unlink)
+                    with contextlib.suppress(OSError):
+                        await asyncio.to_thread(search_dir.rmdir)
             state.model_inventory_cache.invalidate()
             if refresh_index:
                 state.schedule_poll(_refresh_engine_model_index)
@@ -948,6 +976,17 @@ async def _delete_single_model_file(filename: str, *, refresh_index: bool = True
         if not target.exists():
             raise HTTPException(status_code=404, detail="Model file not found")
         await asyncio.to_thread(target.unlink)
+        if search_dir != root:
+            remaining_weights = [
+                p for p in search_dir.glob("*.gguf")
+                if p.is_file() and not is_mmproj_filename(p.name)
+            ]
+            if not remaining_weights:
+                for mp in search_dir.glob("*.gguf"):
+                    if mp.is_file() and is_mmproj_filename(mp.name):
+                        await asyncio.to_thread(mp.unlink)
+                with contextlib.suppress(OSError):
+                    await asyncio.to_thread(search_dir.rmdir)
         state.model_inventory_cache.invalidate()
         if refresh_index:
             state.schedule_poll(_refresh_engine_model_index)

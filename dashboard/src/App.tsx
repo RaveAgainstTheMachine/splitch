@@ -21,6 +21,7 @@ import {
 import { ChatTab } from "./components/ChatTab";
 import { ConfirmDialog, type ConfirmState } from "./components/ConfirmDialog";
 import { ErrorBanner } from "./components/ErrorBanner";
+import { ScrollToTopButton } from "./components/ScrollToTopButton";
 import type { SettingsTabId } from "./components/SettingsDialog";
 import { truncateMiddle } from "./utils/paths";
 
@@ -1066,6 +1067,8 @@ export default function App() {
       </div>
         </main>
       </div>
+
+      <ScrollToTopButton hidden={activeTab === "chat"} />
 
       <Suspense fallback={null}>
         <SettingsDialog

@@ -13,7 +13,7 @@ import httpx
 from fastapi import APIRouter, HTTPException
 
 from backend.router.telemetry import ClusterState
-from backend.shared.model_capabilities import infer_model_capabilities
+from backend.shared.model_capabilities import infer_model_capabilities, is_mmproj_filename
 from backend.shared.models import (
     AliasConfig,
     DownloadJob,
@@ -376,6 +376,47 @@ def _extract_repo_details(
     )
 
 
+_MMPROJ_IGNORE_TOKENS = frozenset(
+    {"gguf", "mmproj", "bf16", "f16", "fp16", "f32", "q8", "0", "model", "vision"}
+)
+
+
+def _select_companion_mmproj(
+    model_path: str, mmproj_entries: list[tuple[str, int]]
+) -> tuple[str, int] | None:
+    """Pick the best companion mmproj*.gguf for a model from the same HF repo."""
+    if not mmproj_entries or is_mmproj_filename(Path(model_path).name):
+        return None
+    model_tokens = {
+        tok
+        for tok in re.split(r"[^a-z0-9]+", Path(model_path).stem.lower())
+        if len(tok) >= 2 and tok not in _MMPROJ_IGNORE_TOKENS
+    }
+
+    def _score(entry: tuple[str, int]) -> tuple[int, int, str]:
+        path, _sz = entry
+        stem = Path(path).stem.lower()
+        tokens = {
+            tok
+            for tok in re.split(r"[^a-z0-9]+", stem)
+            if len(tok) >= 2 and tok not in _MMPROJ_IGNORE_TOKENS
+        }
+        overlap = len(model_tokens & tokens)
+        if "bf16" in stem:
+            prec = 4
+        elif "f16" in stem or "fp16" in stem:
+            prec = 3
+        elif "q8" in stem:
+            prec = 2
+        elif "f32" in stem:
+            prec = 1
+        else:
+            prec = 0
+        return (overlap, prec, path.lower())
+
+    return max(mmproj_entries, key=_score)
+
+
 def _build_gguf_file_list(
     entries: list, cluster: ClusterState, *, format: str = "gguf"
 ) -> list[HfGgufFile]:
@@ -388,6 +429,16 @@ def _build_gguf_file_list(
     multi_gpu_ids = {
         nid for nid, n in cluster.nodes.items() if n.telemetry and len(n.telemetry.gpus) > 1
     }
+
+    mmproj_entries: list[tuple[str, int]] = []
+    if not is_strata:
+        for entry in entries:
+            if not isinstance(entry, dict) or entry.get("type") != "file":
+                continue
+            path = str(entry.get("path", ""))
+            if path.lower().endswith(".gguf") and is_mmproj_filename(Path(path).name):
+                size_bytes = int(entry.get("size") or (entry.get("lfs") or {}).get("size") or 0)
+                mmproj_entries.append((path, size_bytes))
 
     files: list[HfGgufFile] = []
     shard_groups: dict[tuple[str, int], list[tuple[int, str, int]]] = {}
@@ -411,6 +462,11 @@ def _build_gguf_file_list(
         fits = [nid for nid, budget in node_budgets.items() if budget > 0 and size_gb <= budget]
         fits_single = [nid for nid in fits if single_gpu_budgets.get(nid, 0.0) >= size_gb]
         fits_multi = [nid for nid in fits if nid in multi_gpu_ids and nid not in fits_single]
+        companion = (
+            _select_companion_mmproj(path, mmproj_entries)
+            if (not is_strata and path.lower().endswith(".gguf"))
+            else None
+        )
         files.append(
             HfGgufFile(
                 filename=path,
@@ -420,6 +476,8 @@ def _build_gguf_file_list(
                 fits_nodes=fits,
                 fits_single_gpu_nodes=fits_single,
                 fits_multi_gpu_nodes=fits_multi,
+                mmproj_filename=companion[0] if companion else None,
+                mmproj_size_gb=round(companion[1] / (1024**3), 2) if companion else None,
             )
         )
 
@@ -431,6 +489,7 @@ def _build_gguf_file_list(
         fits = [nid for nid, budget in node_budgets.items() if budget > 0 and size_gb <= budget]
         fits_single = [nid for nid in fits if single_gpu_budgets.get(nid, 0.0) >= size_gb]
         fits_multi = [nid for nid in fits if nid in multi_gpu_ids and nid not in fits_single]
+        companion = _select_companion_mmproj(primary_path, mmproj_entries) if not is_strata else None
         files.append(
             HfGgufFile(
                 filename=primary_path,
@@ -446,6 +505,8 @@ def _build_gguf_file_list(
                     ModelShardInfo(filename=p, size_gb=round(sz / (1024**3), 2))
                     for _, p, sz in parts
                 ],
+                mmproj_filename=companion[0] if companion else None,
+                mmproj_size_gb=round(companion[1] / (1024**3), 2) if companion else None,
             )
         )
 
@@ -799,6 +860,39 @@ def build_models_router(cluster: ClusterState, data_dir: Path) -> APIRouter:
             hf_tok = ""
         if hf_tok.strip():
             headers["x-splitch-hf-token"] = hf_tok.strip()
+        if (
+            req.format == "gguf"
+            and not req.mmproj_filename
+            and req.filename
+            and not is_mmproj_filename(Path(req.filename).name)
+        ):
+            try:
+                hf_base = os.getenv("HF_ENDPOINT", "").strip().rstrip("/") or "https://huggingface.co"
+                hf_headers = {"Authorization": f"Bearer {hf_tok.strip()}"} if hf_tok.strip() else None
+                async with httpx.AsyncClient(timeout=5.0, headers=hf_headers) as hf_client:
+                    tr = await hf_client.get(
+                        f"{hf_base}/api/models/{req.repo_id}/tree/main",
+                        params={"recursive": "true"},
+                    )
+                    if tr.status_code == 200:
+                        tree_entries = tr.json()
+                        if isinstance(tree_entries, list):
+                            mm_list = [
+                                (
+                                    str(e.get("path", "")),
+                                    int(e.get("size") or (e.get("lfs") or {}).get("size") or 0),
+                                )
+                                for e in tree_entries
+                                if isinstance(e, dict)
+                                and e.get("type") == "file"
+                                and str(e.get("path", "")).lower().endswith(".gguf")
+                                and is_mmproj_filename(Path(str(e.get("path", ""))).name)
+                            ]
+                            best_mm = _select_companion_mmproj(req.filename, mm_list)
+                            if best_mm:
+                                req = req.model_copy(update={"mmproj_filename": best_mm[0]})
+            except (httpx.HTTPError, ValueError):
+                pass
         try:
             async with httpx.AsyncClient(
                 timeout=15.0,

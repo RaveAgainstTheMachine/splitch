@@ -378,7 +378,8 @@ export function ModelsTab({
     filename: string,
     nodeId: string,
     format: "gguf" | "mlx" = "gguf",
-    shardFiles?: string[]
+    shardFiles?: string[],
+    mmprojFilename?: string | null
   ) => {
     const pullKey = `${nodeId}:${filename}`;
     setStartingPulls((prev) => ({ ...prev, [pullKey]: true }));
@@ -392,7 +393,8 @@ export function ModelsTab({
           repo_id: repoId,
           filename,
           format,
-          ...(shardFiles && shardFiles.length > 1 ? { shard_files: shardFiles } : {})
+          ...(shardFiles && shardFiles.length > 1 ? { shard_files: shardFiles } : {}),
+          ...(mmprojFilename ? { mmproj_filename: mmprojFilename } : {})
         })
       });
       if (!res.ok) {

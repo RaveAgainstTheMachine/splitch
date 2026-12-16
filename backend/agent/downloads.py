@@ -9,6 +9,7 @@ import asyncio
 import contextlib
 import logging
 import os
+import re
 import shutil
 import threading
 import time
@@ -197,6 +198,15 @@ def _reset_for_http_fallback(job: DownloadJob) -> None:
     job.speed_bytes_per_sec = 0.0
 
 
+def _model_subdir_name(filename: str) -> str:
+    stem = Path(filename).stem
+    stem = re.sub(r"-\d{5}-of-\d{5}$", "", stem, flags=re.IGNORECASE)
+    sanitized = re.sub(r"[^A-Za-z0-9._-]+", "_", stem).strip("._")
+    if not sanitized or sanitized.lower() == "mlx":
+        return "mlx_model" if sanitized.lower() == "mlx" else "model"
+    return sanitized
+
+
 async def run_hf_download(
     job: DownloadJob,
     *,
@@ -206,14 +216,22 @@ async def run_hf_download(
     async_client_cls: type[httpx.AsyncClient] | None = None,
     hf_token_override: str = "",
     shard_files: list[str] | None = None,
+    mmproj_filename: str | None = None,
 ) -> None:
     """Download a single or sharded GGUF/safetensors/Strata model via Xet with HTTP fallback."""
     root = Path(storage_path)
     root.mkdir(parents=True, exist_ok=True)
     targets = [t for t in (shard_files or []) if t] or [job.filename]
-    is_multi = len(targets) > 1
     first_safe_name = Path(targets[0]).name
-    first_dest = root / first_safe_name
+    mmproj_clean = (mmproj_filename or "").strip()
+    if mmproj_clean and mmproj_clean not in targets:
+        dest_root = root / _model_subdir_name(first_safe_name)
+        dest_root.mkdir(parents=True, exist_ok=True)
+        targets.append(mmproj_clean)
+    else:
+        dest_root = root
+    is_multi = len(targets) > 1
+    first_dest = dest_root / first_safe_name
     hf_base = os.getenv("HF_ENDPOINT", "").strip().rstrip("/") or "https://huggingface.co"
     headers: dict[str, str] = {}
     hf_token = hf_token_override.strip() or os.getenv("HF_TOKEN", "").strip()
@@ -227,8 +245,8 @@ async def run_hf_download(
         try:
             for rel_target in targets:
                 safe_name = Path(rel_target).name
-                dest = root / safe_name
-                staging_dir = root / f".{safe_name}.xet"
+                dest = dest_root / safe_name
+                staging_dir = dest_root / f".{safe_name}.xet"
                 await asyncio.to_thread(
                     download_xet_single,
                     job,
@@ -282,8 +300,8 @@ async def run_hf_download(
 
             for rel_target in targets:
                 safe_name = Path(rel_target).name
-                dest = root / safe_name
-                part = root / f"{safe_name}.part"
+                dest = dest_root / safe_name
+                part = dest_root / f"{safe_name}.part"
                 part_paths.append(part)
                 url = f"{hf_base}/{job.repo_id}/resolve/main/{rel_target}"
                 async with dl_client.stream("GET", url, headers=headers) as resp:
