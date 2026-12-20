@@ -60,6 +60,7 @@ class RouteDecision:
     requested_model: str
     fallback_reason: str | None = None
     use_strata_proxy: bool = False
+    use_mlx_proxy: bool = False
 
 
 def _node_serves_strata_model(node: NodeStatus, target_model: str) -> bool:
@@ -67,6 +68,15 @@ def _node_serves_strata_model(node: NodeStatus, target_model: str) -> bool:
     if t is None or not t.strata_healthy:
         return False
     return any(m.id == target_model for m in t.strata_models)
+
+
+def _node_serves_mlx_model(node: NodeStatus, target_model: str) -> bool:
+    t = node.telemetry
+    if t is None or not (t.mlx_healthy or t.mlx_installed):
+        return False
+    if any(m.id == target_model for m in t.models):
+        return False
+    return any(m.id == target_model for m in t.mlx_models)
 
 
 def _extract_text_len(value: Any) -> int:
@@ -134,7 +144,7 @@ def is_splitch_recently_active(
 
 def estimate_node_model_vram_mb(node: NodeStatus, target_model: str) -> float:
     if node.telemetry is not None:
-        for m in (*node.telemetry.models, *node.telemetry.strata_models):
+        for m in (*node.telemetry.models, *node.telemetry.strata_models, *node.telemetry.mlx_models):
             if m.id == target_model and m.size_bytes and m.size_bytes > 0:
                 return round((float(m.size_bytes) / (1024**2)) * 1.12, 1)
     est = estimate_model_vram_mb(target_model)
@@ -158,7 +168,8 @@ def check_node_eligibility(
         return f"{node.node_id}_upstream_error"
     if not node.online or node.telemetry is None:
         return f"{node.node_id}_offline"
-    if not node.telemetry.engine_healthy and not node.telemetry.strata_healthy:
+    has_mlx_capable = bool(node.telemetry.mlx_healthy or (node.telemetry.mlx_installed and node.telemetry.mlx_models))
+    if not node.telemetry.engine_healthy and not node.telemetry.strata_healthy and not has_mlx_capable:
         return f"{node.node_id}_engine_down"
     if control.force_node != "auto" and node.node_id != control.force_node:
         return f"forced_{control.force_node}"
@@ -170,7 +181,7 @@ def check_node_eligibility(
     t = node.telemetry
     model_loaded = any(
         m.id == target_model and m.status == "loaded"
-        for m in (*t.models, *t.strata_models)
+        for m in (*t.models, *t.strata_models, *t.mlx_models)
     )
     model_reserved = bool(
         active_model_slots and active_model_slots.get((node.node_id, target_model), 0) > 0
@@ -313,6 +324,7 @@ def resolve_route(
                     target_model=real_model,
                     requested_model=req,
                     use_strata_proxy=_node_serves_strata_model(node, real_model),
+                    use_mlx_proxy=_node_serves_mlx_model(node, real_model),
                 ), reasons
             reasons.append(f"{prefix}:{block}")
             return None, reasons
@@ -339,7 +351,11 @@ def resolve_route(
         if primary_block is None and primary_node is not None:
             is_vision_req = _request_has_images(body)
             if is_vision_req and primary_node.telemetry is not None:
-                p_models = [*primary_node.telemetry.models, *primary_node.telemetry.strata_models]
+                p_models = [
+                    *primary_node.telemetry.models,
+                    *primary_node.telemetry.strata_models,
+                    *primary_node.telemetry.mlx_models,
+                ]
                 p_match = next((m for m in p_models if m.id == alias_cfg.primary_model), None)
                 if p_match is not None and "vision" not in (p_match.verified_capabilities or ()):
                     # Prefer verified-vision fallback node if one is eligible.
@@ -355,7 +371,11 @@ def resolve_route(
                             active_model_slots=active_model_slots,
                         )
                         if fb_block is None and fb_node is not None and fb_node.telemetry is not None:
-                            fb_models = [*fb_node.telemetry.models, *fb_node.telemetry.strata_models]
+                            fb_models = [
+                                *fb_node.telemetry.models,
+                                *fb_node.telemetry.strata_models,
+                                *fb_node.telemetry.mlx_models,
+                            ]
                             fb_match = next((m for m in fb_models if m.id == alias_cfg.fallback_model), None)
                             if fb_match is not None and "vision" in (fb_match.verified_capabilities or ()):
                                 reasons.append(
@@ -370,6 +390,9 @@ def resolve_route(
                                         use_strata_proxy=_node_serves_strata_model(
                                             fb_node, alias_cfg.fallback_model
                                         ),
+                                        use_mlx_proxy=_node_serves_mlx_model(
+                                            fb_node, alias_cfg.fallback_model
+                                        ),
                                     ),
                                     reasons,
                                 )
@@ -382,6 +405,9 @@ def resolve_route(
                     target_model=alias_cfg.primary_model,
                     requested_model=req,
                     use_strata_proxy=_node_serves_strata_model(
+                        primary_node, alias_cfg.primary_model
+                    ),
+                    use_mlx_proxy=_node_serves_mlx_model(
                         primary_node, alias_cfg.primary_model
                     ),
                 ),
@@ -410,6 +436,9 @@ def resolve_route(
                         use_strata_proxy=_node_serves_strata_model(
                             fb_node, alias_cfg.fallback_model
                         ),
+                        use_mlx_proxy=_node_serves_mlx_model(
+                            fb_node, alias_cfg.fallback_model
+                        ),
                     ),
                     reasons,
                 )
@@ -417,7 +446,7 @@ def resolve_route(
         return None, reasons
 
     # 3. Direct model ID lookup across online nodes (prefer loaded, lowest in_flight)
-    direct_candidates: list[tuple[int, int, NodeStatus, bool]] = []
+    direct_candidates: list[tuple[int, int, NodeStatus, bool, bool]] = []
     for node in nodes.values():
         block = check_node_eligibility(
             node,
@@ -434,24 +463,30 @@ def resolve_route(
         assert node.telemetry is not None
         known_primary = [m for m in node.telemetry.models if m.id == req]
         known_strata = [m for m in node.telemetry.strata_models if m.id == req]
+        known_mlx = [m for m in node.telemetry.mlx_models if m.id == req]
         is_reserved = bool(active_model_slots and active_model_slots.get((node.node_id, req), 0) > 0)
         if known_primary:
             loaded_rank = 0 if (known_primary[0].status == "loaded" or is_reserved) else 1
-            direct_candidates.append((loaded_rank, node.in_flight, node, False))
+            direct_candidates.append((loaded_rank, node.in_flight, node, False, False))
         elif known_strata:
             loaded_rank = 0 if (known_strata[0].status == "loaded" or is_reserved) else 1
-            direct_candidates.append((loaded_rank, node.in_flight, node, True))
+            direct_candidates.append((loaded_rank, node.in_flight, node, True, False))
+        elif known_mlx and (node.telemetry.mlx_healthy or node.telemetry.mlx_installed):
+            loaded_rank = 0 if (known_mlx[0].status == "loaded" or is_reserved) else 1
+            direct_candidates.append((loaded_rank, node.in_flight, node, False, True))
 
     if direct_candidates:
         direct_candidates.sort(key=lambda item: (item[0], item[1]))
         chosen = direct_candidates[0][2]
         use_strata = direct_candidates[0][3]
+        use_mlx = direct_candidates[0][4]
         return (
             RouteDecision(
                 node=chosen,
                 target_model=req,
                 requested_model=req,
                 use_strata_proxy=use_strata,
+                use_mlx_proxy=use_mlx,
             ),
             reasons,
         )
@@ -477,7 +512,11 @@ def resolve_route(
         if req in ("auto", "splitch/auto", "") and chosen.telemetry:
             from backend.shared.model_capabilities import classify_model_kind
 
-            raw_models = [*chosen.telemetry.models, *chosen.telemetry.strata_models]
+            raw_models = [
+                *chosen.telemetry.models,
+                *chosen.telemetry.strata_models,
+                *chosen.telemetry.mlx_models,
+            ]
             eligible_models = []
             for m in raw_models:
                 low = (m.id or "").lower()
@@ -501,6 +540,7 @@ def resolve_route(
                         target_model=chosen_model,
                         requested_model=req,
                         use_strata_proxy=_node_serves_strata_model(chosen, chosen_model),
+                        use_mlx_proxy=_node_serves_mlx_model(chosen, chosen_model),
                     ),
                     reasons,
                 )

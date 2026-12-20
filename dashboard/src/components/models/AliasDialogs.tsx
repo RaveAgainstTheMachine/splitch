@@ -1,11 +1,70 @@
-import { useId, type FormEvent, type RefObject } from "react";
-import type { AliasConfig, NodeStatus } from "../../types";
+import { useEffect, useState, type FormEvent, type RefObject } from "react";
+import type { AliasConfig, LoadedModel, NodeModelInventory, NodeStatus } from "../../types";
+
+const CUSTOM_SENTINEL = "__splitch_custom_model__";
+
+function collectServableModels(node: NodeStatus | undefined): Array<{ model: LoadedModel; source: string }> {
+  if (!node?.telemetry) return [];
+  const seen = new Set<string>();
+  const out: Array<{ model: LoadedModel; source: string }> = [];
+  const groups: Array<[LoadedModel[] | undefined, string]> = [
+    [node.telemetry.models, "engine"],
+    [node.telemetry.strata_models, "Strata"],
+    [node.telemetry.mlx_models, "MLX"]
+  ];
+  for (const [list, source] of groups) {
+    for (const m of list ?? []) {
+      if (!m?.id || m.is_component || seen.has(m.id)) continue;
+      seen.add(m.id);
+      out.push({ model: m, source });
+    }
+  }
+  return out;
+}
+
+function unservedDiskHint(
+  node: NodeStatus | undefined,
+  inventory: NodeModelInventory[] | undefined,
+  servableIds: Set<string>
+): string | null {
+  if (!node || !inventory) return null;
+  const inv = inventory.find((i) => i.node_id === node.node_id);
+  if (!inv?.files?.length) return null;
+  let unservedMlx = 0;
+  let unservedGguf = 0;
+  for (const f of inv.files) {
+    if (f.is_component || f.model_kind === "component" || f.model_kind === "image-gen" || f.model_kind === "video-gen") {
+      continue;
+    }
+    const base = f.filename.split(/[\\/]/).pop() ?? f.filename;
+    const stem = base.replace(/\.gguf$/i, "");
+    const mlxId = f.filename.replace(/--/g, "/");
+    if (servableIds.has(f.filename) || servableIds.has(base) || servableIds.has(stem) || servableIds.has(mlxId)) {
+      continue;
+    }
+    if (f.format === "mlx") unservedMlx += 1;
+    else if (f.format === "gguf" && f.managed) unservedGguf += 1;
+  }
+  const parts: string[] = [];
+  if (unservedMlx > 0) {
+    parts.push(
+      node.telemetry?.mlx_installed
+        ? `${unservedMlx} MLX on disk pending scan`
+        : `${unservedMlx} MLX on disk (install mlx-lm to serve)`
+    );
+  }
+  if (unservedGguf > 0) {
+    parts.push(`${unservedGguf} GGUF on disk not indexed by ${node.telemetry?.engine || "engine"} (check --models-dir)`);
+  }
+  return parts.length > 0 ? parts.join(" · ") : null;
+}
 
 export interface AliasEditorDialogProps {
   dialogRef: RefObject<HTMLDialogElement | null>;
   titleId: string;
   nodes: NodeStatus[];
   aliases: AliasConfig[];
+  inventory?: NodeModelInventory[];
   editAlias: AliasConfig;
   setEditAlias: (next: AliasConfig) => void;
   onSubmit: (e: FormEvent) => void | Promise<void>;
@@ -16,20 +75,34 @@ export function AliasEditorDialog({
   titleId,
   nodes,
   aliases,
+  inventory,
   editAlias,
   setEditAlias,
   onSubmit
 }: AliasEditorDialogProps) {
-  const primaryDatalistId = useId();
-  const fallbackDatalistId = useId();
+  const [primaryCustomMode, setPrimaryCustomMode] = useState(false);
+  const [fallbackCustomMode, setFallbackCustomMode] = useState(false);
+
   const trimmedName = editAlias.alias.trim().toLowerCase();
   const matchedAlias = trimmedName
     ? aliases.find((a) => a.alias.toLowerCase() === trimmedName)
     : undefined;
-  const primaryModels =
-    nodes.find((n) => n.node_id === editAlias.primary_node)?.telemetry?.models ?? [];
-  const fallbackModels =
-    nodes.find((n) => n.node_id === editAlias.fallback_node)?.telemetry?.models ?? [];
+  const primaryNode = nodes.find((n) => n.node_id === editAlias.primary_node);
+  const fallbackNode = nodes.find((n) => n.node_id === editAlias.fallback_node);
+  const primaryEntries = collectServableModels(primaryNode);
+  const fallbackEntries = collectServableModels(fallbackNode);
+  const primaryIds = new Set(primaryEntries.map((e) => e.model.id));
+  const fallbackIds = new Set(fallbackEntries.map((e) => e.model.id));
+  const primaryHint = unservedDiskHint(primaryNode, inventory, primaryIds);
+  const fallbackHint = unservedDiskHint(fallbackNode, inventory, fallbackIds);
+
+  useEffect(() => {
+    setPrimaryCustomMode(false);
+    setFallbackCustomMode(false);
+  }, [editAlias.alias, editAlias.primary_node, editAlias.fallback_node]);
+
+  const primaryHasCurrent = !editAlias.primary_model || primaryIds.has(editAlias.primary_model);
+  const fallbackHasCurrent = !editAlias.fallback_model || fallbackIds.has(editAlias.fallback_model);
 
   return (
     <dialog
@@ -96,18 +169,43 @@ export function AliasEditorDialog({
           </label>
           <label>
             Primary Model ID
-            <input
-              required
-              list={primaryDatalistId}
-              value={editAlias.primary_model}
-              onChange={(e) => setEditAlias({ ...editAlias, primary_model: e.target.value })}
-              placeholder="e.g. qwen3-coder:30b"
-            />
-            <datalist id={primaryDatalistId}>
-              {primaryModels.map((m) => (
-                <option key={m.id} value={m.id} />
-              ))}
-            </datalist>
+            {primaryCustomMode ? (
+              <input
+                required
+                value={editAlias.primary_model}
+                onChange={(e) => setEditAlias({ ...editAlias, primary_model: e.target.value })}
+                placeholder="e.g. qwen3-coder:30b"
+              />
+            ) : (
+              <select
+                required
+                aria-label="Primary Model ID"
+                value={editAlias.primary_model}
+                onChange={(e) => {
+                  if (e.target.value === CUSTOM_SENTINEL) {
+                    setPrimaryCustomMode(true);
+                    return;
+                  }
+                  setEditAlias({ ...editAlias, primary_model: e.target.value });
+                }}
+              >
+                <option value="">Select model…</option>
+                {!primaryHasCurrent && (
+                  <option value={editAlias.primary_model}>
+                    {editAlias.primary_model} (not in live inventory)
+                  </option>
+                )}
+                {primaryEntries.map(({ model, source }) => (
+                  <option key={model.id} value={model.id}>
+                    {model.id} ({source === "engine" ? model.status : `${source}, ${model.status}`})
+                  </option>
+                ))}
+                <option value={CUSTOM_SENTINEL}>Custom model ID…</option>
+              </select>
+            )}
+            {primaryHint && (
+              <small className="muted">{primaryHint}</small>
+            )}
           </label>
         </div>
         <div className="two-col">
@@ -129,19 +227,44 @@ export function AliasEditorDialog({
           </label>
           <label>
             Fallback Model ID
-            <input
-              list={fallbackDatalistId}
-              value={editAlias.fallback_model ?? ""}
-              onChange={(e) =>
-                setEditAlias({ ...editAlias, fallback_model: e.target.value || null })
-              }
-              placeholder="e.g. qwen3-8b"
-            />
-            <datalist id={fallbackDatalistId}>
-              {fallbackModels.map((m) => (
-                <option key={m.id} value={m.id} />
-              ))}
-            </datalist>
+            {fallbackCustomMode ? (
+              <input
+                value={editAlias.fallback_model ?? ""}
+                onChange={(e) =>
+                  setEditAlias({ ...editAlias, fallback_model: e.target.value || null })
+                }
+                placeholder="e.g. qwen3-8b"
+              />
+            ) : (
+              <select
+                aria-label="Fallback Model ID"
+                disabled={!editAlias.fallback_node}
+                value={editAlias.fallback_model ?? ""}
+                onChange={(e) => {
+                  if (e.target.value === CUSTOM_SENTINEL) {
+                    setFallbackCustomMode(true);
+                    return;
+                  }
+                  setEditAlias({ ...editAlias, fallback_model: e.target.value || null });
+                }}
+              >
+                <option value="">None</option>
+                {!fallbackHasCurrent && editAlias.fallback_model && (
+                  <option value={editAlias.fallback_model}>
+                    {editAlias.fallback_model} (not in live inventory)
+                  </option>
+                )}
+                {fallbackEntries.map(({ model, source }) => (
+                  <option key={model.id} value={model.id}>
+                    {model.id} ({source === "engine" ? model.status : `${source}, ${model.status}`})
+                  </option>
+                ))}
+                <option value={CUSTOM_SENTINEL}>Custom model ID…</option>
+              </select>
+            )}
+            {fallbackHint && (
+              <small className="muted">{fallbackHint}</small>
+            )}
           </label>
         </div>
         <div className="modal-actions">

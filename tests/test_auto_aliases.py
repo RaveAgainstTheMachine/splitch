@@ -1057,5 +1057,177 @@ def test_auto_chat_with_image_fails_fast_when_no_vision_model_capable(tmp_path: 
         assert "lacks vision/mmproj support" in r.text
 
 
+def test_auto_alias_prefers_non_abliterated_on_equal_score() -> None:
+    pc = _make_node(
+        "pc",
+        vram_total_mb=32768.0,
+        models=[
+            # Alphabetically earlier, abliterated variant
+            LoadedModel(
+                id="Huihui-Qwen3.8-27B-abliterated-UD-Q4_K_XL",
+                status="unloaded",
+                params_b=27.0,
+                quant="Q4_K_M",
+                size_bytes=16 * 1024**3,
+                capabilities=["vision"],
+            ),
+            # Standard non-abliterated variant
+            LoadedModel(
+                id="Qwen3.8-27B-UD-Q4_K_XL",
+                status="unloaded",
+                params_b=27.0,
+                quant="Q4_K_M",
+                size_bytes=16 * 1024**3,
+                capabilities=["vision"],
+            ),
+        ],
+    )
+    s_ablit = score_candidate("heavy", pc, pc.telemetry.models[0])  # type: ignore[union-attr]
+    s_std = score_candidate("heavy", pc, pc.telemetry.models[1])  # type: ignore[union-attr]
+    assert s_ablit is not None and s_std is not None
+    assert s_ablit[0] == s_std[0]
+
+    aliases: dict[str, AliasConfig] = {}
+    changed, _ = recompute_auto_aliases({"pc": pc}, aliases)
+    assert changed is True
+    assert aliases["heavy"].primary_model == "Qwen3.8-27B-UD-Q4_K_XL"
+    assert aliases["fast"].primary_model == "Qwen3.8-27B-UD-Q4_K_XL"
+    assert aliases["vision"].primary_model == "Qwen3.8-27B-UD-Q4_K_XL"
+
+
+def test_auto_alias_recent_download_promotion_stale_hysteresis_manual_and_force(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setenv("SPLITCH_RECENT_DOWNLOAD_WINDOW_S", "900")
+    now = 1_750_000_000.0
+
+    # Two competitive models within HYSTERESIS_MARGIN (5.0)
+    existing_model = LoadedModel(
+        id="Qwen3.8-27B-UD-Q4_K_XL",
+        status="unloaded",
+        params_b=27.0,
+        quant="Q4_K_M",
+        downloaded_at=now - 7200.0,
+    )
+    fresh_model = LoadedModel(
+        id="Gemma3-27B-Instruct-Q4_K_M",
+        status="unloaded",
+        params_b=27.0,
+        quant="Q4_K_M",
+        downloaded_at=now - 120.0,  # within 900s window
+    )
+    pc = _make_node("pc", vram_total_mb=32768.0, models=[existing_model, fresh_model])
+    s_ex = score_candidate("heavy", pc, existing_model)
+    s_new = score_candidate("heavy", pc, fresh_model)
+    assert s_ex is not None and s_new is not None
+    assert abs(s_new[0] - s_ex[0]) < 5.0
+
+    # 1. Recent download promotes past HYSTERESIS_MARGIN
+    aliases: dict[str, AliasConfig] = {
+        "heavy": AliasConfig(
+            alias="heavy",
+            task_kind="chat",
+            primary_node="pc",
+            primary_model="Qwen3.8-27B-UD-Q4_K_XL",
+            managed_by="auto",
+            auto_score=s_ex[0],
+        )
+    }
+    changed, updated = recompute_auto_aliases({"pc": pc}, aliases, now_ts=now)
+    assert changed is True
+    assert "heavy" in updated
+    assert aliases["heavy"].primary_model == "Gemma3-27B-Instruct-Q4_K_M"
+
+    # 2. Stale download respects HYSTERESIS_MARGIN and keeps existing primary
+    stale_model = LoadedModel(
+        id="Gemma3-27B-Instruct-Q4_K_M",
+        status="unloaded",
+        params_b=27.0,
+        quant="Q4_K_M",
+        downloaded_at=now - 3600.0,  # outside 900s window
+    )
+    slightly_stronger_stale = LoadedModel(
+        id="Qwen3-30B-A3B-Q4_K_M",
+        status="unloaded",
+        params_b=30.0,
+        quant="Q4_K_M",
+        capabilities=["moe"],
+        downloaded_at=now - 3600.0,
+    )
+    pc_stale = _make_node(
+        "pc",
+        vram_total_mb=32768.0,
+        models=[existing_model, stale_model, slightly_stronger_stale],
+    )
+    s_30b = score_candidate("heavy", pc_stale, slightly_stronger_stale)
+    assert s_30b is not None
+    assert 0.0 < (s_30b[0] - s_ex[0]) < 5.0
+    aliases_stale: dict[str, AliasConfig] = {
+        "heavy": AliasConfig(
+            alias="heavy",
+            task_kind="chat",
+            primary_node="pc",
+            primary_model="Qwen3.8-27B-UD-Q4_K_XL",
+            managed_by="auto",
+            auto_score=s_ex[0],
+        )
+    }
+    changed_stale, updated_stale = recompute_auto_aliases(
+        {"pc": pc_stale}, aliases_stale, now_ts=now
+    )
+    assert changed_stale is False or "heavy" not in updated_stale
+    assert aliases_stale["heavy"].primary_model == "Qwen3.8-27B-UD-Q4_K_XL"
+
+    # 3. Manual alias is never overwritten even when a fresh higher-scoring model exists
+    aliases_manual: dict[str, AliasConfig] = {
+        "heavy": AliasConfig(
+            alias="heavy",
+            task_kind="chat",
+            primary_node="pc",
+            primary_model="custom-pinned-heavy",
+            managed_by="manual",
+        )
+    }
+    recompute_auto_aliases({"pc": pc}, aliases_manual, force=True, now_ts=now)
+    assert aliases_manual["heavy"].primary_model == "custom-pinned-heavy"
+    assert aliases_manual["heavy"].managed_by == "manual"
+
+    # 4. force=True via recompute_auto_aliases AND ClusterState.sync_auto_aliases(force=True)
+    # bypasses HYSTERESIS_MARGIN even for stale candidates.
+    changed_forced, updated_forced = recompute_auto_aliases(
+        {"pc": pc_stale}, aliases_stale, force=True, now_ts=now
+    )
+    assert changed_forced is True
+    assert "heavy" in updated_forced
+    assert aliases_stale["heavy"].primary_model == "Qwen3-30B-A3B-Q4_K_M"
+
+    cfg = SplitchConfig(
+        nodes=[
+            NodeConfig(
+                id="pc",
+                display_name="PC",
+                role="gpu",
+                agent_url="http://127.0.0.1:19991",
+                engine_url="http://127.0.0.1:19992",
+            )
+        ]
+    )
+    cluster = ClusterState(cfg, data_dir=tmp_path)
+    cluster.nodes["pc"].online = True
+    cluster.nodes["pc"].telemetry = pc_stale.telemetry
+    cluster.aliases["heavy"] = AliasConfig(
+        alias="heavy",
+        task_kind="chat",
+        primary_node="pc",
+        primary_model="Qwen3.8-27B-UD-Q4_K_XL",
+        managed_by="auto",
+        auto_score=s_ex[0],
+    )
+    cluster_updated = asyncio.run(cluster.sync_auto_aliases(force=True))
+    assert "heavy" in cluster_updated
+    assert cluster.aliases["heavy"].primary_model == "Qwen3-30B-A3B-Q4_K_M"
+
+
+
 
 

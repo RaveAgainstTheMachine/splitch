@@ -268,7 +268,7 @@ async def stream_chat_events(
                         next(
                             (
                                 m
-                                for m in (*t_snap.models, *t_snap.strata_models)
+                                for m in (*t_snap.models, *t_snap.strata_models, *t_snap.mlx_models)
                                 if m.id == decision.target_model
                             ),
                             None,

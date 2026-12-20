@@ -217,7 +217,8 @@ export function SecondaryChatPane({
       ...(snapshot?.aliases ?? []).map((a) => a.alias),
       ...(snapshot?.nodes ?? []).flatMap((n) => [
         ...(n.telemetry?.models ?? []).map((m) => `${n.node_id}/${m.id}`),
-        ...(n.telemetry?.strata_models ?? []).map((m) => `${n.node_id}/${m.id}`)
+        ...(n.telemetry?.strata_models ?? []).map((m) => `${n.node_id}/${m.id}`),
+        ...(n.telemetry?.mlx_models ?? []).map((m) => `${n.node_id}/${m.id}`)
       ])
     ])
   );

@@ -205,7 +205,7 @@ class ClusterState:
             t is not None
             and any(
                 m.id == target_model and m.status == "loaded"
-                for m in (*t.models, *t.strata_models)
+                for m in (*t.models, *t.strata_models, *t.mlx_models)
             )
         )
         if not already_loaded and est_vram_mb > 0 and key not in self.reserved_vram_mb:
@@ -248,6 +248,8 @@ class ClusterState:
         """Return `(target_url, auth)` honoring Strata proxy routing when active."""
         if decision.use_strata_proxy:
             return f"{decision.node.agent_url}/strata/proxy{endpoint}", self.agent_auth()
+        if decision.use_mlx_proxy:
+            return f"{decision.node.agent_url}/mlx/proxy{endpoint}", self.agent_auth()
         return f"{decision.node.engine_url}{endpoint}", None
 
     def agent_headers(
@@ -595,6 +597,17 @@ class ClusterState:
                     telemetry.strata_healthy = False
                     telemetry.strata_active_model = ""
                     telemetry.strata_models = []
+        if telemetry.mlx_healthy:
+            with contextlib.suppress(httpx.HTTPError, OSError):
+                resp = await self._poll_client.post(
+                    f"{node.agent_url}/mlx/stop",
+                    json={},
+                    auth=self.agent_auth(),
+                    timeout=12.0,
+                )
+                if resp.status_code < 400:
+                    telemetry.mlx_healthy = False
+                    telemetry.mlx_active_model = ""
         if telemetry.jeveration_healthy:
             with contextlib.suppress(httpx.HTTPError, OSError):
                 resp = await self._poll_client.post(
@@ -691,6 +704,7 @@ class ClusterState:
             perf_stats=perf_stats or None,
             suppressed_roles=self.deleted_aliases or None,
             trigger=trigger,
+            force=force,
         )
         if changed:
             with contextlib.suppress(OSError):
@@ -729,7 +743,7 @@ class ClusterState:
                             node.node_id,
                             f"{m.id} ({kind_lbl}, {m.last_load_ms:.0f}ms)",
                         )
-            if telemetry.engine_healthy or telemetry.strata_healthy:
+            if telemetry.engine_healthy or telemetry.strata_healthy or telemetry.mlx_healthy:
                 self.record_node_success(node)
             if (
                 node.online

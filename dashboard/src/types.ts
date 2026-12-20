@@ -32,6 +32,7 @@ export interface LoadedModel {
   loading_stalled?: boolean;
   last_load_ms?: number | null;
   last_load_kind?: "cold" | "warm" | null;
+  downloaded_at?: number | null;
 }
 
 export interface GpuProcess {
@@ -101,6 +102,10 @@ export interface NodeTelemetry {
   strata_healthy?: boolean;
   strata_active_model?: string;
   strata_models?: LoadedModel[];
+  mlx_installed?: boolean;
+  mlx_healthy?: boolean;
+  mlx_active_model?: string;
+  mlx_models?: LoadedModel[];
   jeveration_healthy?: boolean;
   kv_cache_keys?: string[];
 }

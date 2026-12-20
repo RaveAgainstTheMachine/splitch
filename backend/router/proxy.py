@@ -524,7 +524,7 @@ def build_openai_models_list(state: ClusterState) -> dict[str, Any]:
     for node in state.nodes.values():
         if not node.online or node.telemetry is None:
             continue
-        for m in (*node.telemetry.models, *node.telemetry.strata_models):
+        for m in (*node.telemetry.models, *node.telemetry.strata_models, *node.telemetry.mlx_models):
             qualified = f"{node.node_id}/{m.id}"
             if qualified not in seen:
                 items.append(

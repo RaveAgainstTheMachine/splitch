@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+import os
+import time
 from typing import Literal
 
 from backend.shared.model_capabilities import (
@@ -34,15 +36,22 @@ ROLE_TASK_KIND: dict[str, Literal["chat", "code", "fim", "embed", "vision", "ima
 }
 
 HYSTERESIS_MARGIN = 5.0
+DEFAULT_RECENT_DOWNLOAD_WINDOW_S = 900.0
+RECENT_DOWNLOAD_TOLERANCE = 2.0
 _SKIP_ID_TOKENS = ("mmproj", "imatrix")
 _NON_LLM_KINDS = {"image-gen", "video-gen", "audio", "component"}
+
+
+def _is_uncensored_or_abliterated(model_id: str, caps: set[str] | list[str] | tuple[str, ...]) -> bool:
+    low = model_id.lower()
+    return "uncen" in caps or "abliterated" in low or "uncensored" in low
 
 
 def _iter_node_models(node: NodeStatus) -> list[LoadedModel]:
     t = node.telemetry
     if t is None:
         return []
-    return [*t.models, *t.strata_models]
+    return [*t.models, *t.strata_models, *t.mlx_models]
 
 
 def inventory_signature(
@@ -216,17 +225,35 @@ def recompute_auto_aliases(
     perf_stats: dict[tuple[str, str], dict[str, float]] | None = None,
     suppressed_roles: set[str] | None = None,
     trigger: str = "sync",
+    force: bool = False,
+    now_ts: float | None = None,
 ) -> tuple[bool, list[str]]:
     """
     Recompute canonical auto-managed aliases across all online nodes.
 
     Manual aliases (`managed_by == "manual"`) and tombstoned roles in
     `suppressed_roles` are never overwritten or recreated.
+    Prefers standard/non-abliterated models over `uncen`/`abliterated` variants on ties.
+    Recently downloaded competitive models (within `SPLITCH_RECENT_DOWNLOAD_WINDOW_S`)
+    bypass `HYSTERESIS_MARGIN` so fresh pulls surface in auto-aliases automatically.
     Returns `(changed, updated_alias_names)` where `changed` only reflects
     structural routing changes (not cosmetic `auto_score`/`auto_reason` drift).
     """
     changed = False
     updated: list[str] = []
+    eff_now = time.time() if now_ts is None else now_ts
+    try:
+        recent_window_s = max(
+            0.0,
+            float(
+                os.getenv(
+                    "SPLITCH_RECENT_DOWNLOAD_WINDOW_S",
+                    str(DEFAULT_RECENT_DOWNLOAD_WINDOW_S),
+                )
+            ),
+        )
+    except ValueError:
+        recent_window_s = DEFAULT_RECENT_DOWNLOAD_WINDOW_S
 
     for role in CANONICAL_AUTO_ROLES:
         if suppressed_roles and role in suppressed_roles:
@@ -235,7 +262,8 @@ def recompute_auto_aliases(
         if existing is not None and existing.managed_by == "manual":
             continue
 
-        candidates: list[tuple[float, str, str, str]] = []
+        # (score, reason, node_id, model_id, is_uncen, downloaded_at)
+        candidates: list[tuple[float, str, str, str, bool, float]] = []
         seen_pairs: set[tuple[str, str]] = set()
         for node_id in sorted(nodes):
             node = nodes[node_id]
@@ -248,7 +276,10 @@ def recompute_auto_aliases(
                 scored = score_candidate(role, node, m, perf_stats=perf_stats)
                 if scored is not None:
                     seen_pairs.add(pair)
-                    candidates.append((scored[0], scored[1], node.node_id, m.id))
+                    caps = set(m.capabilities or ()) | set(infer_model_capabilities(m.id))
+                    is_uncen = _is_uncensored_or_abliterated(m.id, caps)
+                    dl_ts = float(m.downloaded_at) if m.downloaded_at else 0.0
+                    candidates.append((scored[0], scored[1], node.node_id, m.id, is_uncen, dl_ts))
 
         if not candidates:
             if existing is not None and existing.managed_by == "auto":
@@ -257,24 +288,48 @@ def recompute_auto_aliases(
                 updated.append(role)
             continue
 
-        candidates.sort(key=lambda c: (-c[0], c[2], c[3]))
-        best_score, best_reason, primary_node, primary_model = candidates[0]
+        # Prefer higher score, then standard (non-abliterated/non-uncen), then deterministic ID.
+        candidates.sort(key=lambda c: (-c[0], c[4], c[2], c[3]))
+        best_score, best_reason, primary_node, primary_model, _, _ = candidates[0]
 
-        if existing is not None and existing.managed_by == "auto":
-            for c_score, c_reason, c_nid, c_mid in candidates:
-                if c_nid == existing.primary_node and c_mid == existing.primary_model:
-                    if best_score - c_score < HYSTERESIS_MARGIN:
-                        best_score, best_reason, primary_node, primary_model = (
-                            c_score,
-                            c_reason,
-                            c_nid,
-                            c_mid,
-                        )
-                    break
+        if not force and existing is not None and existing.managed_by == "auto":
+            existing_cand = next(
+                (
+                    c
+                    for c in candidates
+                    if c[2] == existing.primary_node and c[3] == existing.primary_model
+                ),
+                None,
+            )
+            if existing_cand is not None:
+                ex_score, ex_reason, ex_nid, ex_mid, _, _ = existing_cand
+                recent_promoted = None
+                if recent_window_s > 0.0:
+                    recent_cands = [
+                        c
+                        for c in candidates
+                        if (c[2] != ex_nid or c[3] != ex_mid)
+                        and c[5] > 0.0
+                        and (eff_now - recent_window_s) <= c[5] <= (eff_now + 60.0)
+                        and c[0] >= ex_score - RECENT_DOWNLOAD_TOLERANCE
+                    ]
+                    if recent_cands:
+                        # Prefer highest score, then standard/non-abliterated, then most recent.
+                        recent_cands.sort(key=lambda c: (-c[0], c[4], -c[5], c[2], c[3]))
+                        recent_promoted = recent_cands[0]
+                if recent_promoted is not None:
+                    best_score, best_reason, primary_node, primary_model, _, _ = recent_promoted
+                elif best_score - ex_score < HYSTERESIS_MARGIN:
+                    best_score, best_reason, primary_node, primary_model = (
+                        ex_score,
+                        ex_reason,
+                        ex_nid,
+                        ex_mid,
+                    )
 
         fallback_node: str | None = None
         fallback_model: str | None = None
-        for _, _, c_nid, c_mid in candidates:
+        for _, _, c_nid, c_mid, _, _ in candidates:
             if c_nid != primary_node:
                 fallback_node = c_nid
                 fallback_model = c_mid

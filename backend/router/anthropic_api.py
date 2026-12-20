@@ -54,7 +54,8 @@ def map_anthropic_model_name(
         return req
     for node in nodes.values():
         if node.online and node.telemetry and any(
-            m.id == req for m in (*node.telemetry.models, *node.telemetry.strata_models)
+            m.id == req
+            for m in (*node.telemetry.models, *node.telemetry.strata_models, *node.telemetry.mlx_models)
         ):
             return req
     lower = req.lower()

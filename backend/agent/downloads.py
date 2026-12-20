@@ -80,6 +80,7 @@ def make_job_tqdm(
     *,
     cap_99: bool = False,
     accumulate_total: bool = False,
+    precomputed_total: bool = False,
 ):
     from tqdm import tqdm as _BaseTqdm
 
@@ -97,7 +98,12 @@ def make_job_tqdm(
             tot = int(getattr(self, "total", 0) or 0)
             if self._counted and tot > 0:
                 with lock:
-                    if accumulate_total:
+                    if precomputed_total:
+                        # Keep pre-fetched snapshot total locked so tiny metadata files
+                        # (e.g. config.json) never overwrite total_bytes and spike to 99.9%.
+                        if job.total_bytes <= 0:
+                            job.total_bytes = tot
+                    elif accumulate_total:
                         job.total_bytes += tot
                     elif cap_99:
                         if job.total_bytes == 0 or tot > job.total_bytes:
@@ -111,7 +117,10 @@ def make_job_tqdm(
                 with lock:
                     job.downloaded_bytes += inc
                     if job.total_bytes > 0 and job.downloaded_bytes > job.total_bytes:
-                        job.downloaded_bytes = job.total_bytes
+                        if precomputed_total:
+                            job.total_bytes = job.downloaded_bytes
+                        else:
+                            job.downloaded_bytes = job.total_bytes
                     tracker.record(job, inc)
                     if job.total_bytes > 0:
                         pct = round((job.downloaded_bytes / job.total_bytes) * 100.0, 1)
@@ -119,6 +128,32 @@ def make_job_tqdm(
             return super().update(n)
 
     return _JobTqdm
+
+
+_MLX_ALLOW_EXTS = (".safetensors", ".json", ".model", ".tiktoken", ".txt")
+
+
+def _preflight_mlx_repo_total_bytes(repo_id: str, hf_token: str) -> int:
+    """Resolve total download size across matching MLX files before snapshot_download."""
+    from huggingface_hub import HfApi
+
+    endpoint = os.getenv("HF_ENDPOINT", "").strip().rstrip("/") or None
+    api = HfApi(endpoint=endpoint, token=hf_token or None)
+    info = api.model_info(repo_id, files_metadata=True)
+    siblings = getattr(info, "siblings", None) or []
+    total = 0
+    has_safetensors = False
+    for sib in siblings:
+        rfilename = str(getattr(sib, "rfilename", "") or "")
+        low = rfilename.lower()
+        if not low.endswith(_MLX_ALLOW_EXTS):
+            continue
+        if low.endswith(".safetensors"):
+            has_safetensors = True
+        total += int(getattr(sib, "size", 0) or 0)
+    if siblings and not has_safetensors:
+        raise ValueError("Repository does not contain MLX .safetensors weights")
+    return total
 
 
 def download_xet_single(
@@ -170,7 +205,23 @@ def download_xet_mlx(
     if tmp_dir.exists():
         shutil.rmtree(tmp_dir)
     tmp_dir.mkdir(parents=True, exist_ok=True)
-    tqdm_cls = make_job_tqdm(job, tracker, cap_99=True)
+    pre_total = 0
+    try:
+        pre_total = _preflight_mlx_repo_total_bytes(job.repo_id, hf_token)
+    except ValueError:
+        raise
+    except Exception as exc:  # noqa: BLE001 — fall back to tqdm accumulation if metadata probe fails
+        logger.debug("MLX repo size preflight skipped for %s: %s", job.repo_id, exc)
+    if pre_total > 0:
+        job.total_bytes = pre_total
+        job.percent = 0.0
+    tqdm_cls = make_job_tqdm(
+        job,
+        tracker,
+        cap_99=True,
+        precomputed_total=pre_total > 0,
+        accumulate_total=pre_total <= 0,
+    )
     try:
         snapshot_download(
             repo_id=job.repo_id,

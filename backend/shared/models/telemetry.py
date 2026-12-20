@@ -34,6 +34,7 @@ class LoadedModel(BaseModel):
     loading_stalled: bool = False
     last_load_ms: float | None = None
     last_load_kind: Literal["cold", "warm"] | None = None
+    downloaded_at: float | None = None
 
 
 class GpuProcess(BaseModel):
@@ -103,6 +104,10 @@ class NodeTelemetry(BaseModel):
     strata_healthy: bool = False
     strata_active_model: str = ""
     strata_models: list[LoadedModel] = Field(default_factory=list)
+    mlx_installed: bool = False
+    mlx_healthy: bool = False
+    mlx_active_model: str = ""
+    mlx_models: list[LoadedModel] = Field(default_factory=list)
     jeveration_healthy: bool = False
     kv_cache_keys: list[str] = Field(default_factory=list)
 

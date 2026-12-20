@@ -813,7 +813,8 @@ export function ModelsTab({
     const node = nodeById[nodeId];
     const models = [
       ...(node?.telemetry?.models ?? []),
-      ...(node?.telemetry?.strata_models ?? [])
+      ...(node?.telemetry?.strata_models ?? []),
+      ...(node?.telemetry?.mlx_models ?? [])
     ];
     if (models.length === 0) return null;
     const base = pathBasename(filename);
@@ -1574,6 +1575,7 @@ export function ModelsTab({
         titleId={aliasDialogTitleId}
         nodes={nodes}
         aliases={aliases}
+        inventory={inventory}
         editAlias={editAlias}
         setEditAlias={setEditAlias}
         onSubmit={saveAlias}

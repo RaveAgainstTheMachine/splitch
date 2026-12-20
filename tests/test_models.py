@@ -1163,4 +1163,31 @@ async def test_router_pull_model_auto_attaches_companion_mmproj(
             assert captured_payloads[0]["mmproj_filename"] == "mmproj-F16.gguf"
 
 
+def test_make_job_tqdm_precomputed_total_locks_large_total_across_tiny_metadata_file() -> None:
+    from backend.agent.downloads import DownloadSpeedTracker, make_job_tqdm
+
+    ten_gb = 10 * 1024**3
+    job = DownloadJob(
+        id="dl-mlx-precomp",
+        node_id="mac",
+        repo_id="mlx-community/Qwen3-14B-4bit",
+        filename="mlx-community--Qwen3-14B-4bit",
+        total_bytes=ten_gb,
+        downloaded_bytes=0,
+        percent=0.0,
+    )
+    tracker = DownloadSpeedTracker()
+    tqdm_cls = make_job_tqdm(job, tracker, cap_99=True, precomputed_total=True)
+
+    # A 1 KB config.json bar completing must NOT overwrite the 10 GB precomputed total or spike to 99.9%.
+    with tqdm_cls(total=1024, desc="config.json", unit="B") as bar:
+        bar.update(1024)
+
+    assert job.total_bytes == ten_gb
+    assert job.downloaded_bytes == 1024
+    assert job.percent == 0.0
+    assert job.percent < 1.0
+
+
+
 

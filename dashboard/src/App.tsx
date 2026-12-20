@@ -1339,11 +1339,11 @@ function NodeCard({
           <h3>Engine Models</h3>
           {!t || !t.engine_healthy ? (
             <p className="muted">Offline ({node.engine_url})</p>
-          ) : t.models.length === 0 && (t.strata_models?.length ?? 0) === 0 ? (
+          ) : t.models.length === 0 && (t.strata_models?.length ?? 0) === 0 && (t.mlx_models?.length ?? 0) === 0 ? (
             <p className="muted">No models.</p>
           ) : (
             <ul>
-              {[...t.models, ...(t.strata_models ?? [])].map((m) => {
+              {[...t.models, ...(t.strata_models ?? []), ...(t.mlx_models ?? [])].map((m) => {
                 const isLoaded = m.status === "loaded";
                 const action = isLoaded ? "unload" : "load";
                 const key = `${node.node_id}:${m.id}:${action}`;

@@ -89,7 +89,7 @@ export function DownloadsDock({
         <div className="downloads-dock__list">
           {visibleDownloads.map((d) => {
             const isRunning = d.status === "downloading";
-            const isIndeterminate = isRunning && d.total_bytes <= 0;
+            const isIndeterminate = isRunning && (d.total_bytes <= 0 || d.downloaded_bytes === 0);
             const engineModel =
               d.status === "completed" ? findEngineModel(d.node_id, d.filename) : null;
             const isLoaded = engineModel?.status === "loaded";
@@ -106,7 +106,14 @@ export function DownloadsDock({
                   </span>
                   <span className="downloads-dock__status">
                     {isRunning ? (
-                      d.total_bytes > 0 ? (
+                      d.downloaded_bytes === 0 ? (
+                        <span className="muted">
+                          {d.total_bytes > 0
+                            ? `Starting… (${(d.total_bytes / 1024 ** 3).toFixed(2)} GB)`
+                            : "Starting…"}
+                          {d.protocol && ` · ${d.protocol.toUpperCase()}`}
+                        </span>
+                      ) : d.total_bytes > 0 ? (
                         <>
                           <strong>{d.percent.toFixed(1)}%</strong>{" "}
                           <span className="muted">

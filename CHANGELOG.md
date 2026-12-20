@@ -3,6 +3,15 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.62.0] - 2026-12-20
+
+### Concurrent Apple Silicon MLX Sidecar, Download UX, Alias Editor & Auto-Alias Recency
+- **Concurrent `mlx-lm` Sidecar (`backend/agent/mlx_routes.py`, `backend/agent/telemetry_poller.py`, `backend/agent/main.py`):** Added managed on-demand `mlx-lm` sidecar (`SPLITCH_MLX_PORT`, default `8087`) mirroring Strata so Apple Silicon nodes serve GGUF (`llama-server`) and MLX (`mlx-lm`) simultaneously. Surfaces on-disk managed MLX snapshots in `NodeTelemetry.mlx_models` even while idle, auto-starts on first `/mlx/proxy/*` or `/models/load` request, and evicts cleanly on Gaming-Mode yield.
+- **Router MLX Proxy & Policy (`backend/router/policy.py`, `backend/router/telemetry.py`, `backend/router/proxy.py`, `backend/router/anthropic_api.py`, `backend/router/chat_stream_runner.py`):** Added `RouteDecision.use_mlx_proxy`, `/mlx/proxy/*` upstream resolution, and `*t.mlx_models` enumeration across routing, `/v1/models`, Anthropic alias resolution, and Gaming-Mode yield cleanup.
+- **MLX Download Progress & Startup UX (`backend/agent/downloads.py`, `dashboard/src/components/models/DownloadsDock.tsx`):** Added `_preflight_mlx_repo_total_bytes()` and `precomputed_total` locking in `make_job_tqdm()` so tiny metadata files (`config.json`) never overwrite `total_bytes` or jump to `99.9%`. Displays `"Starting… (X.XX GB)"` with an indeterminate progress bar until bytes flow.
+- **Manual Alias Editor Picker (`dashboard/src/components/models/AliasDialogs.tsx`, `ModelsTab.tsx`, `ChatTab.tsx`, `SecondaryChatPane.tsx`, `App.tsx`):** Replaced browser-filtered `<datalist>` with a `<select>` dropdown + `"Custom model ID…"` option listing all `models`, `strata_models`, and `mlx_models` on the selected node, plus inline diagnostic hints for unserved on-disk MLX/GGUF files.
+- **Auto-Alias Recency Promotion & Non-Abliterated Tie-Break (`backend/router/auto_aliases.py`, `backend/router/telemetry.py`):** Added `downloaded_at` on `LoadedModel` so recently downloaded competitive models (within `SPLITCH_RECENT_DOWNLOAD_WINDOW_S`, default `900s`) bypass `HYSTERESIS_MARGIN`, preferred standard/non-abliterated weights over `uncen`/`abliterated` variants on equal scores, and forwarded `force=True` through `sync_auto_aliases()`.
+
 ## [0.61.2] - 2026-12-20
 
 ### Co-Located Cluster CA Parity & Benchmark Script Fixes

@@ -94,6 +94,12 @@ from backend.agent.media_routes import (
 from backend.agent.media_routes import (
     scan_local_media_models as _scan_local_media_models_impl,
 )
+from backend.agent.mlx_routes import (
+    build_mlx_agent_router,
+    mlx_model_action,
+    resolve_mlx_python,
+    stop_mlx_sidecar,
+)
 from backend.agent.model_files import (
     GGUF_SHARD_RE as _GGUF_SHARD_RE,
 )
@@ -278,6 +284,8 @@ NODE_ROLE: NodeRole = (
 ENGINE_URL = os.getenv("SPLITCH_ENGINE_URL", "http://127.0.0.1:8081").rstrip("/")
 STRATA_PORT = int(os.getenv("SPLITCH_STRATA_PORT", "8085"))
 STRATA_URL = os.getenv("SPLITCH_STRATA_URL", f"http://127.0.0.1:{STRATA_PORT}").rstrip("/")
+MLX_PORT = int(os.getenv("SPLITCH_MLX_PORT", "8087"))
+MLX_URL = os.getenv("SPLITCH_MLX_URL", f"http://127.0.0.1:{MLX_PORT}").rstrip("/")
 JEVERATION_PORT = int(os.getenv("SPLITCH_JEVERATION_PORT", "8084"))
 MEDIA_URL = os.getenv("SPLITCH_MEDIA_URL", "").strip().rstrip("/")
 def _default_storage_path() -> str:
@@ -338,6 +346,9 @@ from backend.agent.telemetry_poller import (  # noqa: F401
     _probe_single_media_url,
 )
 from backend.agent.telemetry_poller import (
+    _probe_mlx_sidecar as _probe_mlx_sidecar_impl,
+)
+from backend.agent.telemetry_poller import (
     _probe_strata_sidecar as _probe_strata_sidecar_impl,
 )
 
@@ -353,6 +364,22 @@ async def _probe_strata_sidecar(
 ) -> tuple[bool, str, list[LoadedModel]]:
     return await _probe_strata_sidecar_impl(
         client, strata_url=STRATA_URL, engine_url=ENGINE_URL
+    )
+
+
+async def _probe_mlx_sidecar(
+    client: httpx.AsyncClient,
+    *,
+    engine_kind: EngineKind,
+    mlx_installed: bool,
+) -> tuple[bool, str, list[LoadedModel]]:
+    return await _probe_mlx_sidecar_impl(
+        client,
+        mlx_url=MLX_URL,
+        engine_url=ENGINE_URL,
+        engine_kind=engine_kind,
+        storage_path=STORAGE_PATH,
+        mlx_installed=mlx_installed,
     )
 
 
@@ -386,6 +413,9 @@ class AgentState:
         self.strata_proc: asyncio.subprocess.Process | None = None
         self.strata_log_tail: deque[str] = deque(maxlen=80)
         self.strata_job: StrataJobState = StrataJobState()
+        self.mlx_proc: asyncio.subprocess.Process | None = None
+        self.mlx_log_tail: deque[str] = deque(maxlen=80)
+        self.mlx_start_lock: asyncio.Lock = asyncio.Lock()
         self.jev_proc: asyncio.subprocess.Process | None = None
         self.jev_port: int = JEVERATION_PORT
         self.jev_healthy: bool = False
@@ -446,7 +476,7 @@ class AgentState:
         effective_role: NodeRole = NODE_ROLE
         managed_pids = {
             p.pid
-            for p in (self.sd_proc, self.strata_proc, self.jev_proc)
+            for p in (self.sd_proc, self.strata_proc, self.mlx_proc, self.jev_proc)
             if p is not None and p.returncode is None and p.pid
         }
         gpus, procs, rec_backend = await collect_all_gpus(managed_pids=managed_pids)
@@ -553,6 +583,11 @@ class AgentState:
                             [*(m.verified_capabilities or []), *(cf.verified_capabilities or [])]
                         )
                     )
+                    mtime_ts: float | None = None
+                    with contextlib.suppress(OSError):
+                        disk_p = Path(STORAGE_PATH) / cf.filename
+                        if disk_p.exists():
+                            mtime_ts = disk_p.stat().st_mtime
                     m = m.model_copy(
                         update={
                             "size_bytes": m.size_bytes or (int(cf.size_gb * (1024**3)) if cf.size_gb > 0 else None),
@@ -563,6 +598,7 @@ class AgentState:
                             "capability_source": "verified" if merged_verified else "discovered",
                             "model_kind": cf.model_kind if m.model_kind == "llm" else m.model_kind,
                             "is_component": m.is_component or cf.is_component,
+                            "downloaded_at": m.downloaded_at or mtime_ts,
                         }
                     )
                 if not m.is_component:
@@ -574,6 +610,12 @@ class AgentState:
         strata_installed = await asyncio.to_thread(lambda: resolve_strata_bin() is not None)
         strata_healthy, strata_active_model, strata_models = await _probe_strata_sidecar(
             self.client
+        )
+        mlx_installed = await asyncio.to_thread(lambda: resolve_mlx_python() is not None)
+        mlx_healthy, mlx_active_model, mlx_models = await _probe_mlx_sidecar(
+            self.client,
+            engine_kind=engine_kind,
+            mlx_installed=mlx_installed,
         )
         jev_healthy, jev_vram_mb = await probe_jeveration_health(self.client, self.jev_port)
         self.jev_healthy = jev_healthy
@@ -638,6 +680,10 @@ class AgentState:
             strata_healthy=strata_healthy,
             strata_active_model=strata_active_model,
             strata_models=strata_models,
+            mlx_installed=mlx_installed,
+            mlx_healthy=mlx_healthy,
+            mlx_active_model=mlx_active_model,
+            mlx_models=mlx_models,
             jeveration_healthy=jev_healthy,
             kv_cache_keys=kv_keys,
         )
@@ -670,6 +716,7 @@ async def lifespan(_app: FastAPI):
         state.jev_proc.terminate()
         with contextlib.suppress(TimeoutError, ProcessLookupError):
             await asyncio.wait_for(state.jev_proc.wait(), timeout=3.0)
+    await stop_mlx_sidecar(sys.modules[__name__])
     if state._refresh_task:
         state._refresh_task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
@@ -747,6 +794,10 @@ async def get_metrics() -> NodeTelemetry:
 async def model_action(action: Literal["load", "unload"], req: ModelActionRequest) -> dict:
     if not re.fullmatch(r"[A-Za-z0-9._:/\-]+", req.model):
         raise HTTPException(status_code=400, detail="Invalid model identifier")
+    primary_ids = {m.id for m in state.snapshot.models}
+    mlx_ids = {m.id for m in state.snapshot.mlx_models}
+    if req.model in mlx_ids and req.model not in primary_ids:
+        return await mlx_model_action(sys.modules[__name__], action, req.model)
     assert state.client is not None
     try:
         t0 = time.perf_counter()
@@ -1007,6 +1058,7 @@ def _build_strata_status() -> NodeStrataStatus:
 
 app.include_router(build_media_agent_router(lambda: sys.modules[__name__]))
 app.include_router(build_strata_agent_router(lambda: sys.modules[__name__]))
+app.include_router(build_mlx_agent_router(lambda: sys.modules[__name__]))
 app.include_router(build_jeveration_agent_router(lambda: sys.modules[__name__]))
 app.include_router(build_kv_agent_router(lambda: sys.modules[__name__]))
 app.include_router(

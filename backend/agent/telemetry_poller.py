@@ -337,6 +337,101 @@ async def _probe_strata_sidecar(
     return False, "", []
 
 
+def _scan_on_disk_mlx_loaded_models(storage_path: str) -> list[LoadedModel]:
+    """Return on-disk managed MLX snapshots as unloaded `LoadedModel` entries."""
+    from backend.agent.model_files import scan_local_mlx_models
+
+    if not storage_path:
+        return []
+    mlx_root = Path(storage_path) / "mlx"
+    out: list[LoadedModel] = []
+    for cf in scan_local_mlx_models(storage_path):
+        if cf.is_component or not cf.managed:
+            continue
+        model_id = cf.filename.replace("--", "/")
+        mtime: float | None = None
+        entry = mlx_root / cf.filename
+        with contextlib.suppress(OSError):
+            if entry.exists():
+                mtime = entry.stat().st_mtime
+        out.append(
+            LoadedModel(
+                id=model_id,
+                status="unloaded",
+                capabilities=list(cf.capabilities or ()),
+                verified_capabilities=list(cf.verified_capabilities or ()),
+                capability_source="verified" if cf.verified_capabilities else "discovered",
+                size_bytes=int(cf.size_gb * (1024**3)) if cf.size_gb > 0 else None,
+                params_b=cf.params_b,
+                quant=cf.quant,
+                model_kind=cf.model_kind,
+                is_component=False,
+                downloaded_at=mtime,
+            )
+        )
+    return out
+
+
+async def _probe_mlx_sidecar(
+    client: httpx.AsyncClient,
+    *,
+    mlx_url: str,
+    engine_url: str,
+    engine_kind: EngineKind,
+    storage_path: str,
+    mlx_installed: bool,
+) -> tuple[bool, str, list[LoadedModel]]:
+    """Probe the concurrent Apple Silicon `mlx-lm` sidecar without blocking hot paths.
+
+    When `mlx_installed=True` and the sidecar is idle, still returns on-disk managed MLX
+    models as `status="unloaded"` so they remain visible in telemetry, Alias Editor, and
+    Auto-Aliases and auto-launch on first request.
+    """
+    if mlx_url == engine_url or engine_kind == "mlx-lm":
+        return False, "", []
+
+    on_disk = _scan_on_disk_mlx_loaded_models(storage_path) if mlx_installed else []
+    by_id: dict[str, LoadedModel] = {m.id: m for m in on_disk}
+    by_id_norm: dict[str, LoadedModel] = {m.id.replace("/", "--"): m for m in on_disk}
+
+    try:
+        r = await client.get(f"{mlx_url}/v1/models", timeout=1.0)
+        if r.status_code == 200:
+            body = r.json()
+            if isinstance(body, dict) and isinstance(body.get("data"), list):
+                live = _normalize_models(body)
+                merged: list[LoadedModel] = []
+                seen: set[str] = set()
+                for m in live:
+                    seen.add(m.id)
+                    disk = by_id.get(m.id) or by_id_norm.get(m.id.replace("/", "--"))
+                    if disk is not None:
+                        caps = list(dict.fromkeys([*(m.capabilities or ()), *(disk.capabilities or ())]))
+                        m = m.model_copy(
+                            update={
+                                "size_bytes": m.size_bytes or disk.size_bytes,
+                                "params_b": m.params_b if m.params_b is not None else disk.params_b,
+                                "quant": m.quant or disk.quant,
+                                "capabilities": caps,
+                                "model_kind": disk.model_kind if m.model_kind == "llm" else m.model_kind,
+                                "downloaded_at": m.downloaded_at or disk.downloaded_at,
+                            }
+                        )
+                    merged.append(m)
+                for d in on_disk:
+                    if d.id not in seen:
+                        merged.append(d)
+                active = next(
+                    (m.id for m in merged if m.status == "loaded"),
+                    "",
+                )
+                return True, active, merged
+    except (httpx.HTTPError, ValueError):
+        pass
+
+    return False, "", on_disk
+
+
 async def _probe_single_media_url(
     client: httpx.AsyncClient, base: str
 ) -> tuple[bool, MediaEngineKind, list[str]]:

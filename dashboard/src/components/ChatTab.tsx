@@ -507,7 +507,7 @@ export function ChatTab({
   const modelOptions = useMemo(() => {
     const capLookup = new Map<string, string[]>();
     for (const n of snapshot?.nodes ?? []) {
-      for (const m of [...(n.telemetry?.models ?? []), ...(n.telemetry?.strata_models ?? [])]) {
+      for (const m of [...(n.telemetry?.models ?? []), ...(n.telemetry?.strata_models ?? []), ...(n.telemetry?.mlx_models ?? [])]) {
         if (m.capabilities && m.capabilities.length > 0) {
           capLookup.set(`${n.node_id}:${m.id}`, m.capabilities);
         }
@@ -561,7 +561,7 @@ export function ChatTab({
       });
     }
     for (const n of snapshot?.nodes ?? []) {
-      for (const m of [...(n.telemetry?.models ?? []), ...(n.telemetry?.strata_models ?? [])]) {
+      for (const m of [...(n.telemetry?.models ?? []), ...(n.telemetry?.strata_models ?? []), ...(n.telemetry?.mlx_models ?? [])]) {
         if (isNonFirstShardModel(m.id)) continue;
         opts.push({
           value: `${n.node_id}/${m.id}`,
