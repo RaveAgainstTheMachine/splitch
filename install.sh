@@ -682,7 +682,7 @@ if [ "$SPLITCH_AGENT_ONLY" != "1" ]; then
     ok "Initialized router API key & Ed25519 agent keypair"
   fi
   if "$SPLITCH_BIN_DIR/splitch" tls init >/dev/null 2>&1; then
-    ok "Initialized native HTTPS TLS certificate"
+    ok "Initialized Cluster Root CA & HTTPS TLS certificate"
   fi
 fi
 

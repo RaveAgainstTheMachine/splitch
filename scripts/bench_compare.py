@@ -151,6 +151,7 @@ async def _run_single_stream(
     t0 = time.perf_counter()
     ttft_ms: float | None = None
     text_parts: list[str] = []
+    reasoning_parts: list[str] = []
     tool_calls_seen = False
     completion_tokens = 0
     prompt_tokens = 0
@@ -194,11 +195,16 @@ async def _run_single_stream(
                 if not choices:
                     continue
                 delta = choices[0].get("delta") or {}
-                piece = delta.get("content") or ""
-                if piece:
+                content_piece = delta.get("content") or ""
+                reasoning_piece = delta.get("reasoning_content") or delta.get("reasoning") or ""
+                if content_piece:
                     if ttft_ms is None:
                         ttft_ms = round((time.perf_counter() - t0) * 1000.0, 1)
-                    text_parts.append(piece)
+                    text_parts.append(content_piece)
+                if reasoning_piece:
+                    if ttft_ms is None:
+                        ttft_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+                    reasoning_parts.append(reasoning_piece)
                 if delta.get("tool_calls"):
                     if ttft_ms is None:
                         ttft_ms = round((time.perf_counter() - t0) * 1000.0, 1)
@@ -208,8 +214,9 @@ async def _run_single_stream(
 
     duration_ms = round((time.perf_counter() - t0) * 1000.0, 1)
     full_text = "".join(text_parts).strip()
-    if completion_tokens <= 0 and full_text:
-        completion_tokens = max(1, len(full_text) // 4)
+    reasoning_text = "".join(reasoning_parts).strip()
+    if completion_tokens <= 0 and (full_text or reasoning_text):
+        completion_tokens = max(1, (len(full_text) + len(reasoning_text)) // 4)
     gen_s = max(0.001, (duration_ms - (ttft_ms or 0.0)) / 1000.0)
     tps = round(completion_tokens / gen_s, 2) if completion_tokens > 0 and not error else None
 

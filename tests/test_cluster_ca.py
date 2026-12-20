@@ -5,7 +5,9 @@ from __future__ import annotations
 import base64
 import datetime
 import json
+import os
 import ssl
+import subprocess
 import sys
 import threading
 from collections.abc import Iterator
@@ -29,6 +31,7 @@ from backend.shared.tls import (
     ensure_router_cert,
     generate_agent_csr,
     generate_self_signed_cert,
+    resolve_tls_files,
     sign_agent_csr,
 )
 
@@ -463,3 +466,223 @@ def test_rotate_tls_preserves_ca_by_default_and_rotates_ca_when_requested(
         _verify_signed_by(leaf_cert_new, ca_cert_new)
         with pytest.raises(InvalidSignature):
             _verify_signed_by(leaf_cert_new, ca_cert_initial)
+
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+_TLS_ENV_VARS = (
+    "SPLITCH_TLS_CERT",
+    "SPLITCH_TLS_KEY",
+    "SPLITCH_LETSENCRYPT_DOMAIN",
+    "SPLITCH_BEHIND_PROXY",
+    "SPLITCH_TLS_SELF_SIGNED",
+)
+
+
+def _clear_tls_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in _TLS_ENV_VARS:
+        monkeypatch.delenv(name, raising=False)
+
+
+def _clean_cli_env(data_root: Path) -> dict[str, str]:
+    env = dict(os.environ)
+    for name in _TLS_ENV_VARS:
+        env.pop(name, None)
+    env["SPLITCH_DATA_ROOT"] = str(data_root)
+    return env
+
+
+def test_resolve_tls_files_agent_colocated_ca_autosign(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _clear_tls_env(monkeypatch)
+    monkeypatch.setenv("SPLITCH_DATA_ROOT", str(tmp_path))
+
+    ca_cert_path, ca_key_path, _ = ensure_cluster_ca()
+    certs_dir = tmp_path / "certs"
+    agent_cert_path = certs_dir / "agent.crt"
+    agent_key_path = certs_dir / "agent.key"
+    assert ca_cert_path.is_file()
+    assert ca_key_path.is_file()
+    assert not agent_cert_path.exists()
+    assert not agent_key_path.exists()
+
+    cert_str, key_str = resolve_tls_files(role="agent")
+    assert cert_str == str(agent_cert_path.resolve())
+    assert key_str == str(agent_key_path.resolve())
+    assert agent_cert_path.is_file()
+    assert agent_key_path.is_file()
+    assert not (certs_dir / "splitch-selfsigned.crt").exists()
+
+    if sys.platform != "win32":
+        assert (agent_cert_path.stat().st_mode & 0o777) == 0o644
+        assert (agent_key_path.stat().st_mode & 0o777) == 0o600
+
+    ca_cert = x509.load_pem_x509_certificate(ca_cert_path.read_bytes())
+    agent_cert = x509.load_pem_x509_certificate(agent_cert_path.read_bytes())
+    assert agent_cert.extensions.get_extension_for_class(x509.BasicConstraints).value.ca is False
+    eku = agent_cert.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value
+    assert ExtendedKeyUsageOID.SERVER_AUTH in eku
+    _verify_signed_by(agent_cert, ca_cert)
+
+    # Full TLS handshake verification against Cluster Root CA
+    ssl_ctx = ssl.create_default_context(cafile=str(ca_cert_path))
+    with (
+        _loopback_https_server(agent_cert_path, agent_key_path) as base_url,
+        httpx.Client(verify=ssl_ctx, timeout=5.0) as client,
+    ):
+        resp = client.get(f"{base_url}/health")
+        assert resp.status_code == 200
+        assert resp.json()["ok"] is True
+
+    # Idempotent reuse on subsequent calls
+    initial_pem = agent_cert_path.read_text(encoding="utf-8")
+    cert_str_2, key_str_2 = resolve_tls_files(role="agent")
+    assert (cert_str_2, key_str_2) == (cert_str, key_str)
+    assert agent_cert_path.read_text(encoding="utf-8") == initial_pem
+
+
+def test_resolve_tls_files_agent_without_ca_key_falls_back_to_self_signed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _clear_tls_env(monkeypatch)
+
+    # Case 1: completely empty certs dir (remote worker pre-join)
+    empty_root = tmp_path / "empty_worker"
+    monkeypatch.setenv("SPLITCH_DATA_ROOT", str(empty_root))
+    cert_str, key_str = resolve_tls_files(role="agent")
+    assert cert_str is not None and key_str is not None
+    assert Path(cert_str).name == "splitch-selfsigned.crt"
+    assert Path(key_str).name == "splitch-selfsigned.key"
+    assert Path(cert_str).is_file()
+    assert Path(key_str).is_file()
+    assert not (empty_root / "certs" / "agent.crt").exists()
+
+    # Case 2: cluster-ca.pem present WITHOUT cluster-ca.key
+    src_ca_cert, _, _ = ensure_cluster_ca(tmp_path / "src_ca" / "certs")
+    partial_root = tmp_path / "partial_worker"
+    partial_certs = partial_root / "certs"
+    partial_certs.mkdir(parents=True, exist_ok=True)
+    (partial_certs / "cluster-ca.pem").write_text(
+        src_ca_cert.read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("SPLITCH_DATA_ROOT", str(partial_root))
+    cert_str_2, key_str_2 = resolve_tls_files(role="agent")
+    assert cert_str_2 is not None and key_str_2 is not None
+    assert Path(cert_str_2).name == "splitch-selfsigned.crt"
+    assert Path(key_str_2).name == "splitch-selfsigned.key"
+    assert not (partial_certs / "agent.crt").exists()
+    assert not (partial_certs / "cluster-ca.key").exists()
+
+
+def test_cli_tls_init_and_status_precedence(tmp_path: Path) -> None:
+    out_dir = tmp_path / "cli_out_certs"
+    init_proc = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "backend.cli",
+            "tls",
+            "init",
+            "--out-dir",
+            str(out_dir),
+            "--domain",
+            "router.test.local",
+            "--ip",
+            "127.0.0.1",
+        ],
+        cwd=_REPO_ROOT,
+        env=_clean_cli_env(tmp_path / "unused_root"),
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+    )
+    assert init_proc.returncode == 0, f"stderr={init_proc.stderr}\nstdout={init_proc.stdout}"
+
+    ca_pem = out_dir / "cluster-ca.pem"
+    ca_key = out_dir / "cluster-ca.key"
+    router_crt = out_dir / "router.crt"
+    router_key = out_dir / "router.key"
+    assert ca_pem.is_file()
+    assert ca_key.is_file()
+    assert router_crt.is_file()
+    assert router_key.is_file()
+
+    ca_cert = x509.load_pem_x509_certificate(ca_pem.read_bytes())
+    router_cert = x509.load_pem_x509_certificate(router_crt.read_bytes())
+    _verify_signed_by(router_cert, ca_cert)
+
+    ssl_ctx = ssl.create_default_context(cafile=str(ca_pem))
+    with (
+        _loopback_https_server(router_crt, router_key) as base_url,
+        httpx.Client(verify=ssl_ctx, timeout=5.0) as client,
+    ):
+        resp = client.get(f"{base_url}/health")
+        assert resp.status_code == 200
+        assert resp.json()["ok"] is True
+
+    # Verify `splitch tls status --json` precedence: router.crt > agent.crt > splitch-selfsigned.crt
+    status_root = tmp_path / "status_root"
+    status_certs = status_root / "certs"
+    ensure_router_cert(certs_dir=status_certs, ips=["127.0.0.1"])
+    _, csr_pem = generate_agent_csr(
+        key_path=status_certs / "agent.key",
+        node_id="status-agent",
+        ips=["127.0.0.1"],
+    )
+    agent_pem, _, _ = sign_agent_csr(csr_pem, certs_dir=status_certs)
+    (status_certs / "agent.crt").write_text(agent_pem, encoding="utf-8")
+    generate_self_signed_cert(
+        cert_path=status_certs / "splitch-selfsigned.crt",
+        key_path=status_certs / "splitch-selfsigned.key",
+        ips=["127.0.0.1"],
+    )
+
+    def _run_status() -> dict[str, Any]:
+        proc = subprocess.run(
+            [sys.executable, "-m", "backend.cli", "tls", "status", "--json"],
+            cwd=_REPO_ROOT,
+            env=_clean_cli_env(status_root),
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+        )
+        assert proc.returncode == 0, f"stderr={proc.stderr}\nstdout={proc.stdout}"
+        return json.loads(proc.stdout)
+
+    st_router = _run_status()
+    assert st_router["exists"] is True
+    assert Path(st_router["path"]).name == "router.crt"
+
+    (status_certs / "router.crt").unlink()
+    st_agent = _run_status()
+    assert st_agent["exists"] is True
+    assert Path(st_agent["path"]).name == "agent.crt"
+
+    (status_certs / "agent.crt").unlink()
+    st_self = _run_status()
+    assert st_self["exists"] is True
+    assert Path(st_self["path"]).name == "splitch-selfsigned.crt"
+
+    (status_certs / "splitch-selfsigned.crt").unlink()
+    st_missing = _run_status()
+    assert st_missing["exists"] is False
+    assert Path(st_missing["path"]).name == "router.crt"
+
+
+def test_installers_pure_ascii_and_ca_init_without_openssl_tls_fallback() -> None:
+    ps1_bytes = (_REPO_ROOT / "install.ps1").read_bytes()
+    assert not ps1_bytes.startswith(b"\xef\xbb\xbf")
+    ps1_text = ps1_bytes.decode("utf-8")
+    assert all(ord(ch) <= 0x7F for ch in ps1_text)
+    assert "openssl" not in ps1_text.lower()
+    assert "backend.cli tls init" in ps1_text
+    assert "Cluster Root CA" in ps1_text
+
+    sh_text = (_REPO_ROOT / "install.sh").read_text(encoding="utf-8")
+    assert "tls init" in sh_text
+    assert "Cluster Root CA" in sh_text

@@ -67,8 +67,8 @@ from backend.shared.secrets import (
 from backend.shared.security import is_loopback_host
 from backend.shared.tls import (
     default_certs_dir,
+    ensure_router_cert,
     generate_agent_csr,
-    generate_self_signed_cert,
     inspect_certificate,
     issue_letsencrypt_cert,
     resolve_tls_files,
@@ -549,9 +549,8 @@ def _cmd_tls(args: argparse.Namespace) -> int:
     if args.tls_cmd == "init":
         out_dir = Path(args.out_dir).expanduser() if args.out_dir else default_certs_dir()
         try:
-            cert, key = generate_self_signed_cert(
-                cert_path=out_dir / "splitch-selfsigned.crt",
-                key_path=out_dir / "splitch-selfsigned.key",
+            cert, key, _ = ensure_router_cert(
+                certs_dir=out_dir,
                 domains=args.domain or None,
                 ips=args.ip or None,
                 days=args.days,
@@ -560,13 +559,15 @@ def _cmd_tls(args: argparse.Namespace) -> int:
         except (OSError, RuntimeError, ValueError) as exc:
             print(f"[splitch] TLS init failed: {exc}", file=sys.stderr)
             return 1
+        ca_cert = out_dir / "cluster-ca.pem"
         info = inspect_certificate(cert)
-        print(f"  ✓ Certificate: {cert}")
-        print(f"  ✓ Private Key: {key} (0600)")
+        print(f"  ✓ Cluster Root CA:    {ca_cert}")
+        print(f"  ✓ Router Certificate: {cert}")
+        print(f"  ✓ Private Key:        {key} (0600)")
         if info.get("san"):
-            print(f"  ✓ SANs:        {info['san']}")
+            print(f"  ✓ SANs:               {info['san']}")
         if info.get("not_after"):
-            print(f"  ✓ Valid Until: {info['not_after']}")
+            print(f"  ✓ Valid Until:        {info['not_after']}")
         print(f"\nStart HTTPS directly:\n  splitch router --ssl-certfile {cert} --ssl-keyfile {key}")
         return 0
 
@@ -649,7 +650,16 @@ def _cmd_tls(args: argparse.Namespace) -> int:
 
     # status
     cert_arg = getattr(args, "cert", None) or os.getenv("SPLITCH_TLS_CERT", "").strip()
-    target = Path(cert_arg).expanduser() if cert_arg else (default_certs_dir() / "splitch-selfsigned.crt")
+    if cert_arg:
+        target = Path(cert_arg).expanduser()
+    else:
+        cdir = default_certs_dir()
+        candidates = (
+            cdir / "router.crt",
+            cdir / "agent.crt",
+            cdir / "splitch-selfsigned.crt",
+        )
+        target = next((p for p in candidates if p.is_file()), cdir / "router.crt")
     info = inspect_certificate(target)
     if args.json:
         print(json.dumps(info, indent=2))

@@ -720,9 +720,9 @@ if (-not $AgentOnly) {
     }
     try {
         & $VenvPython -m backend.cli tls init | Out-Null
-        Write-Ok "Initialized native HTTPS TLS certificate"
+        Write-Ok "Initialized Cluster Root CA & HTTPS TLS certificate"
     } catch {
-        Write-Warn "Skipped TLS init (install OpenSSL or pass --http behind a reverse proxy)"
+        Write-Warn "Skipped TLS init (certificates will auto-generate on first 'splitch up')"
     }
 }
 if (-not $AgentOnly -and -not $NoDesktop) {

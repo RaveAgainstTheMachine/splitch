@@ -3,6 +3,13 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.61.2] - 2026-12-20
+
+### Co-Located Cluster CA Parity & Benchmark Script Fixes
+- **Co-Located Agent Auto-Signing (`backend/shared/tls.py`):** In `resolve_tls_files(..., role="agent")`, when `agent.crt`/`agent.key` are absent but local `cluster-ca.pem` + `cluster-ca.key` exist on the same host, automatically generate `agent.key` + CSR and sign `agent.crt` locally via `sign_agent_csr()`.
+- **CLI & Installer CA Parity (`backend/cli.py`, `install.sh`, `install.ps1`):** Upgraded `splitch tls init` to initialize the Cluster Root CA (`cluster-ca.pem` + `0600 cluster-ca.key`) and CA-signed `router.crt`/`router.key` via `ensure_router_cert()`, updated `splitch tls status` to check `router.crt` → `agent.crt` → `splitch-selfsigned.crt`, and removed the obsolete OpenSSL warning from `install.ps1` (pure ASCII).
+- **Thinking-Model TTFT & KV `ok` Verification (`scripts/bench_compare.py`, `scripts/bench_kv_resume.py`):** Counted `delta.reasoning_content` / `delta.reasoning` alongside `delta.content` when recording `ttft_ms` (plus reasoning token fallback estimate when `usage` is omitted), and checked `ok is False` on HTTP 200 responses from `/api/kv/nodes/{node_id}/save` and `/restore`.
+
 ## [0.61.1] - 2026-12-20
 
 ### Reload Router HTTP Clients After CSR Signing

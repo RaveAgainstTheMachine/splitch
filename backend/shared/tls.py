@@ -5,8 +5,9 @@ Uses pure-Python `cryptography.x509` (ECDSA P-256) with zero `openssl` CLI depen
 working identically across Linux, macOS, and Windows:
   1. Router-as-Cluster-CA (`cluster-ca.pem` + `0600 cluster-ca.key`) signing both the
      router leaf cert (`router.crt`) and every enrolled worker node's CSR (`agent.crt`).
-  2. Standalone self-signed ECDSA P-256 certificates (`splitch tls init`) for pre-join
-     nodes or single-node setups.
+  2. `splitch tls init` initializes the Cluster Root CA + CA-signed router cert
+     (`cluster-ca.pem` + `router.crt`), while `generate_self_signed_cert()` remains
+     as a fallback for pre-join remote worker nodes without a local CA key.
   3. Custom / enterprise CA or Let's Encrypt certificates (`--ssl-certfile/--ssl-keyfile`
      or `splitch tls letsencrypt <domain>`).
   4. External HTTPS reverse proxy termination (`--behind-proxy`).
@@ -631,6 +632,17 @@ def resolve_tls_files(
         agent_key = certs_dir / "agent.key"
         if agent_cert.is_file() and agent_key.is_file():
             _chmod_private(agent_key)
+            return str(agent_cert), str(agent_key)
+        # Co-located router + agent on the same host: auto-sign agent.crt from local Cluster CA.
+        ca_cert = certs_dir / "cluster-ca.pem"
+        ca_key = certs_dir / "cluster-ca.key"
+        if ca_cert.is_file() and ca_key.is_file():
+            _, csr_pem = generate_agent_csr(key_path=agent_key, node_id=socket.gethostname())
+            signed_pem, _, _ = sign_agent_csr(csr_pem, certs_dir=certs_dir)
+            agent_cert.write_text(signed_pem, encoding="utf-8")
+            if os.name != "nt":
+                with contextlib.suppress(OSError):
+                    os.chmod(agent_cert, 0o644)
             return str(agent_cert), str(agent_key)
 
     env_self = os.getenv("SPLITCH_TLS_SELF_SIGNED", "").strip().lower() in ("1", "true", "yes")

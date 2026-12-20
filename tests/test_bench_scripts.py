@@ -14,15 +14,30 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 class _BenchLoopbackServer:
     """Real loopback HTTP server implementing Splitch SSE, status, control, and KV endpoints."""
 
-    def __init__(self, *, expected_api_key: str = "", force_error: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        expected_api_key: str = "",
+        force_error: bool = False,
+        reasoning_field: str | None = None,
+        omit_usage: bool = False,
+        save_ok_false_error: str | None = None,
+        restore_ok_false_error: str | None = None,
+    ) -> None:
         self.expected_api_key = expected_api_key
         self.force_error = force_error
+        self.reasoning_field = reasoning_field
+        self.omit_usage = omit_usage
+        self.save_ok_false_error = save_ok_false_error
+        self.restore_ok_false_error = restore_ok_false_error
         self.lock = threading.Lock()
         self.calls: list[tuple[str, str, dict[str, Any] | None]] = []
         self.gaming_mode = False
@@ -128,6 +143,12 @@ class _BenchLoopbackServer:
                     return
 
                 if path.startswith("/api/kv/nodes/") and path.endswith("/save"):
+                    if parent.save_ok_false_error is not None:
+                        self._send_json(
+                            200,
+                            {"ok": False, "error": parent.save_ok_false_error},
+                        )
+                        return
                     self._send_json(
                         200,
                         {"ok": True, "size_bytes": 10 * 1024 * 1024, "elapsed_ms": 12.5},
@@ -135,6 +156,12 @@ class _BenchLoopbackServer:
                     return
 
                 if path.startswith("/api/kv/nodes/") and path.endswith("/restore"):
+                    if parent.restore_ok_false_error is not None:
+                        self._send_json(
+                            200,
+                            {"ok": False, "error": parent.restore_ok_false_error},
+                        )
+                        return
                     self._send_json(200, {"ok": True, "elapsed_ms": 4.2})
                     return
 
@@ -194,18 +221,34 @@ class _BenchLoopbackServer:
                     else:
                         # Single-message cold prefill takes longer than multi-turn warm/branch.
                         time.sleep(0.025 if len(messages) == 1 else 0.003)
-                        chunks = [
-                            {
-                                "choices": [
-                                    {"delta": {"content": "KV cache stores attention state. "}}
+                        if parent.reasoning_field:
+                            r_key = parent.reasoning_field
+                            if "p95 latency" in last_content:
+                                # Reasoning-only stream (no delta.content at all)
+                                chunks = [
+                                    {"choices": [{"delta": {r_key: "R" * 40}}]},
                                 ]
-                            },
-                            {"choices": [{"delta": {"content": "vram_free_mb=16384."}}]},
-                            {
-                                "choices": [],
-                                "usage": {"prompt_tokens": 32, "completion_tokens": 14},
-                            },
-                        ]
+                            else:
+                                chunks = [
+                                    {"choices": [{"delta": {r_key: "R" * 40}}]},
+                                    {"choices": [{"delta": {"content": "C" * 12}}]},
+                                ]
+                        else:
+                            chunks = [
+                                {
+                                    "choices": [
+                                        {"delta": {"content": "KV cache stores attention state. "}}
+                                    ]
+                                },
+                                {"choices": [{"delta": {"content": "vram_free_mb=16384."}}]},
+                            ]
+                        if not parent.omit_usage:
+                            chunks.append(
+                                {
+                                    "choices": [],
+                                    "usage": {"prompt_tokens": 32, "completion_tokens": 14},
+                                }
+                            )
 
                     self._send_sse(active_node, model, chunks)
                     return
@@ -228,9 +271,22 @@ class _BenchLoopbackServer:
 
 @contextmanager
 def _running_server(
-    *, expected_api_key: str = "", force_error: bool = False
+    *,
+    expected_api_key: str = "",
+    force_error: bool = False,
+    reasoning_field: str | None = None,
+    omit_usage: bool = False,
+    save_ok_false_error: str | None = None,
+    restore_ok_false_error: str | None = None,
 ) -> Iterator[_BenchLoopbackServer]:
-    srv = _BenchLoopbackServer(expected_api_key=expected_api_key, force_error=force_error)
+    srv = _BenchLoopbackServer(
+        expected_api_key=expected_api_key,
+        force_error=force_error,
+        reasoning_field=reasoning_field,
+        omit_usage=omit_usage,
+        save_ok_false_error=save_ok_false_error,
+        restore_ok_false_error=restore_ok_false_error,
+    )
     srv.start()
     try:
         yield srv
@@ -421,3 +477,144 @@ def test_bench_kv_resume_http_500_exits_nonzero(tmp_path: Path) -> None:
     assert proc.returncode == 1
     report = json.loads(out_json.read_text(encoding="utf-8"))
     assert report["results"][0]["ok"] is False
+
+
+@pytest.mark.parametrize("reasoning_field", ["reasoning_content", "reasoning"])
+def test_bench_compare_reasoning_ttft_and_estimated_tokens(
+    tmp_path: Path,
+    reasoning_field: str,
+) -> None:
+    out_json = tmp_path / f"compare_{reasoning_field}.json"
+
+    with _running_server(reasoning_field=reasoning_field, omit_usage=True) as srv:
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(REPO_ROOT / "scripts" / "bench_compare.py"),
+                "--url",
+                srv.url,
+                "--out",
+                str(out_json),
+            ],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+
+    assert proc.returncode == 0, f"stderr={proc.stderr}\nstdout={proc.stdout}"
+    report = json.loads(out_json.read_text(encoding="utf-8"))
+    for strat in report["strategies"]:
+        runs_by_id = {r["id"]: r for r in strat["runs"]}
+        # Reasoning-only stream (40 chars reasoning, 0 chars content, no usage chunk)
+        code_run = runs_by_id["medium_code"]
+        assert code_run["ok"] is True
+        assert code_run["ttft_ms"] is not None and code_run["ttft_ms"] > 0
+        assert code_run["completion_tokens"] == 10
+        assert code_run["tokens_per_sec"] is not None and code_run["tokens_per_sec"] > 0
+
+        # Reasoning + content stream (40 chars reasoning + 12 chars content = 52 // 4 = 13)
+        qa_run = runs_by_id["short_qa"]
+        assert qa_run["ok"] is True
+        assert qa_run["ttft_ms"] is not None and qa_run["ttft_ms"] > 0
+        assert qa_run["completion_tokens"] == 13
+
+
+@pytest.mark.parametrize("reasoning_field", ["reasoning_content", "reasoning"])
+def test_bench_kv_resume_reasoning_ttft(
+    tmp_path: Path,
+    reasoning_field: str,
+) -> None:
+    out_json = tmp_path / f"kv_{reasoning_field}.json"
+
+    with _running_server(reasoning_field=reasoning_field, omit_usage=True) as srv:
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(REPO_ROOT / "scripts" / "bench_kv_resume.py"),
+                "--url",
+                srv.url,
+                "--node",
+                "pc",
+                "--model",
+                "test-m",
+                "--contexts",
+                "2048",
+                "--test-trim-branch",
+                "--out",
+                str(out_json),
+            ],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+
+    assert proc.returncode == 0, f"stderr={proc.stderr}\nstdout={proc.stdout}"
+    row = json.loads(out_json.read_text(encoding="utf-8"))["results"][0]
+    assert row["ok"] is True
+    assert row["cold_ttft_ms"] is not None and row["cold_ttft_ms"] > 0
+    assert row["warm_ttft_ms"] is not None and row["warm_ttft_ms"] > 0
+    assert row["branch_ttft_ms"] is not None and row["branch_ttft_ms"] > 0
+
+
+def test_bench_kv_resume_http_200_ok_false_surfaces_error(tmp_path: Path) -> None:
+    save_json = tmp_path / "kv_save_fail.json"
+    with _running_server(save_ok_false_error="slot busy on save") as srv:
+        proc_save = subprocess.run(
+            [
+                sys.executable,
+                str(REPO_ROOT / "scripts" / "bench_kv_resume.py"),
+                "--url",
+                srv.url,
+                "--node",
+                "pc",
+                "--model",
+                "test-m",
+                "--contexts",
+                "2048",
+                "--out",
+                str(save_json),
+            ],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    assert proc_save.returncode == 1
+    save_row = json.loads(save_json.read_text(encoding="utf-8"))["results"][0]
+    assert save_row["ok"] is False
+    assert "slot busy on save" in (save_row["error"] or "")
+    assert not any(path.endswith("/restore") for _, path, _ in srv.calls)
+
+    restore_json = tmp_path / "kv_restore_fail.json"
+    with _running_server(restore_ok_false_error="checkpoint corrupt on restore") as srv_res:
+        proc_res = subprocess.run(
+            [
+                sys.executable,
+                str(REPO_ROOT / "scripts" / "bench_kv_resume.py"),
+                "--url",
+                srv_res.url,
+                "--node",
+                "pc",
+                "--model",
+                "test-m",
+                "--contexts",
+                "2048",
+                "--out",
+                str(restore_json),
+            ],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    assert proc_res.returncode == 1
+    res_row = json.loads(restore_json.read_text(encoding="utf-8"))["results"][0]
+    assert res_row["ok"] is False
+    assert "checkpoint corrupt on restore" in (res_row["error"] or "")
+    assert res_row["warm_ttft_ms"] is None

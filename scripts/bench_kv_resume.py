@@ -88,8 +88,10 @@ async def _stream_ttft_ms(
                 except ValueError:
                     continue
                 choices = chunk.get("choices") or []
-                if choices and (choices[0].get("delta") or {}).get("content") and ttft_ms is None:
-                    ttft_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+                if choices and ttft_ms is None:
+                    delta = choices[0].get("delta") or {}
+                    if delta.get("content") or delta.get("reasoning_content") or delta.get("reasoning"):
+                        ttft_ms = round((time.perf_counter() - t0) * 1000.0, 1)
     except httpx.HTTPError as exc:
         return False, None, round((time.perf_counter() - t0) * 1000.0, 1), str(exc)
     total_ms = round((time.perf_counter() - t0) * 1000.0, 1)
@@ -139,10 +141,13 @@ async def run_kv_benchmark(args: argparse.Namespace) -> dict[str, Any]:
                 save_ms = round((time.perf_counter() - t_save) * 1000.0, 1)
                 if r_save.status_code < 400:
                     sb = r_save.json()
-                    raw_bytes = sb.get("size_bytes") or 0
-                    size_mb = round(float(raw_bytes) / (1024 * 1024), 2) if raw_bytes else None
-                    if sb.get("elapsed_ms") is not None:
-                        save_ms = round(float(sb["elapsed_ms"]), 1)
+                    if sb.get("ok") is False:
+                        err = f"KV save failed: {sb.get('error') or sb.get('detail') or 'ok=false'}"
+                    else:
+                        raw_bytes = sb.get("size_bytes") or 0
+                        size_mb = round(float(raw_bytes) / (1024 * 1024), 2) if raw_bytes else None
+                        if sb.get("elapsed_ms") is not None:
+                            save_ms = round(float(sb["elapsed_ms"]), 1)
                 else:
                     err = f"KV save failed: HTTP {r_save.status_code} {r_save.text[:160]}"
 
@@ -163,13 +168,16 @@ async def run_kv_benchmark(args: argparse.Namespace) -> dict[str, Any]:
                     restore_ms = round((time.perf_counter() - t_res) * 1000.0, 1)
                     if r_res.status_code < 400:
                         rb = r_res.json()
-                        if rb.get("elapsed_ms") is not None:
-                            restore_ms = round(float(rb["elapsed_ms"]), 1)
-                        ok_warm, warm_ttft_ms, warm_total_ms, warm_err = await _stream_ttft_ms(
-                            client, url, headers, args.model, followup_msgs
-                        )
-                        if not ok_warm:
-                            err = warm_err
+                        if rb.get("ok") is False:
+                            err = f"KV restore failed: {rb.get('error') or rb.get('detail') or 'ok=false'}"
+                        else:
+                            if rb.get("elapsed_ms") is not None:
+                                restore_ms = round(float(rb["elapsed_ms"]), 1)
+                            ok_warm, warm_ttft_ms, warm_total_ms, warm_err = await _stream_ttft_ms(
+                                client, url, headers, args.model, followup_msgs
+                            )
+                            if not ok_warm:
+                                err = warm_err
                     else:
                         err = f"KV restore failed: HTTP {r_res.status_code} {r_res.text[:160]}"
 
