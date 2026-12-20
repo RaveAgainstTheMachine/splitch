@@ -268,11 +268,13 @@ async def test_stale_loading_watchdog_and_load_time_profiling(
 
     server, engine_url = await _start_loopback_http(_handler)
     monkeypatch.setattr(agent_mod, "ENGINE_URL", engine_url)
+    monkeypatch.setattr(agent_mod, "MEDIA_URL", engine_url)
+    monkeypatch.setattr(agent_mod, "STRATA_URL", engine_url)
     monkeypatch.setattr(agent_mod, "STORAGE_PATH", str(tmp_path))
     monkeypatch.setenv("SPLITCH_STALE_LOADING_TIMEOUT_S", "0.05")
 
     st = agent_mod.AgentState()
-    st.client = httpx.AsyncClient(timeout=2.0)
+    st.client = httpx.AsyncClient(timeout=httpx.Timeout(2.0, connect=0.5))
 
     try:
         # Poll 1: records loading_since_ts, not yet stalled.
@@ -366,6 +368,8 @@ async def test_post_models_load_returns_cold_then_warm_timing(
     monkeypatch.setattr(agent_mod, "AGENT_TOKEN", "")
     monkeypatch.setattr(agent_mod, "ROUTER_PUBLIC_KEY", None)
     monkeypatch.setattr(agent_mod, "ENGINE_URL", engine_url)
+    monkeypatch.setattr(agent_mod, "MEDIA_URL", engine_url)
+    monkeypatch.setattr(agent_mod, "STRATA_URL", engine_url)
     monkeypatch.setattr(agent_mod, "STORAGE_PATH", str(tmp_path))
 
     try:
