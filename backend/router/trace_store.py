@@ -339,35 +339,66 @@ class TraceStore:
         return await asyncio.to_thread(self._recent_events_sync, limit)
 
     def _node_model_stats_sync(self, window_s: float = 86400.0) -> dict[tuple[str, str], dict[str, float]]:
+        import re
+
         cutoff = time.time() - max(1.0, float(window_s))
         conn = self._connect()
         try:
             rows = conn.execute(
                 """
-                SELECT resolved_node, resolved_model, status_code, ttft_ms, tokens_per_sec
+                SELECT resolved_node, resolved_model, status_code, ttft_ms, tokens_per_sec, est_vram_mb
                 FROM traces
                 WHERE timestamp >= ? AND resolved_node != '' AND resolved_model != ''
                 """,
                 (cutoff,),
             ).fetchall()
+            load_rows = conn.execute(
+                """
+                SELECT node_id, detail
+                FROM cluster_events
+                WHERE timestamp >= ? AND kind = 'model_load' AND node_id != ''
+                """,
+                (cutoff,),
+            ).fetchall()
         finally:
             conn.close()
-        grouped: dict[tuple[str, str], list[tuple[int, float | None, float | None]]] = {}
-        for nid, mid, sc, ttft, tps in rows:
-            grouped.setdefault((str(nid), str(mid)), []).append((int(sc), ttft, tps))
+        grouped: dict[tuple[str, str], list[tuple[int, float | None, float | None, float | None]]] = {}
+        for nid, mid, sc, ttft, tps, vram in rows:
+            grouped.setdefault((str(nid), str(mid)), []).append(
+                (int(sc), ttft, tps, float(vram) if vram is not None else None)
+            )
+        load_ms_by_key: dict[tuple[str, str], list[float]] = {}
+        load_re = re.compile(r"^(.+?)\s+\([^,]+,\s*(\d+(?:\.\d+)?)ms\)\s*$")
+        for nid, detail in load_rows:
+            m = load_re.match(str(detail or "").strip())
+            if m:
+                load_ms_by_key.setdefault((str(nid), m.group(1).strip()), []).append(
+                    float(m.group(2))
+                )
         out: dict[tuple[str, str], dict[str, float]] = {}
-        for key, items in grouped.items():
+        all_keys = set(grouped) | set(load_ms_by_key)
+        for key in all_keys:
+            items = grouped.get(key, [])
             total = len(items)
-            errors = sum(1 for sc, _, _ in items if sc >= 400)
-            tps_vals = sorted(float(tps) for sc, _, tps in items if sc < 400 and tps is not None and tps > 0)
-            ttft_vals = sorted(float(ttft) for sc, ttft, _ in items if sc < 400 and ttft is not None and ttft >= 0)
+            errors = sum(1 for sc, _, _, _ in items if sc >= 400)
+            tps_vals = sorted(float(tps) for sc, _, tps, _ in items if sc < 400 and tps is not None and tps > 0)
+            ttft_vals = sorted(float(ttft) for sc, ttft, _, _ in items if sc < 400 and ttft is not None and ttft >= 0)
+            vram_vals = [v for _, _, _, v in items if v is not None and v > 0]
+            load_vals = load_ms_by_key.get(key, [])
             median_tps = tps_vals[len(tps_vals) // 2] if tps_vals else 0.0
             ttft_p50 = ttft_vals[len(ttft_vals) // 2] if ttft_vals else 0.0
+            ttft_p95 = _percentile(ttft_vals, 0.95) or 0.0
+            peak_vram = max(vram_vals) if vram_vals else 0.0
+            avg_load = (sum(load_vals) / len(load_vals)) if load_vals else 0.0
             out[key] = {
                 "sample_count": float(total),
                 "median_tps": round(median_tps, 2),
                 "ttft_p50_ms": round(ttft_p50, 1),
+                "ttft_p95_ms": round(ttft_p95, 1),
                 "error_rate": round(errors / total, 4) if total else 0.0,
+                "peak_vram_mb": round(peak_vram, 1),
+                "avg_load_ms": round(avg_load, 1),
+                "load_sample_count": float(len(load_vals)),
             }
         return out
 

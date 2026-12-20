@@ -337,6 +337,45 @@ def resolve_route(
             active_model_slots=active_model_slots,
         )
         if primary_block is None and primary_node is not None:
+            is_vision_req = _request_has_images(body)
+            if is_vision_req and primary_node.telemetry is not None:
+                p_models = [*primary_node.telemetry.models, *primary_node.telemetry.strata_models]
+                p_match = next((m for m in p_models if m.id == alias_cfg.primary_model), None)
+                if p_match is not None and "vision" not in (p_match.verified_capabilities or ()):
+                    # Prefer verified-vision fallback node if one is eligible.
+                    if alias_cfg.fallback_node and alias_cfg.fallback_model:
+                        fb_node = nodes.get(alias_cfg.fallback_node)
+                        fb_block = check_node_eligibility(
+                            fb_node,
+                            alias_cfg.fallback_model,
+                            control,
+                            guards,
+                            exclude_nodes=exclude_nodes,
+                            reserved_vram_mb=reserved_vram_mb,
+                            active_model_slots=active_model_slots,
+                        )
+                        if fb_block is None and fb_node is not None and fb_node.telemetry is not None:
+                            fb_models = [*fb_node.telemetry.models, *fb_node.telemetry.strata_models]
+                            fb_match = next((m for m in fb_models if m.id == alias_cfg.fallback_model), None)
+                            if fb_match is not None and "vision" in (fb_match.verified_capabilities or ()):
+                                reasons.append(
+                                    f"{alias_cfg.primary_node}:vision unverified (no paired mmproj)"
+                                )
+                                return (
+                                    RouteDecision(
+                                        node=fb_node,
+                                        target_model=alias_cfg.fallback_model,
+                                        requested_model=req,
+                                        fallback_reason="vision unverified (no paired mmproj)",
+                                        use_strata_proxy=_node_serves_strata_model(
+                                            fb_node, alias_cfg.fallback_model
+                                        ),
+                                    ),
+                                    reasons,
+                                )
+                    reasons.append(
+                        f"{alias_cfg.primary_node}:vision unverified (no paired mmproj)"
+                    )
             return (
                 RouteDecision(
                     node=primary_node,

@@ -74,9 +74,17 @@ def _normalize_models(payload: dict) -> list[LoadedModel]:
         else:
             status_val = "unloaded"
         extra_tags: list[str] = []
+        verified_caps: list[str] = []
         raw_caps = item.get("capabilities")
         if isinstance(raw_caps, list):
-            extra_tags.extend(str(c) for c in raw_caps if isinstance(c, str))
+            for c in raw_caps:
+                if isinstance(c, str):
+                    extra_tags.append(c)
+                    cl = c.lower()
+                    if cl in ("vision", "embed", "embedding"):
+                        canon = "embed" if cl == "embedding" else cl
+                        if canon not in verified_caps:
+                            verified_caps.append(canon)
         explicit_text_only = False
         arch = item.get("architecture")
         if isinstance(arch, dict):
@@ -85,6 +93,8 @@ def _normalize_models(payload: dict) -> list[LoadedModel]:
                 inp_low = [str(x).lower() for x in arch_inp]
                 if any(x in ("image", "vision") for x in inp_low):
                     extra_tags.append("vision")
+                    if "vision" not in verified_caps:
+                        verified_caps.append("vision")
                 elif len(inp_low) > 0:
                     explicit_text_only = True
         modalities = item.get("modalities")
@@ -92,8 +102,12 @@ def _normalize_models(payload: dict) -> list[LoadedModel]:
             inp = modalities.get("input") or []
             if isinstance(inp, list) and any(str(x).lower() == "image" for x in inp):
                 extra_tags.append("vision")
+                if "vision" not in verified_caps:
+                    verified_caps.append("vision")
         elif isinstance(modalities, list) and any("vision" in str(x).lower() or "image" in str(x).lower() for x in modalities):
             extra_tags.append("vision")
+            if "vision" not in verified_caps:
+                verified_caps.append("vision")
         caps = infer_model_capabilities(
             mid,
             extra_tags=extra_tags,
@@ -109,6 +123,8 @@ def _normalize_models(payload: dict) -> list[LoadedModel]:
                 id=mid,
                 status=status_val,  # type: ignore[arg-type]
                 capabilities=caps,
+                verified_capabilities=verified_caps,
+                capability_source="verified" if verified_caps else "discovered",
                 size_bytes=size_int,
                 params_b=parse_param_billions(mid),
                 model_kind=kind,  # type: ignore[arg-type]
@@ -138,9 +154,18 @@ def _normalize_ollama_models(
         mid = str(item["name"])
         details = item.get("details") if isinstance(item.get("details"), dict) else {}
         extra_tags = list((show_caps or {}).get(mid, ()))
+        verified_caps: list[str] = []
+        for tc in extra_tags:
+            tl = tc.lower()
+            if tl in ("vision", "embed", "embedding"):
+                canon = "embed" if tl == "embedding" else tl
+                if canon not in verified_caps:
+                    verified_caps.append(canon)
         for fam in details.get("families") or []:
             if isinstance(fam, str) and "clip" in fam.lower():
                 extra_tags.append("vision")
+                if "vision" not in verified_caps:
+                    verified_caps.append("vision")
         caps = infer_model_capabilities(mid, extra_tags=extra_tags)
         kind, is_comp = classify_model_kind(mid, capabilities=caps)
         if is_comp:
@@ -155,6 +180,8 @@ def _normalize_ollama_models(
                 id=mid,
                 status="loaded" if mid in running else "unloaded",
                 capabilities=caps,
+                verified_capabilities=verified_caps,
+                capability_source="verified" if verified_caps else "discovered",
                 size_bytes=size_int,
                 params_b=params_b,
                 quant=quant,

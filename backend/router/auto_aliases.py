@@ -104,6 +104,12 @@ def score_candidate(
         if model.size_bytes and model.size_bytes > 0
         else (params_b * 0.6 if params_b is not None else None)
     )
+    perf = (perf_stats or {}).get((node.node_id, model.id))
+    if perf and float(perf.get("peak_vram_mb", 0.0)) > 0:
+        peak_gb = float(perf["peak_vram_mb"]) / 1024.0
+        if est_gb is None or peak_gb > est_gb:
+            est_gb = peak_gb
+
     fit_bonus = 0.0
     fit_note = ""
     if est_gb is not None and mem_gb > 0 and is_accel:
@@ -115,7 +121,6 @@ def score_candidate(
             fit_bonus = -22.0
             fit_note = "; exceeds unified mem" if is_unified else "; exceeds VRAM"
 
-    perf = (perf_stats or {}).get((node.node_id, model.id))
     err_penalty = 0.0
     tps_note = ""
     perf_weight = 0.0
@@ -136,9 +141,13 @@ def score_candidate(
     if role == "vision":
         if "vision" not in caps:
             return None
+        verified_caps = set(model.verified_capabilities or ())
+        vision_verified = "vision" in verified_caps
+        verified_bonus = 18.0 if vision_verified else 0.0
+        v_note = "vision verified" if vision_verified else "vision unverified (no paired mmproj)"
         size_pts = min(params_b or 7.0, 100.0) * 0.6
-        score = 40.0 + size_pts + quant * 15.0 + quality_loaded_bonus + fit_bonus + (8.0 if is_accel else 0.0) + min(mem_gb, 128.0) * 0.15 - err_penalty
-        reason = f"vision cap; {params_b or '?'}B; {'loaded' if is_loaded else 'on-disk'}; mem={mem_gb:.0f}GB{fit_note}"
+        score = 40.0 + verified_bonus + size_pts + quant * 15.0 + quality_loaded_bonus + fit_bonus + (8.0 if is_accel else 0.0) + min(mem_gb, 128.0) * 0.15 - err_penalty
+        reason = f"{v_note}; {params_b or '?'}B; {'loaded' if is_loaded else 'on-disk'}; mem={mem_gb:.0f}GB{fit_note}"
         return round(score, 2), reason
 
     if role == "reasoning":
@@ -186,8 +195,15 @@ def score_candidate(
                 min(med_tps, 120.0) * 0.35 - min(ttft_ms, 5000.0) * 0.002
             ) * perf_weight
             tps_note = f"; {med_tps:.0f}tok/s"
-        score = size_pts + moe_bonus + fast_loaded_bonus + (fit_bonus if fit_bonus > 0 else 0.0) + quant * 12.0 + min(mem_gb, 64.0) * 0.1 + perf_bonus - err_penalty
-        reason = f"{params_b or '?'}B{' MoE' if is_moe else ''}; {'loaded' if is_loaded else 'on-disk'}{tps_note}"
+        load_penalty = 0.0
+        load_note = ""
+        avg_load_ms = float(perf.get("avg_load_ms", 0.0)) if perf else 0.0
+        if not is_loaded and avg_load_ms > 0.0:
+            load_s = avg_load_ms / 1000.0
+            load_penalty = min(load_s, 30.0) * 0.4
+            load_note = f"; load={load_s:.1f}s"
+        score = size_pts + moe_bonus + fast_loaded_bonus + (fit_bonus if fit_bonus > 0 else 0.0) + quant * 12.0 + min(mem_gb, 64.0) * 0.1 + perf_bonus - load_penalty - err_penalty
+        reason = f"{params_b or '?'}B{' MoE' if is_moe else ''}; {'loaded' if is_loaded else 'on-disk'}{tps_note}{load_note}"
         return round(score, 2), reason
 
     return None

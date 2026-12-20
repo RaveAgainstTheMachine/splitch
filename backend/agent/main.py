@@ -548,12 +548,19 @@ class AgentState:
                 cf = by_key.get(low_m) or by_key.get(low_m.rsplit("/", 1)[-1].rsplit("\\", 1)[-1])
                 if cf is not None:
                     merged_caps = list(dict.fromkeys([*(m.capabilities or []), *(cf.capabilities or [])]))
+                    merged_verified = list(
+                        dict.fromkeys(
+                            [*(m.verified_capabilities or []), *(cf.verified_capabilities or [])]
+                        )
+                    )
                     m = m.model_copy(
                         update={
                             "size_bytes": m.size_bytes or (int(cf.size_gb * (1024**3)) if cf.size_gb > 0 else None),
                             "params_b": m.params_b if m.params_b is not None else cf.params_b,
                             "quant": m.quant or cf.quant,
                             "capabilities": merged_caps,
+                            "verified_capabilities": merged_verified,
+                            "capability_source": "verified" if merged_verified else "discovered",
                             "model_kind": cf.model_kind if m.model_kind == "llm" else m.model_kind,
                             "is_component": m.is_component or cf.is_component,
                         }

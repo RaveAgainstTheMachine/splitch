@@ -18,6 +18,7 @@ import httpx
 from backend.shared.engines import read_engine_meta, read_sd_engine_meta, sha256_file
 from backend.shared.models import McpServerConfig, SecurityAuditReport, SecurityFinding
 from backend.shared.secrets import is_secret_env_key, is_secret_reference
+from backend.shared.strata_manager import read_strata_engine_meta
 
 _SEVERITY_RANK: dict[str, int] = {"critical": 4, "high": 3, "medium": 2, "low": 1}
 
@@ -310,21 +311,45 @@ async def query_osv_batch(
 
 
 def audit_installed_binaries() -> tuple[int, list[SecurityFinding]]:
-    """Verify managed engine executables on disk against recorded SHA-256 metadata."""
+    """Verify managed engine executables on disk against recorded SHA-256 & provenance metadata (fail-closed)."""
     checked = 0
     findings: list[SecurityFinding] = []
-    for label, meta in (("llama-server", read_engine_meta()), ("sd.cpp", read_sd_engine_meta())):
+    targets = (
+        ("llama-server", read_engine_meta()),
+        ("sd.cpp", read_sd_engine_meta()),
+        ("strata", read_strata_engine_meta()),
+    )
+    for label, meta in targets:
         if not meta:
             continue
+        checked += 1
         bin_path_raw = str(meta.get("binary_path") or "").strip()
         recorded_sha = str(meta.get("binary_sha256") or "").strip().lower()
-        if not bin_path_raw:
+        if not bin_path_raw or not Path(bin_path_raw).is_file():
+            findings.append(
+                SecurityFinding(
+                    severity="medium",
+                    category="binary",
+                    target=label,
+                    title=f"Engine binary `{label}` missing on disk",
+                    detail=f"Metadata exists for `{label}`, but binary path `{bin_path_raw or '<empty>'}` was not found.",
+                    remediation=f"Reinstall `{label}` via Settings → Security & System.",
+                )
+            )
             continue
         bin_path = Path(bin_path_raw)
-        if not bin_path.is_file():
-            continue
-        checked += 1
-        if recorded_sha:
+        if not recorded_sha:
+            findings.append(
+                SecurityFinding(
+                    severity="high",
+                    category="binary",
+                    target=label,
+                    title=f"Engine binary `{label}` is unverified (missing SHA-256)",
+                    detail=f"Metadata for `{label}` at `{bin_path}` has no recorded `binary_sha256` digest.",
+                    remediation=f"Reinstall `{label}` to record a verified SHA-256 digest and provenance metadata.",
+                )
+            )
+        else:
             actual = sha256_file(bin_path)
             if actual != recorded_sha:
                 findings.append(
@@ -337,6 +362,17 @@ def audit_installed_binaries() -> tuple[int, list[SecurityFinding]]:
                         remediation=f"Reinstall `{label}` via Settings → Security & System.",
                     )
                 )
+        if meta.get("verified_upstream_digest") is False:
+            findings.append(
+                SecurityFinding(
+                    severity="low",
+                    category="binary",
+                    target=label,
+                    title=f"Engine binary `{label}` lacks upstream release digest",
+                    detail=f"No upstream release digest was available when `{label}` was installed; local hash is tracked only.",
+                    remediation="Monitor upstream releases or reinstall when signed digests are published.",
+                )
+            )
     return checked, findings
 
 

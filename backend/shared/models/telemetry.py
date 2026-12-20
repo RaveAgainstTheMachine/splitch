@@ -23,6 +23,8 @@ class LoadedModel(BaseModel):
     id: str
     status: Literal["loaded", "loading", "unloaded"] = "unloaded"
     capabilities: list[str] = Field(default_factory=list)
+    verified_capabilities: list[str] = Field(default_factory=list)
+    capability_source: Literal["discovered", "verified"] = "discovered"
     size_bytes: int | None = None
     params_b: float | None = None
     quant: str | None = None
@@ -292,6 +294,8 @@ class LocalModelFile(BaseModel):
     shard_files: list[str] = Field(default_factory=list)
     shards: list[ModelShardInfo] = Field(default_factory=list)
     capabilities: list[str] = Field(default_factory=list)
+    verified_capabilities: list[str] = Field(default_factory=list)
+    capability_source: Literal["discovered", "verified"] = "discovered"
     model_kind: ModelKind = "llm"
     is_component: bool = False
     params_b: float | None = None

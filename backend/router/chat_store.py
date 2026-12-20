@@ -750,6 +750,34 @@ class ChatStore:
                 (status, time.time(), run_id),
             )
 
+    def recover_interrupted_swarms(self) -> tuple[int, int]:
+        """Mark swarm runs/agents left active across a router restart as interrupted and clear locks."""
+        now = time.time()
+        with self._connect() as conn:
+            cur_agents = conn.execute(
+                """
+                UPDATE swarm_agents
+                SET status = 'error',
+                    phase = 'interrupted',
+                    active_tool = NULL,
+                    error = 'Router restarted while swarm was active',
+                    held_locks_json = '[]',
+                    updated_at = ?
+                WHERE status IN ('queued', 'running', 'waiting', 'blocked', 'waiting_approval')
+                """,
+                (now,),
+            )
+            cur_runs = conn.execute(
+                """
+                UPDATE swarm_runs
+                SET status = 'error',
+                    updated_at = ?
+                WHERE status = 'running'
+                """,
+                (now,),
+            )
+            return int(cur_runs.rowcount or 0), int(cur_agents.rowcount or 0)
+
     def list_swarm_runs(self, conversation_id: str) -> list[SwarmRunRecord]:
         with self._connect() as conn:
             runs = conn.execute(

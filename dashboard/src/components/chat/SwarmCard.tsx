@@ -50,6 +50,7 @@ export function SwarmCard({
           )}
           <Network size={13} aria-hidden="true" />
           <strong>Swarm Run</strong>
+          <span className="pill pill--warn">Experimental</span>
           <span className="muted">
             {doneCount}/{run.agents.length} done
             {activeCount > 0 ? ` · ${activeCount} active` : ""}

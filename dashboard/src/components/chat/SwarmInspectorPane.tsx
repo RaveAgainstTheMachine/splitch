@@ -34,6 +34,7 @@ export function SwarmInspectorPane({
         <div className="artifact-pane__title">
           <Network size={14} aria-hidden="true" />
           <strong>Swarm Inspector</strong>
+          <span className="pill pill--warn">Experimental</span>
           {activeRun && (
             <span className="muted">
               {activeRun.agents.length} worker{activeRun.agents.length === 1 ? "" : "s"}

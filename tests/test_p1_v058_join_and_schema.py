@@ -123,7 +123,7 @@ def _seed_standalone_root(root: Path) -> dict[str, bytes]:
         data_dir / "memories.db": b"SQLite format 3\x00memories",
         data_dir / "traces.db": b"SQLite format 3\x00traces",
         data_dir / "aliases.json": b'{"fast": {"model": "test"}}',
-        data_dir / "router_ed25519.pem": b"-----BEGIN PRIVATE KEY-----\nDUMMY\n",
+        data_dir / "router_ed25519.pem": b"DUMMY-ROUTER-KEY-FIXTURE\n",
         root / ".splitch_state.json": b'{"gaming_mode": false}',
         root / "install_meta.json": json.dumps(
             {"install_mode": "source", "agent_only": False}, indent=2

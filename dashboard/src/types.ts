@@ -21,6 +21,8 @@ export interface LoadedModel {
   id: string;
   status: "loaded" | "loading" | "unloaded";
   capabilities?: string[];
+  verified_capabilities?: string[];
+  capability_source?: "discovered" | "verified";
   size_bytes?: number | null;
   params_b?: number | null;
   quant?: string | null;
@@ -246,6 +248,8 @@ export interface LocalModelFile {
   shard_files?: string[];
   shards?: ModelShardInfo[];
   capabilities?: string[];
+  verified_capabilities?: string[];
+  capability_source?: "discovered" | "verified";
   model_kind?: ModelKind;
   is_component?: boolean;
   params_b?: number | null;

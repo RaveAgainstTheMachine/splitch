@@ -616,6 +616,10 @@ def install_llama_from_archives(
     cudart_archive: Path | None = None,
     backend: str = "cpu",
     bin_dir: Path | None = None,
+    source_url: str = "",
+    platform_str: str = "",
+    asset_sha256: str = "",
+    verified_upstream_digest: bool = False,
 ) -> EngineActionResult:
     """Install/replace Splitch's managed llama.cpp directory atomically from local archives."""
     managed_dir = _managed_llama_dir()
@@ -674,6 +678,10 @@ def install_llama_from_archives(
                 "cudart_asset": cudart_archive.name if cudart_archive else None,
                 "binary_path": str(final_bin),
                 "binary_sha256": sha256_file(final_bin),
+                "source_url": source_url,
+                "platform": platform_str or f"{_norm_os()}/{_norm_arch()}",
+                "asset_sha256": asset_sha256,
+                "verified_upstream_digest": bool(verified_upstream_digest),
                 "shim_path": str(shim),
                 "installed_at": prev_meta.get("installed_at", now),
                 "updated_at": now,
@@ -873,6 +881,10 @@ def install_sd_from_archives(
     cudart_archive: Path | None = None,
     backend: str = "cpu",
     bin_dir: Path | None = None,
+    source_url: str = "",
+    platform_str: str = "",
+    asset_sha256: str = "",
+    verified_upstream_digest: bool = False,
 ) -> EngineActionResult:
     """Install/replace Splitch's managed stable-diffusion.cpp directory atomically."""
     managed_dir = _managed_sd_dir()
@@ -947,6 +959,10 @@ def install_sd_from_archives(
                 "cudart_asset": cudart_archive.name if cudart_archive else None,
                 "binary_path": str(final_primary),
                 "binary_sha256": sha256_file(final_primary),
+                "source_url": source_url,
+                "platform": platform_str or f"{_norm_os()}/{_norm_arch()}",
+                "asset_sha256": asset_sha256,
+                "verified_upstream_digest": bool(verified_upstream_digest),
                 "shim_path": primary_shim,
                 "installed_at": prev_meta.get("installed_at", now),
                 "updated_at": now,
@@ -1105,12 +1121,17 @@ def install_or_update_engine(
                 f"Extracting stable-diffusion.cpp ({tag}, {eff_backend})",
                 done_label=f"Installed stable-diffusion.cpp ({tag}, {eff_backend})",
             ):
+                sd_digest = _extract_asset_sha256(main_a) or ""
                 return install_sd_from_archives(
                     tag=tag,
                     main_archive=main_path,
                     cudart_archive=rt_path,
                     backend=eff_backend,
                     bin_dir=bin_dir,
+                    source_url=str(main_a.get("browser_download_url") or ""),
+                    platform_str=f"{os_name}/{arch}",
+                    asset_sha256=sd_digest,
+                    verified_upstream_digest=bool(sd_digest),
                 )
 
     os_name = _norm_os()
@@ -1214,12 +1235,17 @@ def install_or_update_engine(
             f"Extracting llama.cpp ({tag}, {eff_backend})",
             done_label=f"Installed llama.cpp ({tag}, {eff_backend})",
         ):
+            llama_digest = _extract_asset_sha256(main_a) or ""
             return install_llama_from_archives(
                 tag=tag,
                 main_archive=main_path,
                 cudart_archive=rt_path,
                 backend=eff_backend,
                 bin_dir=bin_dir,
+                source_url=str(main_a.get("browser_download_url") or ""),
+                platform_str=f"{os_name}/{arch}",
+                asset_sha256=llama_digest,
+                verified_upstream_digest=bool(llama_digest),
             )
 
 

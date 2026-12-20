@@ -3,6 +3,21 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.59.0] - 2026-12-20
+
+### P2 Trust, Provenance, Verified Capabilities & Swarm Durability
+- **Fail-Closed Binary Audit & Provenance (`backend/shared/engines.py`, `backend/router/security_audit.py`):**
+  - Recorded `source_url`, `platform`, `asset_sha256`, and `verified_upstream_digest` in managed `llama.cpp` and `sd.cpp` metadata.
+  - Hardened `audit_installed_binaries()` to audit `llama-server`, `sd.cpp`, and `strata` (`read_strata_engine_meta()`) fail-closed: missing binary → `medium`, missing SHA-256 → `high` unverified finding, hash mismatch → `critical`, missing upstream digest → `low`.
+- **Discovered vs. Verified Capabilities (`backend/shared/models/telemetry.py`, `backend/agent/model_files.py`, `backend/agent/telemetry_poller.py`, `backend/agent/main.py`, `backend/router/auto_aliases.py`, `backend/router/policy.py`, `dashboard/src/types.ts`):**
+  - Added `verified_capabilities` and `capability_source` (`discovered` | `verified`) strictly from paired `mmproj`, GGUF metadata, MLX vision config, Ollama `/api/show`, or engine modality declarations.
+  - Awarded `+18.0` verified-vision bonus in `score_candidate()` and added prefer-verified-with-fallback routing in `policy.py` for multimodal image requests.
+- **Empirical Scheduler Feedback Loop (`backend/router/trace_store.py`, `backend/router/auto_aliases.py`):**
+  - Aggregated `avg_load_ms` (from `model_load` cluster events), `peak_vram_mb`, and `ttft_p95_ms` in `TraceStore.node_model_stats()`.
+  - Applied empirical VRAM fit sizing and a decoupled cold-load penalty on unloaded `fast` candidates.
+- **Swarm Durability & Recovery (`backend/router/chat_store.py`, `backend/router/swarm.py`, `backend/router/app.py`, `dashboard/src/components/chat/SwarmCard.tsx`, `dashboard/src/components/chat/SwarmInspectorPane.tsx`):**
+  - Added `ChatStore.recover_interrupted_swarms()` invoked on router startup, stale file-lock eviction in `acquire_file_lock()`, hardened `cancel_run()`, and explicit `Experimental` badges in the Swarm UI.
+
 ## [0.58.0] - 2026-12-20
 
 ### P1 Standalone → Worker Conversion, Pre-1.0 `owner` Schema & Chat Context UI Redesign

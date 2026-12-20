@@ -68,6 +68,13 @@ def collapse_gguf_shards(raw_entries: list[tuple[Path, float, bool]]) -> list[Lo
             allow_name_vision=has_mmproj or entry.suffix.lower() != ".gguf",
         )
         kind, is_comp = classify_model_kind(entry.name, capabilities=caps, metadata=meta)
+        verified_caps: list[str] = []
+        if has_mmproj and "vision" in caps:
+            verified_caps.append("vision")
+        if meta is not None:
+            for mc in getattr(meta, "capabilities", ()) or ():
+                if mc in ("vision", "embed") and mc not in verified_caps:
+                    verified_caps.append(mc)
         files.append(
             LocalModelFile(
                 filename=entry.name,
@@ -75,6 +82,8 @@ def collapse_gguf_shards(raw_entries: list[tuple[Path, float, bool]]) -> list[Lo
                 size_gb=size_gb,
                 managed=managed,
                 capabilities=caps,
+                verified_capabilities=verified_caps,
+                capability_source="verified" if verified_caps else "discovered",
                 model_kind=kind,  # type: ignore[arg-type]
                 is_component=is_comp,
                 params_b=meta.params_b if meta else None,
@@ -96,6 +105,13 @@ def collapse_gguf_shards(raw_entries: list[tuple[Path, float, bool]]) -> list[Lo
             allow_name_vision=has_mmproj or primary.suffix.lower() != ".gguf",
         )
         kind, is_comp = classify_model_kind(primary.name, capabilities=caps, metadata=meta)
+        verified_caps: list[str] = []
+        if has_mmproj and "vision" in caps:
+            verified_caps.append("vision")
+        if meta is not None:
+            for mc in getattr(meta, "capabilities", ()) or ():
+                if mc in ("vision", "embed") and mc not in verified_caps:
+                    verified_caps.append(mc)
         files.append(
             LocalModelFile(
                 filename=primary.name,
@@ -108,6 +124,8 @@ def collapse_gguf_shards(raw_entries: list[tuple[Path, float, bool]]) -> list[Lo
                 shard_files=[p.name for _, p, _ in parts],
                 shards=[ModelShardInfo(filename=p.name, size_gb=sz) for _, p, sz in parts],
                 capabilities=caps,
+                verified_capabilities=verified_caps,
+                capability_source="verified" if verified_caps else "discovered",
                 model_kind=kind,  # type: ignore[arg-type]
                 is_component=is_comp,
                 params_b=meta.params_b if meta else None,
@@ -225,6 +243,13 @@ def scan_local_mlx_models(storage_path: str) -> list[LocalModelFile]:
         ).is_file()
         caps = infer_model_capabilities(display_name, has_mmproj=has_vision_cfg, metadata=meta)
         kind, is_comp = classify_model_kind(display_name, capabilities=caps, metadata=meta)
+        verified_caps: list[str] = []
+        if has_vision_cfg and "vision" in caps:
+            verified_caps.append("vision")
+        if meta is not None:
+            for mc in getattr(meta, "capabilities", ()) or ():
+                if mc in ("vision", "embed") and mc not in verified_caps:
+                    verified_caps.append(mc)
         seen_names.add(display_name.lower())
         files.append(
             LocalModelFile(
@@ -234,6 +259,8 @@ def scan_local_mlx_models(storage_path: str) -> list[LocalModelFile]:
                 managed=managed,
                 format="mlx",
                 capabilities=caps,
+                verified_capabilities=verified_caps,
+                capability_source="verified" if verified_caps else "discovered",
                 model_kind=kind,  # type: ignore[arg-type]
                 is_component=is_comp,
                 params_b=meta.params_b if meta else None,

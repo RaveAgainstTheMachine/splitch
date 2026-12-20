@@ -188,6 +188,12 @@ NODE_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_\-]{0,31}$")
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    chats_db = DATA_DIR / "chats.db"
+    if chats_db.is_file():
+        from backend.router.chat_store import ChatStore
+
+        with contextlib.suppress(OSError, RuntimeError):
+            await asyncio.to_thread(lambda: ChatStore(chats_db).recover_interrupted_swarms())
     await cluster.start()
     yield
     await default_supervisor.shutdown()

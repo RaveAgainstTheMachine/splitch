@@ -182,15 +182,29 @@ class SwarmManager:
         locks = self._file_locks.setdefault(run_id, {})
         owner_id = locks.get(norm)
         if owner_id and owner_id != agent_id:
+            owner_task = self._tasks.get(owner_id)
+            task_dead = owner_task is not None and owner_task.done()
             owner = await asyncio.to_thread(self.store.get_swarm_agent, owner_id)
-            if owner and owner.status in (
+            active_statuses = (
                 "queued",
                 "running",
                 "waiting",
                 "blocked",
                 "waiting_approval",
-            ):
+            )
+            if not task_dead and owner and owner.status in active_statuses:
                 return False, owner
+            if owner_id in locks.values():
+                logger.warning(
+                    "Evicting stale file lock '%s' from inactive/terminal agent %s in run %s",
+                    norm,
+                    owner_id,
+                    run_id,
+                )
+                locks.pop(norm, None)
+                if owner is not None and owner.held_locks:
+                    rem = [p for p in owner.held_locks if p != norm]
+                    await self._update_and_emit(owner_id, run_id, held_locks=rem)
         locks[norm] = agent_id
         held = sorted(p for p, oid in locks.items() if oid == agent_id)
         await self._update_and_emit(agent_id, run_id, held_locks=held)
@@ -400,8 +414,27 @@ class SwarmManager:
         return rec
 
     async def cancel_run(self, run_id: str) -> None:
-        for aid in list(self._run_agents.get(run_id, [])):
+        db_agents = await asyncio.to_thread(self.store.list_swarm_agents, run_id)
+        agent_ids = list(
+            dict.fromkeys([*self._run_agents.get(run_id, []), *(a.id for a in db_agents)])
+        )
+        for aid in agent_ids:
             await self.cancel_agent(aid)
+        # Ensure all remaining locks in this run are purged even if an agent never ran.
+        self._file_locks.pop(run_id, None)
+        for ag in db_agents:
+            ev = self._ready_events.get(ag.id)
+            if ev is not None:
+                ev.set()
+            if ag.status in ("queued", "running", "waiting", "blocked", "waiting_approval") or ag.held_locks:
+                await self._update_and_emit(
+                    ag.id,
+                    run_id,
+                    status="cancelled",
+                    phase="cancelled",
+                    active_tool=None,
+                    held_locks=[],
+                )
         await self.finish_run(run_id, "cancelled")
         self._queues.pop(run_id, None)
         self._run_agents.pop(run_id, None)
