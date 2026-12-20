@@ -9,11 +9,11 @@ Splitch provides a unified CLI (`splitch`) and cross-platform 1-line installers 
 Re-running the installer on an existing machine updates Splitch in place without touching your `splitch.toml`, SQLite chat history, skills, MCP registry, or downloaded GGUF models.
 
 ### What the Installer Bootstraps Automatically
-1. **Hardware & Engine Probe:** Detects Linux/macOS/WSL/Windows, CPU architecture (`x64`/`arm64`), GPU (`nvidia-smi` + driver CUDA version, `rocm-smi`, Apple Silicon Metal, Vulkan, or CPU), and existing `llama-server` / `ollama` binaries.
-2. **`uv` + Isolated Python 3.12:** Installs [`uv`](https://docs.astral.sh/uv/) if missing and provisions an isolated `.venv` without requiring system Python upgrades or `sudo`.
-3. **Standalone Node.js 22 LTS (Router Installs Only):** If `node >= 20` is missing and `--agent-only` is not set, downloads an isolated standalone Node.js runtime into `~/.local/share/splitch/node` (or `%LOCALAPPDATA%\splitch\node` on Windows) with zero system-wide modifications.
+1. **Hardware, OS & System Prerequisites Probe:** Detects Linux/macOS/WSL/Windows, CPU architecture (`x64`/`arm64`), GPU (`nvidia-smi` + driver CUDA version, `rocm-smi`, Apple Silicon Metal, Vulkan, or CPU), and existing `llama-server` / `ollama` binaries. On fresh Windows 10/11 machines, `install.ps1` automatically installs missing **Visual C++ 2015–2022 Redistributable** and **Git** via `winget` (with a zero-git GitHub `.zip` archive fallback if `winget` is unavailable) and records every component it installed in `install_meta.json` for clean uninstallation.
+2. **`uv` + Isolated Python 3.12:** Installs SHA-256-verified [`uv`](https://docs.astral.sh/uv/) if missing and provisions an isolated `.venv` without requiring system Python upgrades or `sudo`.
+3. **Standalone Node.js 22 LTS (Router Installs Only):** If `node >= 20` is missing and `--agent-only` is not set, downloads a SHA-256-verified standalone Node.js runtime into `~/.local/share/splitch/node` (or `%LOCALAPPDATA%\splitch\node` on Windows) with zero system-wide modifications.
 4. **Hardware-Matched Inference Engine (`--engine auto|llama.cpp|ollama|none`):** Automatically downloads & atomically installs the optimal prebuilt `ggml-org/llama.cpp` release (`llama-server` + matching `cudart` runtime on CUDA, ROCm, Metal, Vulkan, or CPU) into `<data_root>/engines/llama.cpp` with a library-safe shim (`~/.local/bin/llama-server`) if no engine is present — or updates your Splitch-managed engine on re-run. Pass `--engine ollama` to install/update Ollama or `--engine none` to skip.
-5. **Dashboard Build & Global Shim:** Builds `dashboard/dist`, installs `~/.local/bin/splitch` (or `%LOCALAPPDATA%\splitch\bin\splitch.cmd`), and writes `install_meta.json` + `engine_meta.json` under your Splitch data root.
+5. **Dashboard Build, Global Shim & Uninstaller Registration:** Builds `dashboard/dist`, installs `~/.local/bin/splitch` (or `%LOCALAPPDATA%\splitch\bin\splitch.cmd` + User `PATH`), writes `install_meta.json` + `engine_meta.json`, and on Windows writes `%LOCALAPPDATA%\splitch\uninstall.ps1` + registers **Splitch AI Orchestrator** in **Settings → Installed Apps**.
 
 ### Installer Flags & Environment Overrides
 
@@ -33,8 +33,11 @@ Re-running the installer on an existing machine updates Splitch in place without
 | `--no-desktop` | `-NoDesktop` | `SPLITCH_NO_DESKTOP=1` | `0` | Skip Desktop / Application Menu shortcuts and system tray dependencies |
 | `--join <url>` | `-Join <url>` | `SPLITCH_JOIN_URL` | *(none)* | Auto-register installed agent with a cluster router |
 | `--join-token <tok>` | `-JoinToken <tok>` | `SPLITCH_JOIN_TOKEN` | *(none)* | Single-use `spj_*` join token for `--join` |
-| `--uninstall` | `-Uninstall` | — | — | Stop services/tray and remove CLI shims, shortcuts, managed app & engines |
-| `--purge` | `-Purge` | — | — | With uninstall, also erase user chats, skills, and models |
+| `--uninstall` | `-Uninstall` | — | — | Stop services/tray and remove CLI shims, shortcuts, PATH entry, managed app & engines (interactive 3-tier prompt on Windows TTY) |
+| *(default)* | `-KeepAll` | — | — | With `-Uninstall`, preserve both downloaded models and user data (configs, chats, skills) |
+| — | `-KeepModels` | — | — | With `-Uninstall`, erase configs/chats/app data while preserving downloaded models |
+| `--purge` | `-Purge` | — | — | With uninstall, erase everything (app, user data, models & Splitch-managed runtimes) |
+| — | `-UninstallPrereqs` | — | — | With `-Uninstall -Purge`, also `winget uninstall` prerequisites installed by Splitch (`Git.Git`, `VC++ Redistributable`) |
 
 ---
 

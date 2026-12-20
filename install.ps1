@@ -1,6 +1,6 @@
 # Splitch Universal Installer & Updater for Windows (PowerShell)
 #
-# Install or update in one command:
+# Install or update in one command (handles all prerequisites automatically):
 #   irm https://raw.githubusercontent.com/RaveAgainstTheMachine/splitch/main/install.ps1 | iex
 #
 # Local checkout install:
@@ -8,6 +8,9 @@
 #
 # Headless GPU agent install (skips Node.js & UI build):
 #   .\install.ps1 -AgentOnly
+#
+# Interactive uninstall (choose keep models+data, keep models only, or purge everything):
+#   .\install.ps1 -Uninstall
 
 [CmdletBinding()]
 param(
@@ -15,7 +18,10 @@ param(
     [switch]$AgentOnly,
     [switch]$NoUiBuild,
     [switch]$Uninstall,
+    [switch]$KeepAll,
+    [switch]$KeepModels,
     [switch]$Purge,
+    [switch]$UninstallPrereqs,
     [string]$Dir = "",
     [string]$Repo = "",
     [string]$Branch = "",
@@ -51,6 +57,8 @@ if ($env:SPLITCH_AGENT_ONLY -eq "1") { $AgentOnly = $true }
 if ($env:SPLITCH_NO_UI_BUILD -eq "1") { $NoUiBuild = $true }
 if ($env:SPLITCH_WITH_MEDIA -eq "1") { $WithMedia = $true }
 
+$UninstallRegPath = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Splitch"
+
 $Esc = [char]27
 $IsTty = -not [Console]::IsOutputRedirected
 function Set-OscProgress([int]$State, [int]$Pct = 0) {
@@ -61,7 +69,6 @@ function Show-StepBar([int]$Cur, [int]$Total, [string]$Label) {
     $Width = 20
     $Fill = [int](($Cur * $Width) / $Total)
     $Empty = $Width - $Fill
-    $Bar = ([string][char]0x2501 * $Fill) + ([string][char]0x2500 * $Empty)
     Set-OscProgress 1 $Pct
     Write-Progress -Activity "Splitch Installer" -Status "[$Cur/$Total] $Label" -PercentComplete $Pct
     Write-Host ""
@@ -123,51 +130,247 @@ function Write-Step($Msg) { Write-Host "[splitch] $Msg" -ForegroundColor Magenta
 function Write-Ok($Msg)   { Write-Host "  [ok] $Msg" -ForegroundColor Green }
 function Write-Warn($Msg) { Write-Host "  [!] $Msg" -ForegroundColor Yellow }
 
+function Refresh-SessionPath {
+    $MachPath = [Environment]::GetEnvironmentVariable("Path", "Machine")
+    $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
+    $Extra = @(
+        $BinDir,
+        "$env:ProgramFiles\Git\cmd",
+        "${env:ProgramFiles(x86)}\Git\cmd",
+        "$env:LOCALAPPDATA\Programs\Git\cmd",
+        "$env:USERPROFILE\.local\bin",
+        "$env:USERPROFILE\.cargo\bin"
+    ) | Where-Object { $_ -and (Test-Path $_) }
+    $Parts = @()
+    foreach ($P in ($Extra + ($UserPath -split ";") + ($MachPath -split ";"))) {
+        if ($P -and ($Parts -notcontains $P)) { $Parts += $P }
+    }
+    $env:PATH = ($Parts -join ";")
+}
+
+function Remove-UserPathEntry([string]$Entry) {
+    $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
+    if (-not $UserPath) { return }
+    $NormTarget = $Entry.TrimEnd("\").ToLowerInvariant()
+    $Kept = @($UserPath.Split(";") | Where-Object {
+        $_ -and ($_.Trim().TrimEnd("\").ToLowerInvariant() -ne $NormTarget)
+    })
+    $NewPath = $Kept -join ";"
+    if ($NewPath -ne $UserPath) {
+        [Environment]::SetEnvironmentVariable("Path", $NewPath, "User")
+        Write-Ok "Removed $Entry from User PATH"
+    }
+}
+
+function Stop-SplitchProcesses([string]$RootDir) {
+    $NormPrefix = $RootDir.TrimEnd("\").ToLowerInvariant() + "\"
+    try {
+        Get-Process -ErrorAction SilentlyContinue | Where-Object {
+            $_.ProcessName -in @("splitch", "llama-server", "sd-server", "python", "pythonw", "uv")
+        } | ForEach-Object {
+            $PPath = ""
+            try { $PPath = $_.Path } catch {}
+            if ($PPath -and $PPath.ToLowerInvariant().StartsWith($NormPrefix)) {
+                try {
+                    Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue
+                } catch {}
+            }
+        }
+    } catch {}
+}
+
+function Read-InstallMeta([string]$MetaFile) {
+    if (-not (Test-Path $MetaFile)) { return @{} }
+    try {
+        $Obj = Get-Content -Path $MetaFile -Raw -Encoding UTF8 | ConvertFrom-Json
+        $Out = @{}
+        if ($Obj) {
+            foreach ($Prop in $Obj.PSObject.Properties) {
+                $Out[$Prop.Name] = $Prop.Value
+            }
+        }
+        return $Out
+    } catch {
+        return @{}
+    }
+}
+
 if ($Uninstall) {
-    Write-Step "Uninstalling Splitch..."
+    Write-Step "Splitch Uninstaller"
+    $MetaPath = Join-Path $DataRoot "install_meta.json"
+    $ExistingMeta = Read-InstallMeta $MetaPath
+    $InstalledComponents = @()
+    if ($ExistingMeta.ContainsKey("installed_components") -and $ExistingMeta["installed_components"]) {
+        $InstalledComponents = @($ExistingMeta["installed_components"])
+    }
+    $CustomModelsDir = ""
+    if ($ExistingMeta.ContainsKey("storage_path") -and $ExistingMeta["storage_path"]) {
+        $CustomModelsDir = [string]$ExistingMeta["storage_path"]
+    } elseif ($StoragePath) {
+        $CustomModelsDir = $StoragePath
+    }
+
+    # Resolve uninstall mode: keep_all | keep_models | purge
+    $Mode = ""
+    if ($Purge) {
+        $Mode = "purge"
+    } elseif ($KeepModels) {
+        $Mode = "keep_models"
+    } elseif ($KeepAll) {
+        $Mode = "keep_all"
+    } elseif ($IsTty) {
+        Write-Host ""
+        Write-Host "Choose what to remove:" -ForegroundColor Cyan
+        Write-Host "  [1] Keep models & user data (configs, chats, skills) [default]"
+        Write-Host "  [2] Keep models only (erase configs, chats & app data)"
+        Write-Host "  [3] Purge EVERYTHING (erase app, data, models & Splitch-installed runtimes)"
+        Write-Host ""
+        $Choice = (Read-Host "Select option [1/2/3]").Trim()
+        if ($Choice -eq "3") {
+            $Mode = "purge"
+        } elseif ($Choice -eq "2") {
+            $Mode = "keep_models"
+        } else {
+            $Mode = "keep_all"
+        }
+    } else {
+        $Mode = "keep_all"
+    }
+
+    Write-Step "Uninstalling Splitch (mode=$Mode)..."
     $Shim = Join-Path $BinDir "splitch.cmd"
     if (Test-Path $Shim) {
         try { & $Shim stop 2>$null | Out-Null } catch {}
         try { & $Shim desktop uninstall 2>$null | Out-Null } catch {}
-        Remove-Item -Force $Shim; Write-Ok "Removed $Shim"
     }
-    $LlamaShim = Join-Path $BinDir "llama-server.cmd"
-    if (Test-Path $LlamaShim) { Remove-Item -Force $LlamaShim; Write-Ok "Removed $LlamaShim" }
-    foreach ($S in @("sd-server.cmd", "sd-cli.cmd")) {
+    Stop-SplitchProcesses $DataRoot
+
+    # Remove shims and managed binaries
+    foreach ($S in @("splitch.cmd", "llama-server.cmd", "sd-server.cmd", "sd-cli.cmd")) {
         $P = Join-Path $BinDir $S
-        if (Test-Path $P) { Remove-Item -Force $P; Write-Ok "Removed $P" }
+        if (Test-Path $P) { Remove-Item -Force $P -ErrorAction SilentlyContinue; Write-Ok "Removed $P" }
     }
-    $SdMeta = Join-Path $DataRoot "sd_engine_meta.json"
-    if (Test-Path $SdMeta) { Remove-Item -Force $SdMeta }
-    $ManagedApp = Join-Path $DataRoot "app"
-    if (Test-Path $ManagedApp) { Remove-Item -Recurse -Force $ManagedApp; Write-Ok "Removed $ManagedApp" }
-    $ManagedEngines = Join-Path $DataRoot "engines"
-    if (Test-Path $ManagedEngines) { Remove-Item -Recurse -Force $ManagedEngines; Write-Ok "Removed managed engines" }
-    $ManagedNode = Join-Path $DataRoot "node"
-    if (Test-Path $ManagedNode) { Remove-Item -Recurse -Force $ManagedNode; Write-Ok "Removed managed Node.js" }
-    $Meta = Join-Path $DataRoot "install_meta.json"
-    if (Test-Path $Meta) { Remove-Item -Force $Meta }
-    $EngMeta = Join-Path $DataRoot "engine_meta.json"
-    if (Test-Path $EngMeta) { Remove-Item -Force $EngMeta }
-    if ($Purge -and (Test-Path $DataRoot)) {
-        Remove-Item -Recurse -Force $DataRoot
-        Write-Ok "Purged all user data in $DataRoot"
+    if (($InstalledComponents -contains "uv_managed") -or ($Mode -eq "purge")) {
+        foreach ($U in @("uv.exe", "uvx.exe", "uvw.exe")) {
+            $UP = Join-Path $BinDir $U
+            if (Test-Path $UP) { Remove-Item -Force $UP -ErrorAction SilentlyContinue; Write-Ok "Removed $UP" }
+        }
+    }
+
+    # Remove managed app, engines, and managed Node.js
+    foreach ($Sub in @("app", "engines", "node", "bin-bundle")) {
+        $SubPath = Join-Path $DataRoot $Sub
+        if (Test-Path $SubPath) {
+            Remove-Item -Recurse -Force $SubPath -ErrorAction SilentlyContinue
+            Write-Ok "Removed $SubPath"
+        }
+    }
+    foreach ($F in @("install_meta.json", "engine_meta.json", "sd_engine_meta.json", "desktop.json", "uninstall-impl.ps1")) {
+        $FP = Join-Path $DataRoot $F
+        if (Test-Path $FP) { Remove-Item -Force $FP -ErrorAction SilentlyContinue }
+    }
+
+    # Remove PATH entry & Windows Installed Apps registration
+    Remove-UserPathEntry $BinDir
+    if (Test-Path $UninstallRegPath) {
+        Remove-Item -Path $UninstallRegPath -Recurse -Force -ErrorAction SilentlyContinue
+        Write-Ok "Removed Windows Installed Apps entry"
+    }
+
+    if ($Mode -eq "keep_models") {
+        # Erase user data (DB, configs, secrets, logs, bin) while preserving models/
+        if (Test-Path $DataRoot) {
+            Get-ChildItem -Path $DataRoot -Force -ErrorAction SilentlyContinue | ForEach-Object {
+                if ($_.Name -ne "models") {
+                    Remove-Item -Recurse -Force $_.FullName -ErrorAction SilentlyContinue
+                }
+            }
+        }
+        Write-Ok "Erased app & user data; preserved models in $(Join-Path $DataRoot 'models')"
+        if ($CustomModelsDir -and (Test-Path $CustomModelsDir)) {
+            Write-Ok "Preserved custom models directory: $CustomModelsDir"
+        }
+    } elseif ($Mode -eq "purge") {
+        if ($CustomModelsDir -and (Test-Path $CustomModelsDir)) {
+            Remove-Item -Recurse -Force $CustomModelsDir -ErrorAction SilentlyContinue
+            Write-Ok "Purged custom models directory: $CustomModelsDir"
+        }
+        if ($InstalledComponents -contains "uv_managed") {
+            foreach ($UvDir in @((Join-Path $env:LOCALAPPDATA "uv"), (Join-Path $env:APPDATA "uv"))) {
+                if (Test-Path $UvDir) {
+                    Remove-Item -Recurse -Force $UvDir -ErrorAction SilentlyContinue
+                    Write-Ok "Purged Splitch-managed uv cache/Python: $UvDir"
+                }
+            }
+        }
+        # Offer or execute uninstall of system prerequisites that Splitch itself installed
+        $WingetPrereqs = @()
+        if ($InstalledComponents -contains "git_winget") { $WingetPrereqs += @{ Id = "Git.Git"; Label = "Git for Windows" } }
+        if ($InstalledComponents -contains "vcredist_winget") { $WingetPrereqs += @{ Id = "Microsoft.VCRedist.2015+.x64"; Label = "Visual C++ Redistributable" } }
+        if ($WingetPrereqs.Count -gt 0 -and (Get-Command winget -ErrorAction SilentlyContinue)) {
+            $DoPrereqs = [bool]$UninstallPrereqs
+            if (-not $DoPrereqs -and $IsTty) {
+                $Names = ($WingetPrereqs | ForEach-Object { $_.Label }) -join ", "
+                $Ans = (Read-Host "Also uninstall prerequisites installed by Splitch ($Names)? [y/N]").Trim().ToLowerInvariant()
+                if ($Ans -eq "y" -or $Ans -eq "yes") { $DoPrereqs = $true }
+            }
+            if ($DoPrereqs) {
+                foreach ($Pkg in $WingetPrereqs) {
+                    Write-Step "Uninstalling $($Pkg.Label) ($($Pkg.Id))..."
+                    try {
+                        & winget uninstall --id $Pkg.Id -e --silent --accept-source-agreements 2>$null | Out-Null
+                        Write-Ok "Uninstalled $($Pkg.Label)"
+                    } catch {
+                        Write-Warn "Could not uninstall $($Pkg.Label) automatically (remove via Windows Installed Apps)"
+                    }
+                }
+            }
+        }
+        if (Test-Path $DataRoot) {
+            Get-ChildItem -Path $DataRoot -Force -ErrorAction SilentlyContinue | ForEach-Object {
+                if ($_.Name -ne "uninstall.ps1") {
+                    Remove-Item -Recurse -Force $_.FullName -ErrorAction SilentlyContinue
+                }
+            }
+            try {
+                Remove-Item -Recurse -Force $DataRoot -ErrorAction SilentlyContinue
+            } catch {}
+            if (Test-Path $DataRoot) {
+                # Self-delete remaining wrapper folder after PowerShell exits (from TEMP so CWD does not lock DataRoot)
+                Start-Process -FilePath "cmd.exe" -WorkingDirectory $env:TEMP -ArgumentList "/c ping 127.0.0.1 -n 2 >nul & rmdir /s /q `"$DataRoot`"" -WindowStyle Hidden
+            }
+            Write-Ok "Purged all Splitch data and models in $DataRoot"
+        }
     } else {
-        Write-Ok "Preserved user data in $DataRoot (pass -Purge to erase)"
+        $UninstWrap = Join-Path $DataRoot "uninstall.ps1"
+        if (Test-Path $UninstWrap) { Remove-Item -Force $UninstWrap -ErrorAction SilentlyContinue }
+        Write-Ok "Preserved models and user data in $DataRoot (pass -KeepModels or -Purge to erase)"
     }
     exit 0
 }
 
-$TotalSteps = 7
+$TotalSteps = 8
+$ExistingMeta = Read-InstallMeta (Join-Path $DataRoot "install_meta.json")
+$InstalledComponents = New-Object System.Collections.Generic.List[string]
+if ($ExistingMeta.ContainsKey("installed_components") -and $ExistingMeta["installed_components"]) {
+    foreach ($C in @($ExistingMeta["installed_components"])) {
+        if ($C -and -not $InstalledComponents.Contains([string]$C)) { $InstalledComponents.Add([string]$C) }
+    }
+}
+function Record-Component([string]$Name) {
+    if (-not $InstalledComponents.Contains($Name)) { $InstalledComponents.Add($Name) }
+}
+
 try {
 
-# 1. Detect GPU
+# 1. Detect GPU & OS Architecture
+$OsArch = try { [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() } catch { "X64" }
 $HwSummary = "CPU"
 if (Get-Command nvidia-smi -ErrorAction SilentlyContinue) {
     $Gpu = (& nvidia-smi --query-gpu=name --format=csv,noheader 2>$null | Select-Object -First 1)
     if ($Gpu) { $HwSummary = "NVIDIA CUDA ($($Gpu.Trim()))" }
 }
-Write-Step "Installing / Updating Splitch on Windows - $HwSummary"
+Write-Step "Installing / Updating Splitch on Windows ($OsArch) - $HwSummary"
 
 function Assert-Sha256Match([string]$FilePath, [string]$ExpectedHash, [string]$Label) {
     if (-not $ExpectedHash) {
@@ -191,11 +394,58 @@ $PinnedNodeSha256 = @{
     "22.14.0:node-v22.14.0-win-arm64.zip" = "2d71f5f9b2fffa33baa108c07d74b0d24e0c3dd8f441d567772ae0e3dd4b1a22"
 }
 
-# 2. Bootstrap pinned uv with SHA-256 verification (no piped remote script)
-Show-StepBar 1 $TotalSteps "Checking uv runtime"
+# Step 1: Ensure System Prerequisites (VC++ Redistributable + Git)
+Show-StepBar 1 $TotalSteps "Checking Windows prerequisites (VC++ runtime & Git)"
+$VcDll1 = Join-Path $env:SystemRoot "System32\vcruntime140_1.dll"
+$VcDll2 = Join-Path $env:SystemRoot "System32\msvcp140.dll"
+if (-not (Test-Path $VcDll1) -or -not (Test-Path $VcDll2)) {
+    $VcPkgId = if ($OsArch -eq "Arm64") { "Microsoft.VCRedist.2015+.arm64" } else { "Microsoft.VCRedist.2015+.x64" }
+    if (Get-Command winget -ErrorAction SilentlyContinue) {
+        Write-Step "Visual C++ Redistributable missing - installing $VcPkgId via winget..."
+        try {
+            & winget install --id $VcPkgId -e --source winget --accept-source-agreements --accept-package-agreements --silent | Out-Null
+            if ((Test-Path $VcDll1) -and (Test-Path $VcDll2)) {
+                Record-Component "vcredist_winget"
+                Write-Ok "Installed Visual C++ Redistributable ($VcPkgId)"
+            } else {
+                Write-Warn "VC++ Redistributable install finished; if llama-server fails to start, install from https://aka.ms/vs/17/release/vc_redist.x64.exe"
+            }
+        } catch {
+            Write-Warn "Auto-install of VC++ Redistributable failed; install manually if needed: https://aka.ms/vs/17/release/vc_redist.x64.exe"
+        }
+    } else {
+        Write-Warn "Visual C++ Redistributable missing and winget unavailable. Download if needed: https://aka.ms/vs/17/release/vc_redist.x64.exe"
+    }
+} else {
+    Write-Ok "Visual C++ Redistributable ready"
+}
+
+$HasGit = $null -ne (Get-Command git -ErrorAction SilentlyContinue)
+if (-not $Local -and -not $HasGit) {
+    Refresh-SessionPath
+    $HasGit = $null -ne (Get-Command git -ErrorAction SilentlyContinue)
+}
+if (-not $Local -and -not $HasGit -and (Get-Command winget -ErrorAction SilentlyContinue)) {
+    Write-Step "Git not found - installing Git for Windows via winget..."
+    try {
+        & winget install --id Git.Git -e --source winget --accept-source-agreements --accept-package-agreements --silent | Out-Null
+        Refresh-SessionPath
+        $HasGit = $null -ne (Get-Command git -ErrorAction SilentlyContinue)
+        if ($HasGit) {
+            Record-Component "git_winget"
+            Write-Ok "Installed Git for Windows: $(& git --version)"
+        }
+    } catch {
+        Write-Warn "winget Git install failed; will use direct GitHub archive fallback"
+    }
+} elseif ($HasGit) {
+    Write-Ok "Git ready: $(& git --version)"
+}
+
+# Step 2: Bootstrap pinned uv with SHA-256 verification (no piped remote script)
+Show-StepBar 2 $TotalSteps "Checking uv runtime"
 if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
     Write-Step "Downloading pinned uv v$UvVersion with SHA-256 verification..."
-    $OsArch = try { [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() } catch { "X64" }
     $UvArch = if ($OsArch -eq "Arm64") { "aarch64" } elseif ([Environment]::Is64BitOperatingSystem) { "x86_64" } else { "i686" }
     $UvZipName = "uv-$UvArch-pc-windows-msvc.zip"
     $UvBase = "https://github.com/astral-sh/uv/releases/download/$UvVersion"
@@ -217,6 +467,7 @@ if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
     }
     Remove-Item -Force $TmpUvZip
     Remove-Item -Recurse -Force $TmpUvDir
+    Record-Component "uv_managed"
     $env:PATH = "$BinDir;$env:USERPROFILE\.local\bin;$env:USERPROFILE\.cargo\bin;$env:PATH"
 }
 if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
@@ -224,8 +475,8 @@ if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
 }
 Write-Ok "uv ready: $(& uv --version)"
 
-# 3. Acquire or Update Source
-Show-StepBar 2 $TotalSteps "Preparing Splitch source"
+# Step 3: Acquire or Update Source (git or zero-git GitHub archive fallback)
+Show-StepBar 3 $TotalSteps "Preparing Splitch source"
 $InstallMode = "managed"
 if ($Local) {
     if (-not (Test-Path ".\pyproject.toml")) {
@@ -234,10 +485,7 @@ if ($Local) {
     $AppDir = (Get-Location).Path
     $InstallMode = "local"
     Write-Ok "Using local checkout: $AppDir"
-} else {
-    if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
-        throw "git is required. Install Git for Windows (winget install Git.Git) and re-run."
-    }
+} elseif ($HasGit) {
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $AppDir) | Out-Null
     if (Test-Path (Join-Path $AppDir ".git")) {
         Write-Step "Existing installation found - updating ($TargetBranch)..."
@@ -257,14 +505,35 @@ if ($Local) {
             Write-Ok "Updated source: $OldSha -> $NewSha"
         }
     } else {
+        if (Test-Path $AppDir) { Remove-Item -Recurse -Force $AppDir }
         Write-Step "Cloning Splitch ($TargetBranch) into $AppDir..."
         & git clone --depth 1 --branch $TargetBranch $RepoUrl $AppDir
         Write-Ok "Cloned into $AppDir"
     }
+} else {
+    # Zero-git fallback: download GitHub archive zip directly
+    $RepoSlugUrl = $RepoUrl -replace "\.git$", ""
+    $RefKind = if ($TargetBranch -match "^v[0-9]+\.[0-9]+\.[0-9]+") { "tags" } else { "heads" }
+    $ArchiveUrl = "$RepoSlugUrl/archive/refs/$RefKind/$TargetBranch.zip"
+    $TmpSrcZip = Join-Path $env:TEMP "splitch-src-$TargetBranch.zip"
+    $TmpSrcDir = Join-Path $env:TEMP "splitch-src-extract"
+    Write-Step "Downloading Splitch source archive ($TargetBranch) without Git..."
+    Download-WithProgress -Url $ArchiveUrl -OutFile $TmpSrcZip -Label "splitch-$TargetBranch.zip"
+    if (Test-Path $TmpSrcDir) { Remove-Item -Recurse -Force $TmpSrcDir }
+    Expand-Archive -Path $TmpSrcZip -DestinationPath $TmpSrcDir -Force
+    $ExtractedRoot = Get-ChildItem -Path $TmpSrcDir -Directory | Select-Object -First 1
+    if (-not $ExtractedRoot) { throw "Downloaded source archive was empty." }
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $AppDir) | Out-Null
+    if (Test-Path $AppDir) { Remove-Item -Recurse -Force $AppDir }
+    Move-Item -Path $ExtractedRoot.FullName -Destination $AppDir
+    Remove-Item -Force $TmpSrcZip
+    Remove-Item -Recurse -Force $TmpSrcDir
+    $InstallMode = "archive"
+    Write-Ok "Extracted Splitch ($TargetBranch) into $AppDir"
 }
 
-# 4. Sync Python Environment via uv
-Show-StepBar 3 $TotalSteps "Syncing Python environment"
+# Step 4: Sync Python Environment via uv
+Show-StepBar 4 $TotalSteps "Syncing Python environment"
 Push-Location $AppDir
 try {
     if (-not $NoDesktop -and ((-not $AgentOnly) -or (Test-Path (Join-Path $DataRoot "desktop.json")))) {
@@ -277,8 +546,8 @@ try {
 }
 Write-Ok "Python backend dependencies ready"
 
-# 5. Ensure Node.js 20+ & Build Dashboard
-Show-StepBar 4 $TotalSteps "Dashboard build"
+# Step 5: Ensure Node.js 20+ & Build Dashboard
+Show-StepBar 5 $TotalSteps "Dashboard build"
 function Ensure-Node {
     $NeedNode = $true
     if (Get-Command node -ErrorAction SilentlyContinue) {
@@ -293,7 +562,6 @@ function Ensure-Node {
     $ManagedNode = Join-Path $DataRoot "node"
     $ManagedExe = Join-Path $ManagedNode "node.exe"
     if (-not (Test-Path $ManagedExe)) {
-        $OsArch = try { [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() } catch { "X64" }
         $Arch = if ($OsArch -eq "Arm64") { "arm64" } elseif ([Environment]::Is64BitOperatingSystem) { "x64" } else { "x86" }
         $ZipName = "node-v$NodeVersion-win-$Arch"
         $ZipFile = "$ZipName.zip"
@@ -316,6 +584,7 @@ function Ensure-Node {
         Move-Item -Path (Join-Path $TmpExtract $ZipName) -Destination $ManagedNode
         Remove-Item -Force $TmpZip
         Remove-Item -Recurse -Force $TmpExtract
+        Record-Component "node_managed"
     }
     $env:PATH = "$ManagedNode;$env:PATH"
     Write-Ok "Using managed Node.js: $(& node --version)"
@@ -352,8 +621,8 @@ function Test-SmartAppControlEnabled {
     }
 }
 
-# 6. Install Global `splitch.cmd` Shim & Update User PATH
-Show-StepBar 5 $TotalSteps "Installing CLI shim"
+# Step 6: Install Global `splitch.cmd` Shim, Uninstaller & Update User PATH
+Show-StepBar 6 $TotalSteps "Installing CLI shim & uninstaller"
 New-Item -ItemType Directory -Force -Path $BinDir, $DataRoot | Out-Null
 if ($StoragePath) {
     New-Item -ItemType Directory -Force -Path $StoragePath | Out-Null
@@ -374,29 +643,38 @@ if (-not ($UserPath.Split(";") -contains $BinDir)) {
     $NewPath = if ($UserPath) { "$BinDir;$UserPath" } else { $BinDir }
     [Environment]::SetEnvironmentVariable("Path", $NewPath, "User")
     $env:PATH = "$BinDir;$env:PATH"
+    Record-Component "path_entry"
     Write-Ok "Added $BinDir to User PATH"
 }
 
-$MetaPath = Join-Path $DataRoot "install_meta.json"
-$NowTs = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
-$Meta = @{
-    install_dir  = $AppDir
-    bin_path     = $ShimPath
-    mode         = $InstallMode
-    repo_url     = $RepoUrl
-    branch       = $TargetBranch
-    python       = $Python
-    agent_only   = [bool]$AgentOnly
-    installed_at = $NowTs
-    updated_at   = $NowTs
+# Install offline local uninstaller + Windows Installed Apps registration
+$SrcPs1 = Join-Path $AppDir "install.ps1"
+$UninstImpl = Join-Path $DataRoot "uninstall-impl.ps1"
+$UninstWrapper = Join-Path $DataRoot "uninstall.ps1"
+if (Test-Path $SrcPs1) {
+    Copy-Item -Force $SrcPs1 $UninstImpl
+    $WrapContent = "& `"$UninstImpl`" -Uninstall @args`r`n"
+    Set-Content -Path $UninstWrapper -Value $WrapContent -Encoding ASCII
+    try {
+        $DisplayVer = (& $VenvPython -c "from backend.version import __version__; print(__version__)" 2>$null).Trim()
+        if (-not $DisplayVer) { $DisplayVer = "0.0.0" }
+        New-Item -Path $UninstallRegPath -Force | Out-Null
+        Set-ItemProperty -Path $UninstallRegPath -Name "DisplayName" -Value "Splitch AI Orchestrator"
+        Set-ItemProperty -Path $UninstallRegPath -Name "DisplayVersion" -Value $DisplayVer
+        Set-ItemProperty -Path $UninstallRegPath -Name "Publisher" -Value "Splitch"
+        Set-ItemProperty -Path $UninstallRegPath -Name "InstallLocation" -Value $DataRoot
+        Set-ItemProperty -Path $UninstallRegPath -Name "URLInfoAbout" -Value "https://github.com/RaveAgainstTheMachine/splitch"
+        Set-ItemProperty -Path $UninstallRegPath -Name "UninstallString" -Value "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$UninstWrapper`""
+        Set-ItemProperty -Path $UninstallRegPath -Name "NoModify" -Value 1 -Type DWord
+        Set-ItemProperty -Path $UninstallRegPath -Name "NoRepair" -Value 1 -Type DWord
+        Write-Ok "Registered Splitch uninstaller in Windows Installed Apps"
+    } catch {
+        Write-Warn "Skipped Windows Installed Apps registry entry (run $UninstWrapper directly to uninstall)"
+    }
 }
-if ($StoragePath) {
-    $Meta["storage_path"] = $StoragePath
-}
-$Meta | ConvertTo-Json -Depth 4 | Set-Content -Path $MetaPath -Encoding UTF8
 
-# 7. Install / Update Inference Engine Backend
-Show-StepBar 6 $TotalSteps "Inference & media engines"
+# Step 7: Install / Update Inference Engine Backend
+Show-StepBar 7 $TotalSteps "Inference & media engines"
 $EngMetaPath = Join-Path $DataRoot "engine_meta.json"
 $env:SPLITCH_DATA_ROOT = $DataRoot
 $SacEnabled = Test-SmartAppControlEnabled
@@ -405,6 +683,7 @@ if ($TargetEngine -eq "none") {
 } elseif ($TargetEngine -in @("llama.cpp", "ollama", "strata")) {
     Write-Step "Installing / updating inference engine ($TargetEngine, backend=$TargetBackend)..."
     & $VenvPython -m backend.cli engine install $TargetEngine --backend $TargetBackend --bin-dir $BinDir
+    if ($TargetEngine -eq "llama.cpp") { Record-Component "llama_managed" }
 } else {
     if (Test-Path $EngMetaPath) {
         Write-Step "Checking managed inference engine for updates..."
@@ -417,6 +696,7 @@ if ($TargetEngine -eq "none") {
         } else {
             Write-Step "No local inference engine found - installing managed llama.cpp (backend=$TargetBackend)..."
             & $VenvPython -m backend.cli engine install llama.cpp --backend $TargetBackend --bin-dir $BinDir
+            Record-Component "llama_managed"
         }
     } else {
         Write-Ok "Existing local inference engine detected (pass -Engine llama.cpp to install Splitch-managed llama.cpp)"
@@ -427,17 +707,42 @@ $SdMetaPath = Join-Path $DataRoot "sd_engine_meta.json"
 if ($WithMedia -or (Test-Path $SdMetaPath)) {
     Write-Step "Installing / updating managed media engine (sd.cpp, backend=$TargetBackend)..."
     & $VenvPython -m backend.cli engine install sd.cpp --backend $TargetBackend --bin-dir $BinDir
+    Record-Component "sd_managed"
 }
 
-Show-StepBar 7 $TotalSteps "Complete"
+Show-StepBar 8 $TotalSteps "Complete"
 if (-not $AgentOnly -and -not $NoDesktop) {
     try {
         & $VenvPython -m backend.cli desktop install | Out-Null
+        Record-Component "desktop_shortcuts"
         Write-Ok "Installed Start Menu & Desktop shortcuts"
     } catch {
         Write-Warn "Skipped desktop shortcut install (run 'splitch desktop install' later)"
     }
 }
+
+# Persist install_meta.json with tracked installed_components for clean uninstallation
+$MetaPath = Join-Path $DataRoot "install_meta.json"
+$NowTs = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+$InstalledAt = if ($ExistingMeta.ContainsKey("installed_at") -and $ExistingMeta["installed_at"]) { $ExistingMeta["installed_at"] } else { $NowTs }
+$Meta = @{
+    install_dir          = $AppDir
+    bin_path             = $ShimPath
+    mode                 = $InstallMode
+    repo_url             = $RepoUrl
+    branch               = $TargetBranch
+    python               = $Python
+    agent_only           = [bool]$AgentOnly
+    installed_at         = $InstalledAt
+    updated_at           = $NowTs
+    installed_components = @($InstalledComponents)
+}
+if ($StoragePath) {
+    $Meta["storage_path"] = $StoragePath
+}
+$MetaJson = ($Meta | ConvertTo-Json -Depth 4) + "`r`n"
+[System.IO.File]::WriteAllText($MetaPath, $MetaJson, [System.Text.UTF8Encoding]::new($false))
+
 if ($Join) {
     Write-Step "Registering and starting splitch-agent -> $Join..."
     $AgentArgs = @("-m", "backend.cli", "agent", "--join", $Join)
@@ -461,6 +766,7 @@ if ($AgentOnly) {
     Write-Host "    splitch doctor --check-updates   # verify GPU, engines, and upstream updates"
     Write-Host "    splitch up                       # start local agent + router + UI on http://localhost:8080"
     Write-Host "    splitch update --with-engine     # update Splitch + inference engine anytime"
+    Write-Host "    $UninstWrapper                   # interactive uninstaller (keep models/data or purge)"
 }
 } finally {
     Set-OscProgress 0 0

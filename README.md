@@ -172,20 +172,22 @@ Full methodology, multi-node split tables, and reproduction commands: **[Live Be
 
 ### Single Machine (Localhost)
 
-One command installs or updates Splitch — verifying SHA-256 checksums for pinned `uv` and Node.js archives, syncing Python 3.12, installing a hardware-matched `llama.cpp` binary, and registering the `splitch` CLI:
+> **Prerequisites — Zero Manual Setup Required:** You do **not** need Git, Python, Node.js, Visual C++ Redistributable, or a local inference engine preinstalled. Splitch's installers automatically detect and install every missing prerequisite (`Git`, `VC++ 2015–2022 Redistributable`, SHA-256-verified `uv` & `Node.js 22`, isolated `Python 3.12`, and a hardware-matched `llama.cpp` binary), and cleanly track what they installed for 3-tier uninstallation (keep models + data, keep models only, or purge everything).
 
 ```bash
 # macOS & Linux (quick install from main)
 curl -fsSL https://raw.githubusercontent.com/RaveAgainstTheMachine/splitch/main/install.sh | sh
 
 # Inspect-first & pinned release tag (recommended for production/shared hosts)
-curl -fsSLO https://raw.githubusercontent.com/RaveAgainstTheMachine/splitch/v0.53.1/install.sh
+curl -fsSLO https://raw.githubusercontent.com/RaveAgainstTheMachine/splitch/v0.54.0/install.sh
 less install.sh
-SPLITCH_REF=v0.53.1 sh install.sh
+SPLITCH_REF=v0.54.0 sh install.sh
 
-# Windows (PowerShell)
-irm https://raw.githubusercontent.com/RaveAgainstTheMachine/splitch/v0.53.1/install.ps1 | iex
+# Windows (PowerShell — works on fresh Windows 11 with zero prerequisites)
+irm https://raw.githubusercontent.com/RaveAgainstTheMachine/splitch/v0.54.0/install.ps1 | iex
 ```
+
+**Windows GUI Installer (`.exe`):** Prefer a native Windows wizard? Download **`Splitch-Setup-vX.Y.Z-win-x64.exe`** (or the portable `splitch-vX.Y.Z-win-x64.zip`) from [GitHub Releases](https://github.com/RaveAgainstTheMachine/splitch/releases/latest) — it bundles Python + the pre-built dashboard, checks VC++ Redistributable, installs `llama.cpp`, registers `splitch` on `PATH`, and adds a 3-tier uninstaller in **Windows Settings → Installed Apps**.
 
 > **Supply-chain note:** Set `SPLITCH_REQUIRE_SIGNED_UPDATES=1` to require `git verify-commit` signature verification before `splitch update` fast-forwards any node.
 
@@ -275,7 +277,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) and [CHANGELOG.md](CHANGELOG.md).
 
 ## Windows Release & Verification Policy
 
-- **Build provenance:** Windows standalone release bundles (`splitch-vX.Y.Z-win-x64.zip`) are built exclusively from this public repository via automated GitHub Actions workflows (`.github/workflows/release-windows.yml`) on tagged releases.
+- **Build provenance:** Windows GUI setup installers (`Splitch-Setup-vX.Y.Z-win-x64.exe`) and standalone portable bundles (`splitch-vX.Y.Z-win-x64.zip`) are built exclusively from this public repository via automated GitHub Actions workflows (`.github/workflows/release-windows.yml`) on tagged releases.
 - **Current signing status:** Release binaries are currently **unsigned** (verify downloads against the accompanying `SHA256SUMS-win-x64.txt`). On Windows 11 with **Smart App Control** enabled, `install.ps1` uses Authenticode-signed `python.exe -m backend.cli` and guides users to signed Ollama or WSL2 rather than unsigned executables.
 - **Governance & Privacy:** Maintainer accounts enforce multi-factor authentication (MFA), all PRs require passing CI before merge, and Splitch sends zero telemetry or analytics to external servers.
 

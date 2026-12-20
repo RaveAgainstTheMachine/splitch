@@ -4,9 +4,9 @@ This guide walks through setting up Splitch on a single laptop, across a multi-m
 
 ---
 
-## 1. One-Command Installer & Updater (Recommended)
+## 1. One-Command Installer, Windows Setup `.exe` & Updater (Recommended)
 
-Splitch ships cross-platform installers ([install.sh](../../install.sh) and [install.ps1](../../install.ps1)) that automatically bootstrap all runtime dependencies (`uv`, isolated Python 3.12, standalone Node.js 22 without `sudo`, and a hardware-matched `llama.cpp` inference engine when none is installed), build the dashboard bundle, and install the global `splitch` + `llama-server` CLI shims. **Re-running the same command updates both Splitch and your managed inference engine while preserving your configs, chats, skills, and models.**
+> **Zero Manual Prerequisites Required:** Splitch's installers handle **all prerequisites automatically** if they are not already present on a fresh OS install — including `Git` (via `winget` or direct GitHub archive fallback on Windows), `Microsoft Visual C++ 2015–2022 Redistributable`, SHA-256-verified `uv`, isolated `Python 3.12`, standalone `Node.js 22` (no `sudo` required), and a hardware-matched `llama.cpp` inference engine. **Re-running the installer updates both Splitch and your managed inference engine in place while preserving your configs, chats, skills, and models.**
 
 ### macOS, Linux & WSL
 
@@ -30,17 +30,33 @@ curl -fsSL https://raw.githubusercontent.com/RaveAgainstTheMachine/splitch/main/
 ./install.sh --uninstall
 ```
 
-### Windows (PowerShell)
+### Windows (GUI Setup `.exe` or PowerShell One-Liner)
+
+**Option A — Native Windows Setup Installer (`.exe`, Recommended for Fresh Windows 11):**
+Download `Splitch-Setup-vX.Y.Z-win-x64.exe` from [GitHub Releases](https://github.com/RaveAgainstTheMachine/splitch/releases/latest) (verify with `SHA256SUMS-win-x64.txt`). It bundles the Python runtime and pre-built dashboard, checks/installs the Visual C++ Redistributable if missing, optionally installs a hardware-matched `llama.cpp` engine (`CUDA` / `Vulkan` / `CPU`), adds `splitch` to User `PATH`, and registers a 3-tier uninstaller in **Settings → Installed Apps**. A portable zip (`splitch-vX.Y.Z-win-x64.zip`) is also published on every release.
+
+**Option B — PowerShell One-Liner (From-Scratch Source Install, Zero Prerequisites):**
 
 ```powershell
-# Install or update full stack + hardware-matched llama.cpp (CUDA / Vulkan / CPU)
+# Install or update full stack + auto-install any missing prerequisites (VC++, Git, uv, Python 3.12, Node 22, llama.cpp)
 irm https://raw.githubusercontent.com/RaveAgainstTheMachine/splitch/main/install.ps1 | iex
 
 # Local checkout, headless GPU worker, media engine, or explicit engine choice
 .\install.ps1 -Local -WithMedia
 .\install.ps1 -AgentOnly -Backend cuda -WithMedia
 .\install.ps1 -Engine ollama
+
+# Interactive 3-tier uninstaller (also registered in Windows Settings -> Installed Apps)
+& "$env:LOCALAPPDATA\splitch\uninstall.ps1"
+
+# Scripted / non-interactive uninstall modes:
+.\install.ps1 -Uninstall -KeepAll                   # remove app/engines/PATH, keep models & user data
+.\install.ps1 -Uninstall -KeepModels                # erase configs/chats/DB, preserve downloaded models
+.\install.ps1 -Uninstall -Purge                     # purge app, data, models & Splitch-managed uv/Node/engines
+.\install.ps1 -Uninstall -Purge -UninstallPrereqs   # also winget-uninstall prerequisites Splitch installed (e.g. Git, VC++)
 ```
+
+> **Windows Uninstaller Options:** Both `Splitch-Setup-vX.Y.Z-win-x64.exe` (via **Settings → Installed Apps** or `/KEEPALL`, `/KEEPMODELS`, `/PURGE`) and `uninstall.ps1` / `install.ps1 -Uninstall` stop running Splitch processes, clean up User `PATH` and shortcuts, and let you choose between: **(1) Keep models & user data**, **(2) Keep models only**, or **(3) Purge everything** (including runtimes/prerequisites installed by Splitch).
 
 ### Built-In Engine Manager, Self-Updater & Environment Doctor
 
@@ -58,13 +74,18 @@ splitch update --with-engine          # update Splitch + Python/UI deps + manage
 
 ---
 
-## 2. Manual Prerequisites (If Not Using `install.sh`)
+## 2. Prerequisites (Auto-Handled by Installers)
 
-| Dependency | Version | Required On |
-| --- | --- | --- |
-| **Python** + [`uv`](https://docs.astral.sh/uv/) | Python 3.11+ | Router & every Node Agent |
-| **Node.js** + `npm` | Node 20+ | Router host only (to build `dashboard/dist`) |
-| **Local Inference Engine** | Any current version | Every compute node (`llama-server`, Ollama, LM Studio, or vLLM) |
+If you use `install.sh`, `install.ps1`, or `Splitch-Setup-vX.Y.Z-win-x64.exe`, **Splitch automatically detects and installs every missing prerequisite below**. The table is also a reference for manual or air-gapped setups:
+
+| Dependency | Version | Auto-Installed By Splitch? | Required On |
+| --- | --- | --- | --- |
+| **OS** | Linux, macOS 13+, or Windows 10/11 (x64 / ARM64) | N/A | All hosts |
+| **Git** | Any current version | Yes on Windows (`winget install Git.Git` or zero-git GitHub `.zip` fallback) | Managed source installs (not needed for `.exe`/`.zip` bundle) |
+| **Visual C++ Redistributable** | 2015–2022 (`x64` / `arm64`) | Yes on Windows (auto-installed via `winget` if `vcruntime140_1.dll` is missing) | Windows hosts running `llama-server.exe` |
+| **Python** + [`uv`](https://docs.astral.sh/uv/) | Python 3.11+ (auto-provisions 3.12) | Yes (pinned SHA-256 `uv` + isolated Python 3.12; bundled in `.exe`) | Router & every Node Agent |
+| **Node.js** + `npm` | Node 20+ (auto-provisions 22.14.0) | Yes (pinned SHA-256 standalone Node 22; pre-built in `.exe`) | Router host only (skipped with `--agent-only`) |
+| **Local Inference Engine** | `llama.cpp`, Ollama, LM Studio, vLLM, MLX, or Strata | Yes (hardware-matched `llama.cpp` installed automatically unless `--engine none`) | Every compute node |
 
 ---
 

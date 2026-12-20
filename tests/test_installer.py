@@ -1093,3 +1093,42 @@ def test_install_ps1_is_bom_free_pure_ascii() -> None:
     assert not non_ascii, f"install.ps1 must be pure ASCII, found: {non_ascii}"
 
 
+def test_install_ps1_zero_prereq_and_three_tier_uninstaller() -> None:
+    """Verify install.ps1 handles fresh Windows prerequisites and 3-tier uninstall."""
+    ps1 = (REPO_ROOT / "install.ps1").read_text(encoding="utf-8")
+    # Fresh Windows 11 prerequisites
+    assert "Microsoft.VCRedist.2015+" in ps1
+    assert "Git.Git" in ps1
+    assert "archive/refs/" in ps1  # zero-git GitHub archive fallback
+    assert "installed_components" in ps1
+    # 3-tier uninstaller & Windows Installed Apps registration
+    for flag in ("[switch]$KeepAll", "[switch]$KeepModels", "[switch]$Purge", "[switch]$UninstallPrereqs"):
+        assert flag in ps1
+    assert "Remove-UserPathEntry" in ps1
+    assert "Stop-SplitchProcesses" in ps1
+    assert r"HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Splitch" in ps1
+    assert "uninstall.ps1" in ps1
+
+
+def test_windows_inno_setup_script_and_release_workflow() -> None:
+    """Verify Inno Setup installer script is pure ASCII and wired into release-windows.yml."""
+    iss_path = REPO_ROOT / "infra" / "windows" / "splitch.iss"
+    raw = iss_path.read_bytes()
+    assert not raw.startswith(b"\xef\xbb\xbf")
+    assert all(b < 128 for b in raw), "splitch.iss must be pure ASCII"
+    iss = raw.decode("ascii")
+    for section in ("[Setup]", "[Tasks]", "[Files]", "[Icons]", "[Run]", "[Code]"):
+        assert section in iss
+    for mode_arg in ("/KEEPALL", "/KEEPMODELS", "/PURGE"):
+        assert mode_arg in iss
+    assert "Splitch-Setup-v{#MyAppVersion}-win-x64" in iss
+    assert "RemoveDirFromUserPath" in iss
+    assert "Microsoft.VCRedist.2015+.x64" in iss
+
+    wf = (REPO_ROOT / ".github" / "workflows" / "release-windows.yml").read_text(encoding="utf-8")
+    assert "infra\\windows\\splitch.iss" in wf
+    assert "Splitch-Setup-v$verNoV-win-x64.exe" in wf
+    assert '"release-out\\$exeName"' in wf
+
+
+

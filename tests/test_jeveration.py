@@ -519,11 +519,16 @@ def test_gaming_yield_auto_evict_stops_jeveration(tmp_path: Path) -> None:
 
     class _EvictAgentHandler(BaseHTTPRequestHandler):
         def do_POST(self) -> None:
+            # Drain any request body before closing to prevent Windows TCP RST (WinError 10054)
+            length = int(self.headers.get("Content-Length", "0") or "0")
+            if length > 0:
+                self.rfile.read(length)
             has_sig = bool(self.headers.get("x-splitch-auth-sig"))
             if self.path == "/jeveration/stop":
                 stop_calls.append((self.path, has_sig))
                 if return_error["flag"]:
                     self.send_response(500)
+                    self.send_header("Content-Length", "0")
                     self.end_headers()
                     return
                 out = b'{"ok":true}'
@@ -542,6 +547,7 @@ def test_gaming_yield_auto_evict_stops_jeveration(tmp_path: Path) -> None:
                 self.wfile.write(out)
                 return
             self.send_response(404)
+            self.send_header("Content-Length", "0")
             self.end_headers()
 
         def log_message(self, format: str, *args: object) -> None:

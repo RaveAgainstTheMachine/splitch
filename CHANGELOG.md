@@ -3,6 +3,14 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.54.0] - 2026-12-20
+
+### Zero-Prerequisite Windows Installer, Native `.exe` Setup & 3-Tier Uninstaller
+- **Zero-Prerequisite Fresh Windows 11 Install (`install.ps1`):** Automatically checks and installs missing Visual C++ 2015–2022 Redistributable (`Microsoft.VCRedist.2015+.x64`/`.arm64`) and Git for Windows (`Git.Git`) via `winget` (with automatic session `PATH` refresh and a zero-git GitHub `.zip` archive fallback when `winget` is unavailable), tracking Splitch-installed components in `install_meta.json`.
+- **Interactive & Scripted 3-Tier Windows Uninstaller (`install.ps1`, `%LOCALAPPDATA%\splitch\uninstall.ps1`):** Registers **Splitch AI Orchestrator** in Windows Settings → Installed Apps (`HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Splitch`), stops lingering Splitch/engine processes, removes User `PATH` entries, and offers 3 modes (`-KeepAll`, `-KeepModels`, `-Purge`, plus `-UninstallPrereqs` to optionally remove Splitch-installed `winget` prerequisites).
+- **Native Windows Setup `.exe` (`infra/windows/splitch.iss`, `.github/workflows/release-windows.yml`):** Builds `Splitch-Setup-vX.Y.Z-win-x64.exe` via Inno Setup wrapping the PyInstaller standalone bundle with VC++ check, automatic `llama.cpp` install task, User `PATH` registration, Start Menu/Desktop shortcuts, and the matching 3-tier uninstaller (`/KEEPALL`, `/KEEPMODELS`, `/PURGE`), published alongside `splitch-vX.Y.Z-win-x64.zip` and `SHA256SUMS-win-x64.txt`.
+- **Docs & Prerequisites (`README.md`, `docs/wiki/Installation-and-Deployment.md`, `docs/wiki/CLI-and-Updater-Reference.md`, `tests/test_installer.py`):** Documented prerequisites (explicitly noting Splitch auto-installs all missing prerequisites), Windows `.exe` vs. `install.ps1` workflows, and 3-tier uninstall flags.
+
 ## [0.53.1] - 2026-12-20
 
 ### Windows PowerShell 5.1 Installer Parse Fix
