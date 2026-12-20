@@ -1,0 +1,423 @@
+"""Independent CI protocol tests for scripts/bench_compare.py and scripts/bench_kv_resume.py."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+class _BenchLoopbackServer:
+    """Real loopback HTTP server implementing Splitch SSE, status, control, and KV endpoints."""
+
+    def __init__(self, *, expected_api_key: str = "", force_error: bool = False) -> None:
+        self.expected_api_key = expected_api_key
+        self.force_error = force_error
+        self.lock = threading.Lock()
+        self.calls: list[tuple[str, str, dict[str, Any] | None]] = []
+        self.gaming_mode = False
+        self.gaming_mode_history: list[bool] = []
+
+        parent = self
+
+        class _Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, format: str, *args: Any) -> None:
+                return
+
+            def _check_auth(self) -> bool:
+                if not parent.expected_api_key:
+                    return True
+                expected = f"Bearer {parent.expected_api_key}"
+                if self.headers.get("Authorization") != expected:
+                    self._send_json(401, {"detail": "unauthorized"})
+                    return False
+                return True
+
+            def _read_json(self) -> dict[str, Any]:
+                length = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(length) if length > 0 else b""
+                if not raw:
+                    return {}
+                return json.loads(raw.decode("utf-8"))
+
+            def _send_json(self, code: int, payload: Any) -> None:
+                body = json.dumps(payload).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def _send_sse(self, node_id: str, model: str, chunks: list[dict[str, Any]]) -> None:
+                lines: list[bytes] = []
+                for chunk in chunks:
+                    lines.append(f"data: {json.dumps(chunk)}\n\n".encode())
+                lines.append(b"data: [DONE]\n\n")
+                payload = b"".join(lines)
+
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("x-splitch-node", node_id)
+                self.send_header("x-splitch-model", model)
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+                self.wfile.flush()
+
+            def do_GET(self) -> None:
+                path = urlparse(self.path).path
+                with parent.lock:
+                    parent.calls.append(("GET", path, None))
+                if parent.force_error:
+                    self._send_json(500, {"error": "forced server error"})
+                    return
+                if not self._check_auth():
+                    return
+                if path == "/api/status":
+                    self._send_json(
+                        200,
+                        {
+                            "version": "0.60.0",
+                            "nodes": [
+                                {
+                                    "node_id": "pc",
+                                    "role": "primary",
+                                    "online": True,
+                                    "telemetry": {
+                                        "gpu_name": "RTX 4090",
+                                        "vram_total_mb": 24576,
+                                        "engine": "llama-server",
+                                    },
+                                }
+                            ],
+                        },
+                    )
+                    return
+                self._send_json(404, {"detail": "not found"})
+
+            def do_POST(self) -> None:
+                path = urlparse(self.path).path
+                body = self._read_json()
+                with parent.lock:
+                    parent.calls.append(("POST", path, body))
+                if parent.force_error:
+                    self._send_json(500, {"error": "forced server error"})
+                    return
+                if not self._check_auth():
+                    return
+
+                if path == "/api/control":
+                    mode = bool(body.get("gaming_mode"))
+                    with parent.lock:
+                        parent.gaming_mode = mode
+                        parent.gaming_mode_history.append(mode)
+                    self._send_json(200, {"gaming_mode": mode})
+                    return
+
+                if path.startswith("/api/kv/nodes/") and path.endswith("/save"):
+                    self._send_json(
+                        200,
+                        {"ok": True, "size_bytes": 10 * 1024 * 1024, "elapsed_ms": 12.5},
+                    )
+                    return
+
+                if path.startswith("/api/kv/nodes/") and path.endswith("/restore"):
+                    self._send_json(200, {"ok": True, "elapsed_ms": 4.2})
+                    return
+
+                if path.startswith("/api/nodes/") and path.endswith("/models/unload"):
+                    self._send_json(200, {"ok": True})
+                    return
+
+                if path == "/v1/chat/completions":
+                    with parent.lock:
+                        active_node = "standby" if parent.gaming_mode else "pc"
+                    model = str(body.get("model") or "test-m")
+                    messages = body.get("messages") or []
+                    last_content = str((messages[-1] if messages else {}).get("content") or "")
+
+                    if "tools" in body:
+                        chunks = [
+                            {
+                                "choices": [
+                                    {
+                                        "delta": {
+                                            "tool_calls": [
+                                                {
+                                                    "index": 0,
+                                                    "id": "call_1",
+                                                    "type": "function",
+                                                    "function": {
+                                                        "name": "get_node_vram",
+                                                        "arguments": '{"node_id":"gpu-rig","unit":"gb"}',
+                                                    },
+                                                }
+                                            ]
+                                        }
+                                    }
+                                ]
+                            },
+                            {
+                                "choices": [],
+                                "usage": {"prompt_tokens": 24, "completion_tokens": 10},
+                            },
+                        ]
+                    elif "ONLY a valid JSON object" in last_content:
+                        chunks = [
+                            {
+                                "choices": [
+                                    {
+                                        "delta": {
+                                            "content": '{"status":"ok","node":"gpu-rig","score":1}'
+                                        }
+                                    }
+                                ]
+                            },
+                            {
+                                "choices": [],
+                                "usage": {"prompt_tokens": 20, "completion_tokens": 12},
+                            },
+                        ]
+                    else:
+                        # Single-message cold prefill takes longer than multi-turn warm/branch.
+                        time.sleep(0.025 if len(messages) == 1 else 0.003)
+                        chunks = [
+                            {
+                                "choices": [
+                                    {"delta": {"content": "KV cache stores attention state. "}}
+                                ]
+                            },
+                            {"choices": [{"delta": {"content": "vram_free_mb=16384."}}]},
+                            {
+                                "choices": [],
+                                "usage": {"prompt_tokens": 32, "completion_tokens": 14},
+                            },
+                        ]
+
+                    self._send_sse(active_node, model, chunks)
+                    return
+
+                self._send_json(404, {"detail": "not found"})
+
+        self._httpd = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        self.port = self._httpd.server_address[1]
+        self.url = f"http://127.0.0.1:{self.port}"
+        self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._httpd.shutdown()
+        self._httpd.server_close()
+        self._thread.join(timeout=2.0)
+
+
+@contextmanager
+def _running_server(
+    *, expected_api_key: str = "", force_error: bool = False
+) -> Iterator[_BenchLoopbackServer]:
+    srv = _BenchLoopbackServer(expected_api_key=expected_api_key, force_error=force_error)
+    srv.start()
+    try:
+        yield srv
+    finally:
+        srv.stop()
+
+
+def test_bench_compare_success_protocol(tmp_path: Path) -> None:
+    out_json = tmp_path / "compare.json"
+    out_md = tmp_path / "compare.md"
+    api_key = "test-bench-key-060"
+
+    with _running_server(expected_api_key=api_key) as srv:
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(REPO_ROOT / "scripts" / "bench_compare.py"),
+                "--url",
+                srv.url,
+                "--api-key",
+                api_key,
+                "--concurrency",
+                "1,2",
+                "--include-gaming-yield",
+                "--out",
+                str(out_json),
+                "--md-out",
+                str(out_md),
+            ],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+
+    assert proc.returncode == 0, f"stderr={proc.stderr}\nstdout={proc.stdout}"
+    assert out_json.is_file()
+    assert out_md.is_file()
+
+    report = json.loads(out_json.read_text(encoding="utf-8"))
+    assert report["version"] == "0.60.0"
+    assert [s["alias"] for s in report["strategies"]] == ["auto", "heavy", "fast"]
+    for strat in report["strategies"]:
+        assert strat["ok_count"] == strat["total_count"] == 5
+        assert strat["tool_eval_passed"] is True
+        assert strat["json_eval_passed"] is True
+        assert len(strat["concurrency"]) == 1
+        assert strat["concurrency"][0]["concurrency"] == 2
+        assert strat["concurrency"][0]["ok_count"] == 2
+
+    assert srv.gaming_mode_history == [True, False]
+    assert srv.gaming_mode is False
+    assert report["gaming_yield"] is not None
+    assert report["gaming_yield"]["yield_status_code"] == 200
+    assert report["gaming_yield"]["recover_status_code"] == 200
+    assert report["gaming_yield"]["yielded_node"] == "standby"
+
+    md_text = out_md.read_text(encoding="utf-8")
+    assert "Routing Strategy Comparison" in md_text
+    assert "Gaming-Mode Yield & Recovery" in md_text
+
+
+def test_bench_compare_http_500_exits_nonzero(tmp_path: Path) -> None:
+    out_json = tmp_path / "compare_err.json"
+
+    with _running_server(force_error=True) as srv:
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(REPO_ROOT / "scripts" / "bench_compare.py"),
+                "--url",
+                srv.url,
+                "--out",
+                str(out_json),
+            ],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+
+    assert proc.returncode == 1
+    report = json.loads(out_json.read_text(encoding="utf-8"))
+    assert all(s["ok_count"] == 0 for s in report["strategies"])
+
+
+def test_bench_kv_resume_protocol_and_order(tmp_path: Path) -> None:
+    out_json = tmp_path / "kv.json"
+    out_md = tmp_path / "kv.md"
+    api_key = "test-kv-key-060"
+
+    with _running_server(expected_api_key=api_key) as srv:
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(REPO_ROOT / "scripts" / "bench_kv_resume.py"),
+                "--url",
+                srv.url,
+                "--api-key",
+                api_key,
+                "--node",
+                "pc",
+                "--model",
+                "test-m",
+                "--contexts",
+                "2048,4096",
+                "--unload-between",
+                "--test-trim-branch",
+                "--out",
+                str(out_json),
+                "--md-out",
+                str(out_md),
+            ],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+
+    assert proc.returncode == 0, f"stderr={proc.stderr}\nstdout={proc.stdout}"
+    assert out_json.is_file()
+    assert out_md.is_file()
+
+    kv_ops = [
+        path
+        for method, path, _ in srv.calls
+        if method == "POST"
+        and path
+        in {
+            "/api/kv/nodes/pc/save",
+            "/api/nodes/pc/models/unload",
+            "/api/kv/nodes/pc/restore",
+        }
+    ]
+    assert kv_ops == [
+        "/api/kv/nodes/pc/save",
+        "/api/nodes/pc/models/unload",
+        "/api/kv/nodes/pc/restore",
+        "/api/kv/nodes/pc/save",
+        "/api/nodes/pc/models/unload",
+        "/api/kv/nodes/pc/restore",
+    ]
+
+    report = json.loads(out_json.read_text(encoding="utf-8"))
+    assert report["node_id"] == "pc"
+    assert report["model"] == "test-m"
+    results = report["results"]
+    assert [r["context_tokens"] for r in results] == [2048, 4096]
+    for row in results:
+        assert row["ok"] is True
+        assert row["speedup_x"] is not None and row["speedup_x"] > 0
+        assert row["size_mb"] == 10.0
+        assert row["branch_ttft_ms"] is not None and row["branch_ttft_ms"] > 0
+
+    md_text = out_md.read_text(encoding="utf-8")
+    assert "xychart-beta" in md_text
+
+
+def test_bench_kv_resume_http_500_exits_nonzero(tmp_path: Path) -> None:
+    out_json = tmp_path / "kv_err.json"
+
+    with _running_server(force_error=True) as srv:
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(REPO_ROOT / "scripts" / "bench_kv_resume.py"),
+                "--url",
+                srv.url,
+                "--node",
+                "pc",
+                "--model",
+                "test-m",
+                "--contexts",
+                "2048",
+                "--out",
+                str(out_json),
+            ],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+
+    assert proc.returncode == 1
+    report = json.loads(out_json.read_text(encoding="utf-8"))
+    assert report["results"][0]["ok"] is False

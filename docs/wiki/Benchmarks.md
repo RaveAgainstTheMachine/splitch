@@ -83,7 +83,31 @@ Measured via Splitch's built-in `/api/bench/run` harness (`BENCH_TOOL_SCHEMA` fu
 
 ## Reproducing Benchmarks on Your Cluster
 
-Run the built-in benchmark suite via CLI or HTTP API:
+Run the standalone reproducible scripts against any Splitch router (`--insecure` accepts Splitch's default self-signed HTTPS cert, or pass `--ca-bundle <path>`):
+
+```bash
+# 1. Routing strategy comparison: Splitch Auto vs Always-Largest vs Always-Fastest
+uv run python scripts/bench_compare.py \
+  --url https://your-router:8080 \
+  --api-key "$SPLITCH_API_KEY" \
+  --insecure \
+  --concurrency 1,2,4 \
+  --include-gaming-yield \
+  --out bench-compare.json
+
+# 2. KV-Prefix Resume TTFT & break-even chart (8k / 32k / 128k)
+uv run python scripts/bench_kv_resume.py \
+  --url https://your-router:8080 \
+  --api-key "$SPLITCH_API_KEY" \
+  --insecure \
+  --node <node_id> \
+  --model <model_id> \
+  --contexts 8192,32768,131072 \
+  --test-trim-branch \
+  --out bench-kv-resume.json
+```
+
+Or run the built-in benchmark endpoint via CLI / HTTP API:
 
 ```bash
 # CLI (against local or remote router)

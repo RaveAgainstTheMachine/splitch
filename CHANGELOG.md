@@ -3,6 +3,13 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.60.0] - 2026-12-20
+
+### P2 Reproducible Benchmarks, KV Resume Harness & Support Matrix
+- **Routing Strategy Comparison Harness (`scripts/bench_compare.py`):** Standalone runnable script comparing `Splitch Auto` (`auto`), `Always-Largest` (`heavy`), and `Always-Fastest` (`fast`) across mixed Q&A, code, long-prompt, tool-call, and JSON adherence workloads, plus optional `--concurrency`, `--include-gaming-yield`, `--ca-bundle`, and `--insecure`. Emits JSON + Markdown tables.
+- **KV-Prefix Resume Benchmark (`scripts/bench_kv_resume.py`):** Standalone script measuring cold prefill TTFT vs. warm KV save/restore TTFT via `/api/kv/nodes/{node_id}/save` and `/api/kv/nodes/{node_id}/restore`, snapshot size, speedup, optional `--unload-between` and `--test-trim-branch`, emitting JSON + Markdown + Mermaid `xychart-beta`.
+- **Support Matrix & Benchmarks Docs (`docs/wiki/Support-Matrix.md`, `docs/wiki/_Sidebar.md`, `docs/wiki/Benchmarks.md`):** Published OS × GPU Vendor × Engine compatibility table (`CI-tested` / `hand-tested` / `untested`, distinguishing AMD ROCm detection vs. inference) and Feature Maturity table (`Core` / `Beta` / `Experimental`), plus reproduction commands in `Benchmarks.md`.
+
 ## [0.59.0] - 2026-12-20
 
 ### P2 Trust, Provenance, Verified Capabilities & Swarm Durability
