@@ -137,6 +137,8 @@ def _write_fake_cli(path: Path, stdout_text: str) -> None:
 def test_detect_managed_runtimes_real_temp_binaries(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    if sys.platform == "win32":
+        pytest.skip("Fake text scripts cannot execute as .exe PE binaries on Windows")
     data_root = tmp_path / "data_root"
     home_dir = tmp_path / "home"
     home_dir.mkdir(parents=True, exist_ok=True)
