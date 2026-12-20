@@ -561,13 +561,13 @@ def _cmd_tls(args: argparse.Namespace) -> int:
             return 1
         ca_cert = out_dir / "cluster-ca.pem"
         info = inspect_certificate(cert)
-        print(f"  ✓ Cluster Root CA:    {ca_cert}")
-        print(f"  ✓ Router Certificate: {cert}")
-        print(f"  ✓ Private Key:        {key} (0600)")
+        print(f"  [ok] Cluster Root CA:    {ca_cert}")
+        print(f"  [ok] Router Certificate: {cert}")
+        print(f"  [ok] Private Key:        {key} (0600)")
         if info.get("san"):
-            print(f"  ✓ SANs:               {info['san']}")
+            print(f"  [ok] SANs:               {info['san']}")
         if info.get("not_after"):
-            print(f"  ✓ Valid Until:        {info['not_after']}")
+            print(f"  [ok] Valid Until:        {info['not_after']}")
         print(f"\nStart HTTPS directly:\n  splitch router --ssl-certfile {cert} --ssl-keyfile {key}")
         return 0
 
@@ -584,9 +584,9 @@ def _cmd_tls(args: argparse.Namespace) -> int:
         except (OSError, RuntimeError, ValueError) as exc:
             print(f"[splitch] Let's Encrypt error: {exc}", file=sys.stderr)
             return 1
-        print(f"  ✓ Command:     {res['command']}")
-        print(f"  ✓ Certificate: {res['certfile']}")
-        print(f"  ✓ Private Key: {res['keyfile']}")
+        print(f"  [ok] Command:     {res['command']}")
+        print(f"  [ok] Certificate: {res['certfile']}")
+        print(f"  [ok] Private Key: {res['keyfile']}")
         print(f"\nStart Splitch with Let's Encrypt:\n  splitch router --letsencrypt-domain {args.domain}")
         return 0
 
@@ -639,13 +639,13 @@ def _cmd_tls(args: argparse.Namespace) -> int:
         except (httpx.HTTPError, OSError, RuntimeError, ValueError) as exc:
             print(f"[splitch] TLS enroll failed: {exc}", file=sys.stderr)
             return 1
-        print(f"  ✓ Enrolled CA-signed cert: {cert_path}")
-        print(f"  ✓ Private Key (local):     {key_path} (0600)")
-        print(f"  ✓ Cluster Root CA saved:   {ca_path}")
+        print(f"  [ok] Enrolled CA-signed cert: {cert_path}")
+        print(f"  [ok] Private Key (local):     {key_path} (0600)")
+        print(f"  [ok] Cluster Root CA saved:   {ca_path}")
         if not args.no_restart:
             restarted = _restart_active_services()
             if restarted:
-                print(f"  ✓ Restarted services:      {', '.join(restarted)}")
+                print(f"  [ok] Restarted services:      {', '.join(restarted)}")
         return 0
 
     # status
@@ -668,15 +668,15 @@ def _cmd_tls(args: argparse.Namespace) -> int:
         print(f"  [i] No certificate found at {target}")
         print("      Generate one with: splitch tls init")
         return 0
-    print(f"  ✓ Path:        {info['path']}")
+    print(f"  [ok] Path:        {info['path']}")
     if info.get("subject"):
-        print(f"  ✓ Subject:     {info['subject']}")
+        print(f"  [ok] Subject:     {info['subject']}")
     if info.get("issuer"):
-        print(f"  ✓ Issuer:      {info['issuer']}")
+        print(f"  [ok] Issuer:      {info['issuer']}")
     if info.get("san"):
-        print(f"  ✓ SANs:        {info['san']}")
+        print(f"  [ok] SANs:        {info['san']}")
     if info.get("not_after"):
-        print(f"  ✓ Expires:     {info['not_after']}")
+        print(f"  [ok] Expires:     {info['not_after']}")
     return 0
 
 
