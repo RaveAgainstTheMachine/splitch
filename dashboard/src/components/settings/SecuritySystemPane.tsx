@@ -71,6 +71,7 @@ export function SecuritySystemPane({
   const [tlsNotice, setTlsNotice] = useState<string | null>(null);
   const [loadingSys, setLoadingSys] = useState(false);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [showSplitchChanges, setShowSplitchChanges] = useState(false);
   const [withEngine, setWithEngine] = useState(false);
   const [confirmAction, setConfirmAction] = useState<"update" | "rollback" | null>(null);
   const [clusterJob, setClusterJob] = useState<ClusterUpdateJob | null>(null);
@@ -601,20 +602,80 @@ export function SecuritySystemPane({
                       }${updateStatus.behind_count} commit(s) available`
                     : "Up to date"}
               </span>
-            </div>
-            {engineStatus?.latest_llama_tag && (
-              <div className="probe-row">
-                <span className="muted">llama.cpp upstream</span>
-                <code>{engineStatus.latest_llama_tag}</code>
-                <span
-                  className={`pill ${engineStatus.update_available ? "pill--warn" : "pill--ok"}`}
+              <a
+                href="https://github.com/RaveAgainstTheMachine/splitch/releases"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="btn btn--sm"
+              >
+                Releases <ExternalLink size={11} aria-hidden="true" />
+              </a>
+              {updateStatus.recent_remote_commits.length > 0 && (
+                <button
+                  type="button"
+                  className="btn btn--sm"
+                  aria-expanded={showSplitchChanges}
+                  onClick={() => setShowSplitchChanges((v) => !v)}
                 >
-                  {engineStatus.update_available ? "Update available" : "Current"}
-                </span>
-              </div>
-            )}
-            {updateStatus.recent_remote_commits.length > 0 && (
+                  {showSplitchChanges
+                    ? "Hide changes"
+                    : `View changes (${updateStatus.recent_remote_commits.length})`}
+                </button>
+              )}
+            </div>
+            {showSplitchChanges && updateStatus.recent_remote_commits.length > 0 && (
               <pre className="provision-log">{updateStatus.recent_remote_commits.join("\n")}</pre>
+            )}
+            {engineStatus?.components && engineStatus.components.length > 0 ? (
+              engineStatus.components.map((c) => (
+                <div key={c.id} className="probe-row">
+                  <span className="muted">
+                    {c.name}
+                    {c.kind === "runtime" ? " (managed runtime)" : ""}
+                  </span>
+                  <code>
+                    {c.current_version || "—"}
+                    {c.latest_version && c.latest_version !== c.current_version
+                      ? ` → ${c.latest_version}`
+                      : ""}
+                  </code>
+                  <span
+                    className={`pill ${c.update_available ? "pill--warn" : "pill--ok"}`}
+                  >
+                    {c.update_available ? "Update available" : "Current"}
+                  </span>
+                  {c.release_url && (
+                    <a
+                      href={c.release_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="btn btn--sm"
+                    >
+                      Releases <ExternalLink size={11} aria-hidden="true" />
+                    </a>
+                  )}
+                </div>
+              ))
+            ) : (
+              engineStatus?.latest_llama_tag && (
+                <div className="probe-row">
+                  <span className="muted">llama.cpp upstream</span>
+                  <code>{engineStatus.latest_llama_tag}</code>
+                  <span
+                    className={`pill ${engineStatus.update_available ? "pill--warn" : "pill--ok"}`}
+                  >
+                    {engineStatus.update_available ? "Update available" : "Current"}
+                  </span>
+                  <a
+                    href={`https://github.com/ggml-org/llama.cpp/releases/tag/${engineStatus.latest_llama_tag}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="btn btn--sm"
+                  >
+                    Releases <ExternalLink size={11} aria-hidden="true" />
+                  </a>
+                </div>
+              )
             )}
           </div>
         )}
@@ -655,7 +716,7 @@ export function SecuritySystemPane({
               disabled={isJobRunning}
               onChange={(e) => setWithEngine(e.target.checked)}
             />
-            <span>Also update llama.cpp / sd.cpp binaries</span>
+            <span>Also update installed engines (llama.cpp, sd.cpp, strata, mlx-lm)</span>
           </label>
 
           <div className="row-actions" style={{ flexWrap: "wrap" }}>

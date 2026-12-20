@@ -35,6 +35,11 @@ from backend.shared.archive import safe_extract_archive
 from backend.shared.gpu_probe import detect_gpus_sync, recommend_backend_from_gpus
 from backend.shared.models import GpuDevice
 from backend.shared.progress import TerminalProgress, null_download, null_step
+from backend.shared.runtime_manifest import (
+    ComponentUpdateInfo,
+    detect_managed_runtimes,
+    is_semver_older,
+)
 
 EngineBackend = Literal["auto", "cuda", "rocm", "vulkan", "metal", "cpu"]
 EngineTarget = Literal["llama.cpp", "ollama", "sd.cpp", "mlx-lm", "strata"]
@@ -66,6 +71,8 @@ class EngineStatus(BaseModel):
     matched_asset: str | None = None
     matched_cudart_asset: str | None = None
     update_available: bool = False
+    runtime_update_available: bool = False
+    components: list[ComponentUpdateInfo] = Field(default_factory=list)
     error: str | None = None
 
 
@@ -565,6 +572,8 @@ def get_engine_status(
     )
 
     if check_remote:
+        components: list[ComponentUpdateInfo] = []
+        llama_inst = next((e for e in installed if e.engine == "llama.cpp"), None)
         try:
             tag, assets = fetch_latest_llama_release("latest")
             main_a, rt_a = select_llama_assets(
@@ -577,11 +586,126 @@ def get_engine_status(
             st.latest_llama_tag = tag
             st.matched_asset = str(main_a["name"]) if main_a else None
             st.matched_cudart_asset = str(rt_a["name"]) if rt_a else None
-            llama_inst = next((e for e in installed if e.engine == "llama.cpp"), None)
+            llama_upd = _compare_build_tags(llama_inst.build_tag, tag) if llama_inst else False
             if llama_inst:
-                st.update_available = _compare_build_tags(llama_inst.build_tag, tag)
+                st.update_available = llama_upd
+            if llama_inst or tag:
+                components.append(
+                    ComponentUpdateInfo(
+                        id="llama.cpp",
+                        name="llama.cpp",
+                        kind="engine",
+                        current_version=(llama_inst.build_tag or llama_inst.version) if llama_inst else "",
+                        latest_version=tag or "",
+                        update_available=llama_upd,
+                        managed=bool(llama_inst and llama_inst.managed),
+                        release_url=(
+                            f"https://github.com/ggml-org/llama.cpp/releases/tag/{tag}"
+                            if tag
+                            else "https://github.com/ggml-org/llama.cpp/releases"
+                        ),
+                    )
+                )
         except (httpx.HTTPError, RuntimeError, ValueError) as exc:
             st.error = f"Failed to check upstream llama.cpp releases: {exc}"
+
+        sd_inst = next((e for e in installed if e.engine == "sd.cpp"), None)
+        if sd_inst is not None:
+            sd_latest = ""
+            sd_upd = False
+            try:
+                sd_latest, _ = fetch_latest_sd_release("latest")
+                sd_upd = _compare_build_tags(sd_inst.build_tag, sd_latest)
+            except (httpx.HTTPError, RuntimeError, ValueError):
+                pass
+            components.append(
+                ComponentUpdateInfo(
+                    id="sd.cpp",
+                    name="sd.cpp",
+                    kind="engine",
+                    current_version=sd_inst.build_tag or sd_inst.version,
+                    latest_version=sd_latest,
+                    update_available=sd_upd,
+                    managed=sd_inst.managed,
+                    release_url=(
+                        f"https://github.com/leejet/stable-diffusion.cpp/releases/tag/{sd_latest}"
+                        if sd_latest
+                        else "https://github.com/leejet/stable-diffusion.cpp/releases"
+                    ),
+                )
+            )
+
+        strata_inst = next((e for e in installed if e.engine == "strata"), None)
+        if strata_inst is not None:
+            strata_latest = ""
+            strata_upd = False
+            try:
+                from backend.shared.strata_manager import (
+                    get_latest_strata_version,
+                    is_strata_update_available,
+                )
+
+                strata_latest = get_latest_strata_version()
+                strata_upd = bool(
+                    strata_latest
+                    and is_strata_update_available(
+                        strata_inst.version or strata_inst.build_tag, strata_latest
+                    )
+                )
+            except (OSError, ValueError, RuntimeError):
+                pass
+            components.append(
+                ComponentUpdateInfo(
+                    id="strata",
+                    name="Strata",
+                    kind="engine",
+                    current_version=strata_inst.version or strata_inst.build_tag,
+                    latest_version=strata_latest,
+                    update_available=strata_upd,
+                    managed=strata_inst.managed,
+                    release_url=(
+                        f"https://github.com/JustVugg/strata/releases/tag/{strata_latest}"
+                        if strata_latest
+                        else "https://github.com/JustVugg/strata/releases"
+                    ),
+                )
+            )
+
+        mlx_inst = next((e for e in installed if e.engine == "mlx-lm"), None)
+        if mlx_inst is not None:
+            mlx_latest = ""
+            mlx_upd = False
+            try:
+                mlx_latest = fetch_latest_mlx_version()
+                mlx_upd = bool(
+                    mlx_latest and is_semver_older(mlx_inst.version or mlx_inst.build_tag, mlx_latest)
+                )
+            except (httpx.HTTPError, RuntimeError, ValueError):
+                pass
+            components.append(
+                ComponentUpdateInfo(
+                    id="mlx-lm",
+                    name="mlx-lm",
+                    kind="engine",
+                    current_version=mlx_inst.version or mlx_inst.build_tag,
+                    latest_version=mlx_latest,
+                    update_available=mlx_upd,
+                    managed=mlx_inst.managed,
+                    release_url=(
+                        f"https://pypi.org/project/mlx-lm/{mlx_latest}/"
+                        if mlx_latest
+                        else "https://pypi.org/project/mlx-lm/"
+                    ),
+                )
+            )
+
+        runtimes = detect_managed_runtimes()
+        components.extend(runtimes)
+        st.components = components
+        st.update_available = any(c.update_available for c in components if c.kind == "engine")
+        st.runtime_update_available = any(
+            c.update_available for c in components if c.kind == "runtime"
+        )
 
     return st
 

@@ -263,7 +263,9 @@ class UpdateSummary(BaseModel):
     remote_version: str = ""
     checked_at: float = 0.0
     engine_update_available: bool = False
+    runtime_update_available: bool = False
     latest_llama_tag: str = ""
+    component_updates: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class DashboardSnapshot(BaseModel):

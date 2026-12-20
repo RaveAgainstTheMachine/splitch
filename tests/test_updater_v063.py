@@ -1,0 +1,254 @@
+"""v0.63.0 independent verification tests for runtime manifest, tray restart stamps, and engine status."""
+
+from __future__ import annotations
+
+import os
+import re
+import stat
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from backend.desktop.tray import _check_tray_restart_needed
+from backend.shared.engines import EngineStatus
+from backend.shared.runtime_manifest import (
+    NODE_RELEASES_URL,
+    PINNED_NODE_SHA256,
+    PINNED_NODE_VERSION,
+    PINNED_UV_SHA256,
+    PINNED_UV_VERSION,
+    UV_RELEASES_URL,
+    ComponentUpdateInfo,
+    detect_managed_runtimes,
+    is_semver_older,
+)
+from backend.shared.updater import _touch_tray_restart_stamp
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _extract_sh_pinned_map(script_text: str, fn_name: str) -> dict[str, str]:
+    block_m = re.search(
+        rf"{re.escape(fn_name)}\(\)\s*\{{(.*?)^\}}",
+        script_text,
+        flags=re.DOTALL | re.MULTILINE,
+    )
+    assert block_m is not None, f"Could not find {fn_name}() in install.sh"
+    entries = re.findall(
+        r"([A-Za-z0-9._-]+)\)\s*echo\s+\"([0-9a-f]{64})\"\s*;;",
+        block_m.group(1),
+    )
+    assert entries, f"No SHA-256 entries found in {fn_name}()"
+    return dict(entries)
+
+
+def _extract_ps1_pinned_map(script_text: str, var_name: str) -> dict[str, tuple[str, str]]:
+    block_m = re.search(
+        rf"\${re.escape(var_name)}\s*=\s*@\@?\{{(.*?)\}}",
+        script_text,
+        flags=re.DOTALL,
+    )
+    assert block_m is not None, f"Could not find ${var_name} in install.ps1"
+    entries = re.findall(
+        r'"([^":]+):([^"]+)"\s*=\s*"([0-9a-f]{64})"',
+        block_m.group(1),
+    )
+    assert entries, f"No SHA-256 entries found in ${var_name}"
+    return {filename: (ver, digest) for ver, filename, digest in entries}
+
+
+def test_runtime_manifest_sha256_parity_with_installers() -> None:
+    install_sh = (REPO_ROOT / "install.sh").read_text(encoding="utf-8")
+    install_ps1 = (REPO_ROOT / "install.ps1").read_text(encoding="utf-8")
+
+    # Version parity across manifest, install.sh, and install.ps1
+    sh_uv_ver = re.search(r'SPLITCH_UV_VERSION="\$\{SPLITCH_UV_VERSION:-([^}]+)\}"', install_sh)
+    sh_node_ver = re.search(r'SPLITCH_NODE_VERSION="\$\{SPLITCH_NODE_VERSION:-([^}]+)\}"', install_sh)
+    ps_uv_ver = re.search(r'\$UvVersion\s*=\s*if\s*\([^)]+\)\s*\{[^}]+\}\s*else\s*\{\s*"([^"]+)"', install_ps1)
+    ps_node_ver = re.search(r'\$NodeVersion\s*=\s*if\s*\([^)]+\)\s*\{[^}]+\}\s*else\s*\{\s*"([^"]+)"', install_ps1)
+
+    assert sh_uv_ver and sh_uv_ver.group(1) == PINNED_UV_VERSION
+    assert ps_uv_ver and ps_uv_ver.group(1) == PINNED_UV_VERSION
+    assert sh_node_ver and sh_node_ver.group(1) == PINNED_NODE_VERSION
+    assert ps_node_ver and ps_node_ver.group(1) == PINNED_NODE_VERSION
+
+    # Parse every pinned uv digest from install.sh and install.ps1
+    sh_uv = _extract_sh_pinned_map(install_sh, "pinned_uv_sha256")
+    ps_uv_raw = _extract_ps1_pinned_map(install_ps1, "PinnedUvSha256")
+    for fname, (ver, _) in ps_uv_raw.items():
+        assert ver == PINNED_UV_VERSION, f"install.ps1 uv version mismatch for {fname}: {ver}"
+    ps_uv = {fname: digest for fname, (_, digest) in ps_uv_raw.items()}
+
+    assert not (set(sh_uv) & set(ps_uv)), "Unexpected overlapping uv archive keys between sh and ps1"
+    combined_uv = {**sh_uv, **ps_uv}
+    assert set(combined_uv) == set(PINNED_UV_SHA256)
+    for key, digest in combined_uv.items():
+        assert re.fullmatch(r"[0-9a-f]{64}", digest), f"Invalid sha256 for {key}: {digest}"
+        assert PINNED_UV_SHA256[key] == digest, f"Digest mismatch for {key}"
+
+    # Parse every pinned Node.js digest from install.sh and install.ps1
+    sh_node = _extract_sh_pinned_map(install_sh, "pinned_node_sha256")
+    ps_node_raw = _extract_ps1_pinned_map(install_ps1, "PinnedNodeSha256")
+    for fname, (ver, _) in ps_node_raw.items():
+        assert ver == PINNED_NODE_VERSION, f"install.ps1 node version mismatch for {fname}: {ver}"
+    ps_node = {fname: digest for fname, (_, digest) in ps_node_raw.items()}
+
+    assert not (set(sh_node) & set(ps_node)), "Unexpected overlapping node keys between sh and ps1"
+    combined_node = {**sh_node, **ps_node}
+    assert set(combined_node) == set(PINNED_NODE_SHA256)
+    for key, digest in combined_node.items():
+        assert re.fullmatch(r"[0-9a-f]{64}", digest), f"Invalid sha256 for {key}: {digest}"
+        assert PINNED_NODE_SHA256[key] == digest, f"Digest mismatch for {key}"
+
+
+def test_is_semver_older_edge_cases() -> None:
+    assert is_semver_older("0.13.4", "0.13.5") is True
+    assert is_semver_older("v0.13.4", "v0.13.5") is True
+    assert is_semver_older("uv 0.13.4 (abc1234 2026-01-01)", "0.13.5") is True
+    assert is_semver_older("0.9.0", "0.10.0") is True
+    assert is_semver_older("1.9.9", "2.0.0") is True
+    assert is_semver_older("v22.13.9+meta", "22.14.0") is True
+
+    assert is_semver_older("0.13.5", "0.13.5") is False
+    assert is_semver_older("v22.14.0+build.42", "22.14.0") is False
+    assert is_semver_older("0.13.6", "0.13.5") is False
+    assert is_semver_older("2.0.0", "1.9.9") is False
+
+    # Invalid / unparseable inputs must safely return False
+    assert is_semver_older("", "0.13.5") is False
+    assert is_semver_older("0.13.4", "") is False
+    assert is_semver_older("unknown", "0.13.5") is False
+    assert is_semver_older("0.13.4", "latest") is False
+    assert is_semver_older("1.2", "1.3.0") is False
+    assert is_semver_older("1.2.0", "1.3") is False
+
+
+def _write_fake_cli(path: Path, stdout_text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if sys.platform == "win32":
+        path.write_text(f"@echo off\r\necho {stdout_text}\r\n", encoding="utf-8")
+    else:
+        path.write_text(f"#!/usr/bin/env sh\nprintf '%s\\n' '{stdout_text}'\n", encoding="utf-8")
+        path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+
+def test_detect_managed_runtimes_real_temp_binaries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data_root = tmp_path / "data_root"
+    home_dir = tmp_path / "home"
+    home_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("SPLITCH_DATA_ROOT", str(data_root))
+    monkeypatch.setenv("HOME", str(home_dir))
+
+    # Empty data root -> no managed runtimes detected
+    assert detect_managed_runtimes() == []
+
+    uv_bin = data_root / "bin" / ("uv.exe" if sys.platform == "win32" else "uv")
+    node_bin = (
+        data_root / "node" / "node.exe"
+        if sys.platform == "win32"
+        else data_root / "node" / "bin" / "node"
+    )
+
+    # Older managed versions -> update_available=True
+    _write_fake_cli(uv_bin, "uv 0.13.4 (test)")
+    _write_fake_cli(node_bin, "v22.13.0")
+
+    older = detect_managed_runtimes()
+    assert len(older) == 2
+    by_id = {c.id: c for c in older}
+
+    assert by_id["uv"] == ComponentUpdateInfo(
+        id="uv",
+        name="uv",
+        kind="runtime",
+        current_version="0.13.4",
+        latest_version=PINNED_UV_VERSION,
+        update_available=True,
+        managed=True,
+        release_url=UV_RELEASES_URL,
+    )
+    assert by_id["node"] == ComponentUpdateInfo(
+        id="node",
+        name="Node.js",
+        kind="runtime",
+        current_version="22.13.0",
+        latest_version=PINNED_NODE_VERSION,
+        update_available=True,
+        managed=True,
+        release_url=NODE_RELEASES_URL,
+    )
+
+    # EngineStatus accepts ComponentUpdateInfo list and runtime_update_available flag
+    eng = EngineStatus(
+        platform="Linux",
+        arch="x86_64",
+        recommended_backend="cpu",
+        runtime_update_available=any(c.update_available for c in older),
+        components=older,
+    )
+    assert eng.runtime_update_available is True
+    assert len(eng.components) == 2
+
+    # Current pinned versions -> update_available=False
+    _write_fake_cli(uv_bin, f"uv {PINNED_UV_VERSION} (test)")
+    _write_fake_cli(node_bin, f"v{PINNED_NODE_VERSION}")
+
+    current = detect_managed_runtimes()
+    assert len(current) == 2
+    assert all(c.kind == "runtime" and c.managed is True and c.update_available is False for c in current)
+    cur_by_id = {c.id: c for c in current}
+    assert cur_by_id["uv"].current_version == PINNED_UV_VERSION
+    assert cur_by_id["node"].current_version == PINNED_NODE_VERSION
+
+
+def test_tray_restart_stamp_roundtrip_and_boundaries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data_root = tmp_path / "tray_data"
+    monkeypatch.setenv("SPLITCH_DATA_ROOT", str(data_root))
+
+    # Missing stamp file -> False
+    assert _check_tray_restart_needed(1000.0, data_root) is False
+
+    # Invalid content -> False
+    data_root.mkdir(parents=True, exist_ok=True)
+    stamp_file = data_root / "tray_restart.ts"
+    stamp_file.write_text("not-a-timestamp\n", encoding="utf-8")
+    assert _check_tray_restart_needed(1000.0, data_root) is False
+
+    # Older or equal timestamp -> False (strictly greater required)
+    stamp_file.write_text("999.999999\n", encoding="utf-8")
+    assert _check_tray_restart_needed(1000.0, data_root) is False
+    stamp_file.write_text("1000.0\n", encoding="utf-8")
+    assert _check_tray_restart_needed(1000.0, data_root) is False
+
+    # Strictly newer timestamp -> True
+    stamp_file.write_text("1000.000001\n", encoding="utf-8")
+    assert _check_tray_restart_needed(1000.0, data_root) is True
+
+    # _touch_tray_restart_stamp writes a valid float timestamp under SPLITCH_DATA_ROOT
+    stamp_file.unlink()
+    before = time.time() - 1.0
+    _touch_tray_restart_stamp()
+    assert stamp_file.is_file()
+    written = float(stamp_file.read_text(encoding="utf-8").strip())
+    assert written >= before
+    assert _check_tray_restart_needed(before, data_root) is True
+    assert _check_tray_restart_needed(written, data_root) is False
+    assert _check_tray_restart_needed(written + 10.0, data_root) is False
+
+
+def test_macos_launchctl_service_labels_present_in_updater() -> None:
+    updater_src = (REPO_ROOT / "backend" / "shared" / "updater.py").read_text(encoding="utf-8")
+    for label in (
+        "com.splitch.agent",
+        "ai.splitch.agent",
+        "com.splitch.router",
+        "ai.splitch.router",
+    ):
+        assert label in updater_src
+    assert os.environ.get("PYTEST_CURRENT_TEST")

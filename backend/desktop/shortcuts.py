@@ -1325,7 +1325,7 @@ def _check_router_healthy(url: str, timeout: float = 1.5) -> bool:
 
 
 def start_tray_detached(router_url: str | None = None) -> int | None:
-    """Launch `splitch tray` detached if not already running; returns PID."""
+    """Launch `splitch tray` detached outside agent cgroups if not already running; returns PID."""
     pid_file = default_data_root() / "tray.pid"
     existing = read_live_pid(pid_file)
     if existing is not None:
@@ -1334,6 +1334,41 @@ def start_tray_detached(router_url: str | None = None) -> int | None:
     cmd = [bin_path, "tray"]
     if router_url:
         cmd.extend(["--url", router_url])
+
+    # On Linux, escape systemd service cgroups (e.g. splitch-agent.service) via systemd-run --user
+    # so restarting the agent never tears down the user's graphical tray icon.
+    if (
+        sys.platform.startswith("linux")
+        and not os.getenv("PYTEST_CURRENT_TEST")
+        and shutil.which("systemd-run")
+    ):
+        env = _linux_desktop_env()
+        unit_name = f"splitch-tray-{int(time.time())}"
+        sr_cmd = [
+            "systemd-run",
+            "--user",
+            "--no-block",
+            "--collect",
+            f"--unit={unit_name}",
+            "--description=Splitch System Tray",
+            "--",
+            *cmd,
+        ]
+        try:
+            res = subprocess.run(
+                sr_cmd,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=4.0,
+                check=False,
+            )
+            if res.returncode == 0:
+                return 0
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
     log_dir = default_data_root() / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
     log_fh = (log_dir / "tray.log").open("ab")
@@ -1344,9 +1379,15 @@ def start_tray_detached(router_url: str | None = None) -> int | None:
             "stderr": log_fh,
         }
         if sys.platform == "win32":
-            kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS  # type: ignore[attr-defined]
+            kwargs["creationflags"] = (
+                subprocess.CREATE_NO_WINDOW  # type: ignore[attr-defined]
+                | subprocess.DETACHED_PROCESS  # type: ignore[attr-defined]
+                | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+            )
         else:
             kwargs["start_new_session"] = True
+            if sys.platform.startswith("linux"):
+                kwargs["env"] = _linux_desktop_env()
         proc = subprocess.Popen(cmd, **kwargs)
         return proc.pid
     except OSError:

@@ -32,6 +32,7 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -110,6 +111,7 @@ class TrayController:
         self.theme: dict[str, Any] = self.cfg.theme.model_dump()
         self._theme_tag: str = theme_tag(self.theme)
         self._initial_sync_verified: bool = False
+        self._started_at: float = time.time()
         self.update_note: str = ""
         self._notified_remote_sha: str = ""
         self.revision: int = 1
@@ -684,6 +686,12 @@ class TrayController:
 
     def poll_once_sync(self) -> None:
         self.refresh_api_key()
+        if (
+            not os.getenv("PYTEST_CURRENT_TEST")
+            and _check_tray_restart_needed(self._started_at, default_data_root())
+        ):
+            _reexec_tray(self.router_url)
+            return
         verify = self._httpx_verify()
         urls = [self.router_url]
         if self.router_url.startswith("http://"):
@@ -813,6 +821,36 @@ class TrayController:
 
 
 # ── Tier 2 / macOS / Windows: `pystray` + Pillow Backend ────────────────────
+
+
+def _check_tray_restart_needed(started_at: float, data_root: Path) -> bool:
+    """Return True if `<data_root>/tray_restart.ts` is newer than `started_at`."""
+    stamp_file = data_root / "tray_restart.ts"
+    if not stamp_file.is_file():
+        return False
+    try:
+        raw = stamp_file.read_text(encoding="utf-8").strip()
+        return float(raw) > started_at
+    except (OSError, ValueError):
+        return False
+
+
+def _reexec_tray(router_url: str | None = None) -> None:
+    """Reload the tray process inside the user's own GUI session across Linux/macOS/Windows."""
+    from backend.desktop.shortcuts import start_tray_detached
+
+    pid_file = default_data_root() / "tray.pid"
+    with contextlib.suppress(OSError):
+        pid_file.unlink(missing_ok=True)
+    if sys.platform == "win32":
+        start_tray_detached(router_url=router_url)
+        os._exit(0)
+    try:
+        argv = [sys.executable, *sys.argv] if not getattr(sys, "frozen", False) else list(sys.argv)
+        os.execv(argv[0], argv)
+    except OSError:
+        start_tray_detached(router_url=router_url)
+        os._exit(0)
 
 
 def _run_pystray_tray(ctrl: TrayController) -> None:

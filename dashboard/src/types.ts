@@ -213,6 +213,17 @@ export interface TraceSummary {
   recent_events: ClusterEvent[];
 }
 
+export interface ComponentUpdateInfo {
+  id: string;
+  name: string;
+  kind: "engine" | "runtime";
+  current_version: string;
+  latest_version: string;
+  update_available: boolean;
+  managed: boolean;
+  release_url: string;
+}
+
 export interface UpdateSummary {
   update_available: boolean;
   behind_count: number;
@@ -221,7 +232,9 @@ export interface UpdateSummary {
   remote_version?: string;
   checked_at: number;
   engine_update_available: boolean;
+  runtime_update_available?: boolean;
   latest_llama_tag: string;
+  component_updates?: ComponentUpdateInfo[];
 }
 
 export interface DashboardSnapshot {
@@ -1100,6 +1113,8 @@ export interface EngineStatus {
   installed: EngineBinaryInfo[];
   latest_llama_tag: string | null;
   update_available: boolean;
+  runtime_update_available?: boolean;
+  components?: ComponentUpdateInfo[];
   error: string | null;
 }
 

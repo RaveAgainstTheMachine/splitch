@@ -3,6 +3,21 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.63.0] - 2026-12-20
+
+### Cross-Platform Multi-Engine Updater, Service/Tray Self-Restart & Clean Update UI
+- **Unified Runtime Manifest & Multi-Engine Update Checks (`backend/shared/runtime_manifest.py`, `backend/shared/engines.py`, `backend/shared/models/telemetry.py`, `dashboard/src/types.ts`):**
+  - Centralized pinned SHA-256 digests for Splitch-managed `uv` (`0.13.5`) and `Node.js` (`22.14.0`) across Linux, macOS, and Windows (matching `install.sh` and `install.ps1`).
+  - Added `ComponentUpdateInfo` + `EngineStatus.components` + `runtime_update_available` covering `llama.cpp`, `sd.cpp`, `strata`, `mlx-lm`, `uv`, and `Node.js` with direct upstream release URLs.
+- **Cross-Platform Service & Tray Self-Restart (`backend/shared/updater.py`, `backend/desktop/shortcuts.py`, `backend/desktop/tray.py`):**
+  - macOS: checks `com.splitch.agent`, `ai.splitch.agent`, `com.splitch.router`, and `ai.splitch.router` launchd labels before falling back to `_restart_detached_agent()`.
+  - Linux: `start_tray_detached()` launches via `systemd-run --user --no-block --collect` outside `splitch-agent.service`'s cgroup with `_linux_desktop_env()`.
+  - Windows: `start_tray_detached()` adds `CREATE_NEW_PROCESS_GROUP` alongside `CREATE_NO_WINDOW | DETACHED_PROCESS`.
+  - All 3 OSes: writes `<data_root>/tray_restart.ts` before service restarts; `TrayController.poll_once_sync()` detects newer stamps and cleanly self-reexecs inside the user's GUI session.
+- **Clean Update UI (`dashboard/src/components/settings/SecuritySystemPane.tsx`):**
+  - Collapses Splitch's raw git commit list behind a **"View changes (N)"** button + external **"Releases"** GitHub link.
+  - Renders compact `Current → Latest · Update available` rows with external GitHub/PyPI release links for all installed engines and managed runtimes.
+
 ## [0.62.0] - 2026-12-20
 
 ### Concurrent Apple Silicon MLX Sidecar, Download UX, Alias Editor & Auto-Alias Recency

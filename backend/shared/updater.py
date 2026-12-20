@@ -817,9 +817,21 @@ def _restart_detached_agent() -> bool:
         return False
 
 
+def _touch_tray_restart_stamp() -> None:
+    """Write `<data_root>/tray_restart.ts` so running trays self-reexec outside service cgroups."""
+    stamp_file = default_data_root() / "tray_restart.ts"
+    with contextlib.suppress(OSError):
+        stamp_file.parent.mkdir(parents=True, exist_ok=True)
+        stamp_file.write_text(f"{time.time():.6f}\n", encoding="utf-8")
+
+
 def _restart_active_services() -> list[str]:
     restarted: list[str] = []
     agent_restarted = False
+    # Signal any running tray process across Linux/macOS/Windows BEFORE restarting systemd/launchd
+    # services so even if restarting the current process tears down our cgroup, the tray reloads.
+    if not os.getenv("PYTEST_CURRENT_TEST"):
+        _touch_tray_restart_stamp()
     if sys.platform.startswith("linux") and shutil.which("systemctl"):
         for unit in ("splitch-agent.service", "splitch-router.service"):
             rc, active, _ = _run(["systemctl", "--user", "is-active", unit], timeout=4.0)
@@ -842,14 +854,19 @@ def _restart_active_services() -> list[str]:
                             agent_restarted = True
     elif sys.platform == "darwin" and shutil.which("launchctl"):
         uid = os.getuid()
-        for label in ("com.splitch.agent", "com.splitch.router"):
+        for label in (
+            "com.splitch.agent",
+            "ai.splitch.agent",
+            "com.splitch.router",
+            "ai.splitch.router",
+        ):
             target = f"gui/{uid}/{label}"
             rc, _, _ = _run(["launchctl", "print", target], timeout=4.0)
             if rc == 0:
                 rc2, _, _ = _run(["launchctl", "kickstart", "-k", target], timeout=10.0)
                 if rc2 == 0:
                     restarted.append(label)
-                    if label == "com.splitch.agent":
+                    if label.endswith(".agent"):
                         agent_restarted = True
 
     if not agent_restarted and _restart_detached_agent():
