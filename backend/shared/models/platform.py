@@ -138,6 +138,11 @@ class RotateTlsResponse(BaseModel):
     not_after: str = ""
 
 
+class WsTicketResponse(BaseModel):
+    ticket: str
+    expires_in_s: int = 30
+
+
 class McpTestResult(BaseModel):
     id: str
     ok: bool

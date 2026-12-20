@@ -19,7 +19,7 @@ import socket
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any, ClassVar
-from urllib.parse import quote, urljoin, urlparse
+from urllib.parse import quote, urljoin, urlparse, urlunparse
 
 import httpx
 
@@ -106,33 +106,73 @@ def _clean_snippet(raw: str) -> str:
     return WS_COLLAPSE_RE.sub(" ", html.unescape(TAG_STRIP_RE.sub("", raw or ""))).strip()
 
 
-def _is_public_url(url: str) -> tuple[bool, str]:
+def _resolve_public_url(url: str) -> tuple[bool, str, str | None]:
+    """Validate URL scheme/host, reject non-public IPs (incl. IPv4-mapped IPv6), and return first pinned IP."""
     parsed = urlparse(url.strip())
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
-        return False, "Only public http:// or https:// URLs are allowed"
+        return False, "Only public http:// or https:// URLs are allowed", None
     host = parsed.hostname.lower()
     if host == "localhost" or host.endswith((".local", ".internal")):
-        return False, f"Blocked non-public host: {host}"
+        return False, f"Blocked non-public host: {host}", None
     try:
         infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80))
     except OSError as exc:
-        return False, f"DNS resolution failed: {exc}"
+        return False, f"DNS resolution failed: {exc}", None
+    first_ip: str | None = None
     for info in infos:
         ip_str = info[4][0]
         try:
             ip = ipaddress.ip_address(ip_str)
         except ValueError:
             continue
+        check_ip = (
+            ip.ipv4_mapped
+            if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None
+            else ip
+        )
         if (
-            ip.is_private
-            or ip.is_loopback
-            or ip.is_link_local
-            or ip.is_multicast
-            or ip.is_reserved
-            or ip.is_unspecified
+            check_ip.is_private
+            or check_ip.is_loopback
+            or check_ip.is_link_local
+            or check_ip.is_multicast
+            or check_ip.is_reserved
+            or check_ip.is_unspecified
         ):
-            return False, f"Blocked private/local IP address: {ip_str}"
-    return True, ""
+            return False, f"Blocked private/local IP address: {ip_str}", None
+        if first_ip is None:
+            first_ip = ip_str
+    if first_ip is None:
+        return False, f"No valid IP address resolved for host: {host}", None
+    return True, "", first_ip
+
+
+def _is_public_url(url: str) -> tuple[bool, str]:
+    ok, reason, _ = _resolve_public_url(url)
+    return ok, reason
+
+
+def _build_pinned_url(url: str, pinned_ip: str) -> tuple[str, str, str]:
+    """Rewrite URL host to `pinned_ip` preserving port/path/query to defeat DNS rebinding.
+
+    Returns `(pinned_url, host_header, sni_hostname)`.
+    """
+    parsed = urlparse(url.strip())
+    hostname = parsed.hostname or ""
+    port = parsed.port
+    default_port = 443 if parsed.scheme == "https" else 80
+    ip_obj = ipaddress.ip_address(pinned_ip)
+    ip_host = f"[{pinned_ip}]" if isinstance(ip_obj, ipaddress.IPv6Address) else pinned_ip
+    orig_host_fmt = f"[{hostname}]" if ":" in hostname and not hostname.startswith("[") else hostname
+    if port and port != default_port:
+        netloc = f"{ip_host}:{port}"
+        host_header = f"{orig_host_fmt}:{port}"
+    else:
+        netloc = ip_host
+        host_header = orig_host_fmt
+    pinned_url = urlunparse(
+        (parsed.scheme, netloc, parsed.path, parsed.params, parsed.query, "")
+    )
+    return pinned_url, host_header, hostname
 
 
 def _format_results(provider: str, query: str, items: list[dict[str, str]]) -> str:
@@ -457,11 +497,19 @@ async def execute_web_fetch(url: str) -> tuple[bool, str]:
                 try:
                     current_url = target_url
                     for _hop in range(6):
-                        hop_ok, hop_reason = await asyncio.to_thread(_is_public_url, current_url)
-                        if not hop_ok:
+                        hop_ok, hop_reason, pinned_ip = await asyncio.to_thread(
+                            _resolve_public_url, current_url
+                        )
+                        if not hop_ok or pinned_ip is None:
                             return False, f"Redirect blocked: {hop_reason}"
+                        pinned_url, host_header, sni_host = _build_pinned_url(
+                            current_url, pinned_ip
+                        )
                         if hasattr(client, "stream"):
-                            async with client.stream("GET", current_url) as resp:
+                            stream_kwargs: dict[str, Any] = {"headers": {"Host": host_header}}
+                            if current_url.lower().startswith("https://") and sni_host != pinned_ip:
+                                stream_kwargs["extensions"] = {"sni_hostname": sni_host}
+                            async with client.stream("GET", pinned_url, **stream_kwargs) as resp:
                                 if resp.status_code in (301, 302, 303, 307, 308):
                                     loc = resp.headers.get("location", "").strip()
                                     if not loc:
@@ -475,12 +523,18 @@ async def execute_web_fetch(url: str) -> tuple[bool, str]:
                                     if len(buf) >= 200_000:
                                         break
                                 raw_bytes = bytes(buf[:200_000])
-                                final_url = str(resp.url)
+                                final_url = current_url
                                 ctype = resp.headers.get("content-type", "").lower()
                                 r = resp
                                 break
                         else:
-                            resp = await client.get(current_url)
+                            if pinned_url != current_url:
+                                get_kwargs: dict[str, Any] = {"headers": {"Host": host_header}}
+                                if current_url.lower().startswith("https://") and sni_host != pinned_ip:
+                                    get_kwargs["extensions"] = {"sni_hostname": sni_host}
+                                resp = await client.get(pinned_url, **get_kwargs)
+                            else:
+                                resp = await client.get(current_url)
                             if resp.status_code in (301, 302, 303, 307, 308):
                                 loc = resp.headers.get("location", "").strip()
                                 if not loc:
@@ -489,7 +543,7 @@ async def execute_web_fetch(url: str) -> tuple[bool, str]:
                                 continue
                             resp.raise_for_status()
                             raw_bytes = resp.content[:200_000]
-                            final_url = str(resp.url)
+                            final_url = current_url
                             ctype = resp.headers.get("content-type", "").lower()
                             r = resp
                             break

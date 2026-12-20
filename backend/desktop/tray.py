@@ -729,6 +729,25 @@ class TrayController:
         if changed:
             self._notify_changed()
 
+    def _mint_ws_ticket(self, api_key: str) -> str | None:
+        """Exchange the bearer API key for a short-lived single-use WebSocket ticket."""
+        verify = self._httpx_verify()
+        req_kwargs: dict[str, Any] = {
+            "headers": {"Authorization": f"Bearer {api_key}"},
+            "timeout": 4.0,
+        }
+        if self.router_url.startswith("https://") or verify is not True:
+            req_kwargs["verify"] = verify
+        try:
+            r = httpx.post(f"{self.router_url}/api/auth/ws-ticket", **req_kwargs)
+            if r.status_code == 200:
+                ticket = str(r.json().get("ticket") or "").strip()
+                if ticket:
+                    return ticket
+        except (httpx.HTTPError, ValueError, OSError):
+            pass
+        return None
+
     async def watch_status_loop(self) -> None:
         """Async WebSocket subscriber to `/ws/status` (auto-reconnects cleanly)."""
         from urllib.parse import quote
@@ -741,16 +760,20 @@ class TrayController:
             key = self.refresh_api_key()
             ws_base = self.router_url.replace("https://", "wss://").replace("http://", "ws://")
             ws_url = f"{ws_base}/ws/status"
+            connect_kwargs: dict[str, Any] = {
+                "open_timeout": 4.0,
+                "ping_interval": 20.0,
+                "ping_timeout": 10.0,
+                "ssl": self._ws_ssl_context(ws_url),
+            }
             if key:
-                ws_url = f"{ws_url}?token={quote(key, safe='')}"
+                ticket = await asyncio.to_thread(self._mint_ws_ticket, key)
+                if ticket:
+                    ws_url = f"{ws_url}?ticket={quote(ticket, safe='')}"
+                else:
+                    connect_kwargs["additional_headers"] = {"Authorization": f"Bearer {key}"}
             try:
-                async with websockets.connect(
-                    ws_url,
-                    open_timeout=4.0,
-                    ping_interval=20.0,
-                    ping_timeout=10.0,
-                    ssl=self._ws_ssl_context(ws_url),
-                ) as ws:
+                async with websockets.connect(ws_url, **connect_kwargs) as ws:
                     backoff = 1.5
                     async for raw in ws:
                         if self._stop_event.is_set():

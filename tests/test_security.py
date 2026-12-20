@@ -2178,3 +2178,114 @@ def test_desktop_config_auto_upgrades_http_to_https(tmp_path: Path, monkeypatch:
     assert upgrade_desktop_router_url_to_https() is True
     assert load_desktop_config().router_url == "https://127.0.0.1:8080"
 
+
+def test_security_md_exists_with_private_advisory_link() -> None:
+    sec_md = Path(__file__).resolve().parent.parent / "SECURITY.md"
+    assert sec_md.is_file()
+    text = sec_md.read_text(encoding="utf-8")
+    assert "https://github.com/RaveAgainstTheMachine/splitch/security/advisories/new" in text
+    assert "Supported Versions" in text
+
+
+def test_run_command_fails_closed_when_sandbox_is_none_or_host() -> None:
+    """turbo_safe and full_auto must require approval when target_sandbox is 'none' or 'host'."""
+    from types import SimpleNamespace
+
+    from backend.router.chat_context import requires_tool_approval
+
+    for policy in ("turbo_safe", "full_auto"):
+        cfg = SimpleNamespace(approval_policy=policy, shell_allowlist=["pytest"], shell_denylist=[])
+        for sb in ("none", "host", "unknown"):
+            assert requires_tool_approval(
+                "run_command",
+                {"command": "pytest -q"},
+                is_external_mcp=False,
+                conv_auto_approve=False,
+                router_cfg=cfg,
+                target_sandbox=sb,
+            ) is True, f"{policy} must fail closed on sandbox={sb}"
+
+        # Sandboxed bwrap still auto-approves allow-listed command under turbo_safe / full_auto
+        assert requires_tool_approval(
+            "run_command",
+            {"command": "pytest -q"},
+            is_external_mcp=False,
+            conv_auto_approve=False,
+            router_cfg=cfg,
+            target_sandbox="bwrap",
+        ) is False
+
+
+def test_ssrf_dns_pinning_helpers_and_ipv4_mapped_block() -> None:
+    from backend.router.web_search import _build_pinned_url, _resolve_public_url
+
+    # Reject loopback, private, and IPv4-mapped IPv6 loopback/metadata
+    for bad in (
+        "http://127.0.0.1:8080/",
+        "http://[::ffff:127.0.0.1]/",
+        "http://[::ffff:169.254.169.254]/latest/meta-data/",
+        "http://10.0.0.1/",
+        "http://localhost:8080/",
+    ):
+        ok, reason, ip = _resolve_public_url(bad)
+        assert ok is False and ip is None and reason
+
+    # Public IPv4 literal resolves cleanly
+    ok_pub, _, ip_pub = _resolve_public_url("https://93.184.216.34/docs")
+    assert ok_pub is True and ip_pub == "93.184.216.34"
+
+    # Pin IPv4 with default port
+    p_url, host_hdr, sni = _build_pinned_url("https://example.com/docs?a=1", "93.184.216.34")
+    assert p_url == "https://93.184.216.34/docs?a=1"
+    assert host_hdr == "example.com"
+    assert sni == "example.com"
+
+    # Pin IPv6 with custom port
+    p_url6, host_hdr6, sni6 = _build_pinned_url(
+        "https://example.com:8443/path", "2606:2800:220:1:248:1893:25c8:1946"
+    )
+    assert p_url6 == "https://[2606:2800:220:1:248:1893:25c8:1946]:8443/path"
+    assert host_hdr6 == "example.com:8443"
+    assert sni6 == "example.com"
+    assert isinstance(sni6, str)
+
+    # Confirm execute_web_fetch passes str (not bytes) for sni_hostname extension
+    import asyncio
+    import socket
+
+    import httpx
+
+    from backend.router.web_search import execute_web_fetch
+
+    seen_sni: list[object] = []
+    seen_hosts: list[str] = []
+
+    def _dns_stub(host, port, *args, **kwargs):
+        if host == "pinned.example":
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))]
+        return real_getaddrinfo(host, port, *args, **kwargs)
+
+    real_getaddrinfo = socket.getaddrinfo
+    real_client = httpx.AsyncClient
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        seen_hosts.append(request.headers.get("host", ""))
+        seen_sni.append(request.extensions.get("sni_hostname"))
+        return httpx.Response(200, headers={"content-type": "text/plain"}, text="pinned-ok")
+
+    transport = httpx.MockTransport(_handler)
+    orig_getaddrinfo = socket.getaddrinfo
+    orig_async_client = httpx.AsyncClient
+    socket.getaddrinfo = _dns_stub  # type: ignore[assignment]
+    httpx.AsyncClient = lambda *a, **kw: real_client(*a, transport=transport, **kw)  # type: ignore[misc,assignment]
+    try:
+        ok, body = asyncio.run(execute_web_fetch("https://pinned.example/hello"))
+    finally:
+        socket.getaddrinfo = orig_getaddrinfo
+        httpx.AsyncClient = orig_async_client
+
+    assert ok is True and "pinned-ok" in body
+    assert seen_hosts == ["pinned.example"]
+    assert seen_sni == ["pinned.example"]
+    assert isinstance(seen_sni[0], str)
+

@@ -316,6 +316,7 @@ def requires_tool_approval(
     has_local_file_reads: bool = False,
     turn_tainted: bool = False,
     user_mentioned_urls: set[str] | None = None,
+    target_sandbox: str | None = None,
 ) -> bool:
     """Evaluate tiered approval policy + shell allow/denylist (denylist always wins)."""
     policy = getattr(router_cfg, "approval_policy", "ask")
@@ -331,6 +332,8 @@ def requires_tool_approval(
     if tool_name not in APPROVAL_REQUIRED_TOOLS:
         return False
     if tool_name == "run_command":
+        if target_sandbox in ("none", "host", "unknown") and not conv_auto_approve:
+            return True
         cmd_str = str(parsed_args.get("command") or "")
         denylist = list(getattr(router_cfg, "shell_denylist", []) or [])
         if matches_cmd_prefix_or_pattern(cmd_str, denylist, anywhere=True):

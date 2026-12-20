@@ -1055,6 +1055,25 @@ class SwarmManager:
                             is_external_mcp = True
                             external_target = _ms.egress_target or _ms.url or _ms.id
 
+                    swarm_target_sandbox: str | None = None
+                    if not is_external_mcp and t_name == "run_command":
+                        _exec_nid = agent.node_id or conv.exec_node
+                        _pnode = self.cluster.nodes.get(_exec_nid) if _exec_nid else None
+                        if _pnode is None or not _pnode.online:
+                            _pnode = next(
+                                (
+                                    n
+                                    for n in self.cluster.nodes.values()
+                                    if n.online and n.telemetry and n.telemetry.tools_enabled
+                                ),
+                                next((n for n in self.cluster.nodes.values() if n.online), None),
+                            )
+                        swarm_target_sandbox = (
+                            (_pnode.telemetry.cmd_sandbox or "unknown")
+                            if (_pnode is not None and _pnode.telemetry)
+                            else "unknown"
+                        )
+
                     # Swarm worker prompts (`agent.task`) are LLM-authored, never human-typed URLs.
                     swarm_tainted = is_turn_tainted(openai_msgs)
                     approved = True
@@ -1067,6 +1086,7 @@ class SwarmManager:
                         has_local_file_reads=swarm_tainted,
                         turn_tainted=swarm_tainted,
                         user_mentioned_urls=set(),
+                        target_sandbox=swarm_target_sandbox,
                     ):
                         approval_id = uuid.uuid4().hex[:10]
                         fut: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
@@ -1087,7 +1107,7 @@ class SwarmManager:
                                 "name": t_name,
                                 "arguments": parsed_args,
                                 "exec_node": f"EXTERNAL MCP ({external_target})" if is_external_mcp else (agent.node_id or conv.exec_node or "auto"),
-                                "sandbox": None,
+                                "sandbox": swarm_target_sandbox,
                                 "swarm_agent_id": agent.id,
                                 "swarm_role": agent.role,
                             },

@@ -49,10 +49,22 @@ from backend.router.auth import (
     SESSION_TTL_S as _SESSION_TTL_S,
 )
 from backend.router.auth import (
+    WS_TICKET_TTL_S as _WS_TICKET_TTL_S,
+)
+from backend.router.auth import (
+    WS_TICKETS as _WS_TICKETS,  # noqa: F401
+)
+from backend.router.auth import (
+    consume_ws_ticket as _consume_ws_ticket,
+)
+from backend.router.auth import (
     is_origin_allowed as _is_origin_allowed_impl,
 )
 from backend.router.auth import (
     issue_session_token as _issue_session_token,
+)
+from backend.router.auth import (
+    issue_ws_ticket as _issue_ws_ticket,
 )
 from backend.router.auth import (
     prune_expired_sessions as _prune_expired_sessions,  # noqa: F401
@@ -121,6 +133,7 @@ from backend.shared.models import (
     UiThemeUpdate,
     UpdateSummary,
     WorkspaceDirListing,
+    WsTicketResponse,
 )
 from backend.shared.secrets import (
     load_or_create_session_secret,
@@ -787,6 +800,12 @@ async def rotate_tls_cert_endpoint() -> RotateTlsResponse:
     )
 
 
+@app.post("/api/auth/ws-ticket", response_model=WsTicketResponse)
+async def issue_ws_ticket_endpoint() -> WsTicketResponse:
+    """Mint a short-lived single-use WebSocket ticket so API keys stay out of URLs."""
+    return WsTicketResponse(ticket=_issue_ws_ticket(), expires_in_s=int(_WS_TICKET_TTL_S))
+
+
 @app.get("/api/status", response_model=DashboardSnapshot)
 async def get_status() -> DashboardSnapshot:
     return cluster.build_snapshot()
@@ -1401,6 +1420,9 @@ def _is_ws_authenticated(websocket: WebSocket) -> bool:
         return True
     cookie_tok = websocket.cookies.get(SESSION_COOKIE_NAME, "").strip()
     if cookie_tok and _verify_session_token(cookie_tok):
+        return True
+    ticket = websocket.query_params.get("ticket", "").strip()
+    if ticket and _consume_ws_ticket(ticket):
         return True
     query_tok = websocket.query_params.get("token", "").strip()
     return bool(query_tok and _verify_api_key(query_tok))

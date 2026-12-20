@@ -751,6 +751,32 @@ async def stream_chat_events(
                         is_external_mcp = True
                         external_mcp_target = _m_srv.egress_target or _m_srv.url or _m_srv.id
 
+                target_sandbox: str | None = None
+                target_node_label = conv.exec_node
+                if not is_external_mcp:
+                    preview_node = (
+                        cluster.nodes.get(active_conv.exec_node)
+                        if active_conv.exec_node
+                        else None
+                    )
+                    if preview_node is None or not preview_node.online:
+                        preview_node = next(
+                            (
+                                n
+                                for n in cluster.nodes.values()
+                                if n.online and n.telemetry and n.telemetry.tools_enabled
+                            ),
+                            next((n for n in cluster.nodes.values() if n.online), None),
+                        )
+                    if preview_node is not None:
+                        target_node_label = preview_node.node_id
+                        if t_name == "run_command":
+                            target_sandbox = (
+                                (preview_node.telemetry.cmd_sandbox or "unknown")
+                                if preview_node.telemetry
+                                else "unknown"
+                            )
+
                 has_local_file_reads = turn_read_local or _is_turn_tainted(openai_msgs)
                 if _is_tainting_tool(t_name):
                     turn_read_local = True
@@ -766,33 +792,13 @@ async def stream_chat_events(
                     has_local_file_reads=has_local_file_reads,
                     turn_tainted=has_local_file_reads,
                     user_mentioned_urls=user_mentioned_urls,
+                    target_sandbox=target_sandbox,
                 )
                 approved = True
                 if needs_approval:
                     approval_id = uuid.uuid4().hex[:10]
                     fut: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
                     pending_approvals[approval_id] = fut
-                    target_sandbox: str | None = None
-                    target_node_label = conv.exec_node
-                    if not is_external_mcp:
-                        preview_node = cluster.nodes.get(conv.exec_node) if conv.exec_node else None
-                        if preview_node is None or not preview_node.online:
-                            preview_node = next(
-                                (
-                                    n
-                                    for n in cluster.nodes.values()
-                                    if n.online and n.telemetry and n.telemetry.tools_enabled
-                                ),
-                                next((n for n in cluster.nodes.values() if n.online), None),
-                            )
-                        if preview_node is not None:
-                            target_node_label = preview_node.node_id
-                            if t_name == "run_command":
-                                target_sandbox = (
-                                    (preview_node.telemetry.cmd_sandbox or "unknown")
-                                    if preview_node.telemetry
-                                    else "unknown"
-                                )
                     yield _sse(
                         "approval_required",
                         {

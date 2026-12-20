@@ -18,6 +18,39 @@ SESSION_COOKIE_NAME = "splitch_session"
 SESSION_TTL_S = 86400.0
 SESSION_TOKENS: dict[str, float] = {}
 INTERNAL_SESSION_TOKEN = secrets.token_urlsafe(32)
+WS_TICKET_TTL_S = 30.0
+WS_TICKETS: dict[str, float] = {}
+_WS_TICKET_MAX = 256
+
+
+def prune_expired_ws_tickets(now: float | None = None) -> None:
+    cur = time.time() if now is None else now
+    expired = [k for k, exp in WS_TICKETS.items() if exp <= cur]
+    for k in expired:
+        WS_TICKETS.pop(k, None)
+
+
+def issue_ws_ticket(ttl_s: float = WS_TICKET_TTL_S) -> str:
+    """Issue a short-lived single-use ticket for WebSocket authentication."""
+    now = time.time()
+    prune_expired_ws_tickets(now)
+    if len(WS_TICKETS) >= _WS_TICKET_MAX:
+        oldest = min(WS_TICKETS.items(), key=lambda kv: kv[1])[0]
+        WS_TICKETS.pop(oldest, None)
+    ticket = f"wst_{secrets.token_urlsafe(24)}"
+    WS_TICKETS[ticket] = now + max(1.0, float(ttl_s))
+    return ticket
+
+
+def consume_ws_ticket(candidate: str) -> bool:
+    """Atomically consume a WebSocket ticket; returns True only once before expiry."""
+    cleaned = candidate.strip()
+    if not cleaned:
+        return False
+    now = time.time()
+    prune_expired_ws_tickets(now)
+    exp = WS_TICKETS.pop(cleaned, None)
+    return exp is not None and exp > now
 
 
 def verify_api_key(candidate: str, *, api_key: str, api_key_hash: str) -> bool:

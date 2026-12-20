@@ -3,6 +3,14 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.56.0] - 2026-12-20
+
+### P0 Security Items 6–9: `SECURITY.md`, Trust Model, Single-Use WS Tickets & SSRF IP Pinning
+- **`SECURITY.md` (`SECURITY.md`):** Added private vulnerability reporting policy (`security/advisories/new`), supported versions, 72h acknowledgement SLA, and core security invariants.
+- **Trust Model, Uncensored-Model Guidance & Fail-Closed Host Sandbox (`backend/router/chat_context.py`, `backend/router/chat_stream_runner.py`, `docs/wiki/Security-and-Troubleshooting.md`):** Documented `turbo_safe`/`full_auto` sandbox trust boundaries and uncensored/abliterated model prompt-injection guidance; updated `requires_tool_approval` to fail closed (require human approval) whenever `target_sandbox` is `none` or `host`.
+- **Single-Use WebSocket Tickets & Tray Migration (`backend/router/auth.py`, `backend/router/app.py`, `backend/shared/models/platform.py`, `backend/desktop/tray.py`, `docs/wiki/API-Reference.md`):** Added `POST /api/auth/ws-ticket` (`wst_...`, 30s TTL, strictly single-use) and updated the desktop tray to exchange its Bearer key for a short-lived ticket (falling back to `Authorization: Bearer` headers, never placing API keys in `?token=` query strings).
+- **SSRF DNS-Rebinding Hardening (`backend/router/web_search.py`):** Added `_resolve_public_url` (blocking IPv4-mapped IPv6 private/loopback/link-local addresses) and `_build_pinned_url` so `execute_web_fetch` pins the resolved public IP per redirect hop with `Host` and TLS `sni_hostname`.
+
 ## [0.55.0] - 2026-12-20
 
 ### P0 Security Hardening: Always-On Auth, Always-HTTPS, CSRF Guard, `web_fetch` Taint & Safe Rollback

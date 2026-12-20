@@ -427,3 +427,102 @@ def test_auto_key_generation_and_live_rotation_endpoints(
         router_mod.DATA_DIR = orig_data_dir
         router_mod._KEY_SOURCE = orig_key_source
 
+
+def test_ws_ticket_single_use_expiry_and_tray_never_uses_query_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """POST /api/auth/ws-ticket mints a single-use short-lived ticket; tray never sends ?token=."""
+    import inspect
+    import json
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    from backend.desktop.tray import TrayController
+
+    secret = "ws-ticket-secret-321"
+    monkeypatch.setattr(router_mod, "API_KEY", secret)
+    monkeypatch.setattr(router_mod, "API_KEY_HASH", "")
+    router_mod._WS_TICKETS.clear()
+
+    with TestClient(router_mod.app, base_url="http://127.0.0.1:8080") as client:
+        # 1. Mint endpoint requires auth
+        assert client.post("/api/auth/ws-ticket").status_code == 401
+        r_mint = client.post("/api/auth/ws-ticket", headers={"Authorization": f"Bearer {secret}"})
+        assert r_mint.status_code == 200
+        body = r_mint.json()
+        ticket = body["ticket"]
+        assert ticket.startswith("wst_")
+        assert body["expires_in_s"] == 30
+
+        # 2. Single-use ticket accepted once
+        with client.websocket_connect(
+            f"/ws/status?ticket={ticket}",
+            headers={"Host": "127.0.0.1:8080", "Origin": "http://127.0.0.1:8080"},
+        ) as ws:
+            assert isinstance(ws.receive_json(), dict)
+
+        # 3. Replay of consumed ticket rejected with 1008
+        with (
+            pytest.raises(WebSocketDisconnect) as exc_replay,
+            client.websocket_connect(
+                f"/ws/status?ticket={ticket}",
+                headers={"Host": "127.0.0.1:8080", "Origin": "http://127.0.0.1:8080"},
+            ),
+        ):
+            pass
+        assert exc_replay.value.code == 1008
+
+        # 4. Expired ticket rejected with 1008
+        expired_ticket = "wst_expired_test_ticket"
+        router_mod._WS_TICKETS[expired_ticket] = 1.0
+        with (
+            pytest.raises(WebSocketDisconnect) as exc_exp,
+            client.websocket_connect(
+                f"/ws/status?ticket={expired_ticket}",
+                headers={"Host": "127.0.0.1:8080", "Origin": "http://127.0.0.1:8080"},
+            ),
+        ):
+            pass
+        assert exc_exp.value.code == 1008
+
+    # 5. Tray watch_status_loop never puts API key in ?token= URL
+    src = inspect.getsource(TrayController.watch_status_loop)
+    assert "?token=" not in src
+    assert "?ticket=" in src
+
+    # 6. Tray _mint_ws_ticket works against a real loopback HTTP server with Bearer auth
+    seen_auth: list[str] = []
+
+    class _TicketHandler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0") or "0")
+            if length > 0:
+                self.rfile.read(length)
+            seen_auth.append(self.headers.get("Authorization", ""))
+            if self.path == "/api/auth/ws-ticket" and self.headers.get("Authorization") == f"Bearer {secret}":
+                out = json.dumps({"ticket": "wst_loopback_ok", "expires_in_s": 30}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(out)))
+                self.end_headers()
+                self.wfile.write(out)
+                return
+            self.send_response(401)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    srv = HTTPServer(("127.0.0.1", 0), _TicketHandler)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        ctrl = TrayController(router_url=f"http://127.0.0.1:{srv.server_address[1]}")
+        minted = ctrl._mint_ws_ticket(secret)
+        assert minted == "wst_loopback_ok"
+        assert seen_auth == [f"Bearer {secret}"]
+    finally:
+        srv.shutdown()
+        srv.server_close()
+

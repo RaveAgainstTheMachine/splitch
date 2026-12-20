@@ -34,6 +34,7 @@ curl http://localhost:8080/v1/models
 | `POST` | `/api/auth/rotate-key` | Rotate the auto-generated router API key (`sp_...`, `0600` scrypt hash), revoke other sessions, and return the new key once. |
 | `POST` | `/api/auth/rotate-agent-keys` | Regenerate the router Ed25519 signing keypair and reload `agent_public_key` live. |
 | `POST` | `/api/auth/rotate-tls` | Regenerate the self-signed ECDSA SAN TLS certificate and private key (`0600`). |
+| `POST` | `/api/auth/ws-ticket` | Mint a short-lived single-use WebSocket ticket (`wst_...`, 30s TTL) for `/ws/status` and `/ws/swarm/{run_id}` without placing API keys in URLs. |
 | `GET` | `/api/status` | Full `DashboardSnapshot` (control state, node telemetry, aliases, recent routing traces). |
 | `GET` | `/api/system/doctor?check_updates=false` | Structured environment diagnostics (Python, `uv`, Node, GPU, engine binary, local engines, SQLite, auth). |
 | `GET` | `/api/security/audit?refresh=false` | Return the cached or fresh offline supply-chain, MCP, Skill, and binary integrity audit report. |
