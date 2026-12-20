@@ -382,6 +382,27 @@ export interface ScopedExtensionsConfig {
 export interface AuthStatusResponse {
   auth_required: boolean;
   authenticated: boolean;
+  key_source?: "env" | "auto_generated" | "none";
+  can_rotate?: boolean;
+  agent_public_key?: string;
+}
+
+export interface RotateKeyResponse {
+  api_key: string;
+  rotated_at: number;
+  revoked_sessions: number;
+}
+
+export interface RotateAgentKeysResponse {
+  public_key: string;
+  rotated_at: number;
+}
+
+export interface RotateTlsResponse {
+  certfile: string;
+  keyfile: string;
+  san: string;
+  not_after: string;
 }
 
 export interface McpTestResult {

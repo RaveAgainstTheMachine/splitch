@@ -1,12 +1,16 @@
 import { useEffect, useRef, useState } from "react";
-import { Cpu, Download, ExternalLink, RefreshCw, RotateCcw, Save, ShieldAlert, ShieldCheck } from "lucide-react";
+import { Cpu, Download, ExternalLink, KeyRound, RefreshCw, RotateCcw, Save, ShieldAlert, ShieldCheck } from "lucide-react";
 import type {
+  AuthStatusResponse,
   ClusterUpdateJob,
   DashboardSnapshot,
   DesktopConfigView,
   DoctorReport,
   EngineStatus,
   NodeUpdateStepStatus,
+  RotateAgentKeysResponse,
+  RotateKeyResponse,
+  RotateTlsResponse,
   RuntimeSettings,
   SecurityAuditReport,
   UpdateStatus
@@ -75,6 +79,10 @@ export function SecuritySystemPane({
   const [auditReport, setAuditReport] = useState<SecurityAuditReport | null>(null);
   const [auditing, setAuditing] = useState(false);
   const [includeCve, setIncludeCve] = useState(true);
+  const [authStatus, setAuthStatus] = useState<AuthStatusResponse | null>(null);
+  const [keyBusy, setKeyBusy] = useState(false);
+  const [rotatedApiKey, setRotatedApiKey] = useState<string | null>(null);
+  const [keyNotice, setKeyNotice] = useState<string | null>(null);
   const pollTimerRef = useRef<number | null>(null);
   const healthTimerRef = useRef<number | null>(null);
 
@@ -89,23 +97,33 @@ export function SecuritySystemPane({
     }
   };
 
-  useEffect(() => clearTimers, []);
+  useEffect(() => {
+    fetch("/api/auth/status")
+      .then((r) => (r.ok ? (r.json() as Promise<AuthStatusResponse>) : null))
+      .then((data) => {
+        if (data) setAuthStatus(data);
+      })
+      .catch(() => {});
+    return clearTimers;
+  }, []);
 
   const loadSystemDiagnostics = async (checkRemote = false) => {
     if (checkRemote) setCheckingUpdates(true);
     else setLoadingSys(true);
     try {
-      const [docRes, engRes, updRes, jobRes, deskRes] = await Promise.all([
+      const [docRes, engRes, updRes, jobRes, deskRes, authRes] = await Promise.all([
         fetch(`/api/system/doctor?check_updates=${checkRemote ? "true" : "false"}`),
         fetch(`/api/system/engine?check_remote=${checkRemote ? "true" : "false"}`),
         fetch(`/api/system/update-status?fetch=${checkRemote ? "true" : "false"}`),
         fetch("/api/system/update-cluster/status"),
-        fetch("/api/desktop/config")
+        fetch("/api/desktop/config"),
+        fetch("/api/auth/status")
       ]);
       if (docRes.ok) setDoctor((await docRes.json()) as DoctorReport);
       if (engRes.ok) setEngineStatus((await engRes.json()) as EngineStatus);
       if (updRes.ok) setUpdateStatus((await updRes.json()) as UpdateStatus);
       if (deskRes.ok) setDesktopCfg((await deskRes.json()) as DesktopConfigView);
+      if (authRes.ok) setAuthStatus((await authRes.json()) as AuthStatusResponse);
       if (jobRes.ok) {
         const job = (await jobRes.json()) as ClusterUpdateJob;
         if (job.status !== "idle") setClusterJob(job);
@@ -347,6 +365,118 @@ export function SecuritySystemPane({
           </div>
         )}
       </form>
+
+      <div className="settings-subcard">
+        <div className="panel-head">
+          <strong>
+            <KeyRound size={14} aria-hidden="true" /> Key &amp; Certificate Management
+          </strong>
+          {authStatus && (
+            <span className={`pill ${authStatus.key_source === "auto_generated" ? "pill--ok" : "pill--accent"}`}>
+              {authStatus.key_source === "auto_generated"
+                ? "Auto-Generated Key"
+                : authStatus.key_source === "env"
+                  ? "Env-Pinned Key"
+                  : "Unconfigured"}
+            </span>
+          )}
+        </div>
+        {authStatus?.agent_public_key && (
+          <div className="muted code-truncate" title={authStatus.agent_public_key}>
+            Agent Signing Public Key: <code>{authStatus.agent_public_key}</code>
+          </div>
+        )}
+        <div className="settings-actions">
+          <button
+            type="button"
+            className="btn btn--sm"
+            disabled={keyBusy || authStatus?.can_rotate === false}
+            title={
+              authStatus?.can_rotate === false
+                ? "API key is pinned via SPLITCH_API_KEY / SPLITCH_API_KEY_HASH environment variable"
+                : "Generate a new router API key and revoke other browser sessions"
+            }
+            onClick={async () => {
+              setKeyBusy(true);
+              setKeyNotice(null);
+              onLocalError?.(null);
+              try {
+                const res = await fetch("/api/auth/rotate-key", { method: "POST" });
+                const body = await res.json().catch(() => ({}));
+                if (!res.ok) throw new Error(body.detail || `HTTP ${res.status}`);
+                const rot = body as RotateKeyResponse;
+                setRotatedApiKey(rot.api_key);
+                setKeyNotice(`Rotated API key (revoked ${rot.revoked_sessions} other session(s)).`);
+                onSavedNotice?.("Router API key rotated");
+              } catch (err) {
+                onLocalError?.(err instanceof Error ? err.message : "API key rotation failed");
+              } finally {
+                setKeyBusy(false);
+              }
+            }}
+          >
+            Rotate API Key
+          </button>
+          <button
+            type="button"
+            className="btn btn--sm btn--ghost"
+            disabled={keyBusy}
+            onClick={async () => {
+              setKeyBusy(true);
+              setKeyNotice(null);
+              onLocalError?.(null);
+              try {
+                const res = await fetch("/api/auth/rotate-agent-keys", { method: "POST" });
+                const body = await res.json().catch(() => ({}));
+                if (!res.ok) throw new Error(body.detail || `HTTP ${res.status}`);
+                const rot = body as RotateAgentKeysResponse;
+                setAuthStatus((prev) => ({
+                  ...(prev ?? { auth_required: true, authenticated: true }),
+                  agent_public_key: rot.public_key
+                }));
+                setKeyNotice("Regenerated Ed25519 agent signing keypair.");
+                onSavedNotice?.("Agent signing keypair regenerated");
+              } catch (err) {
+                onLocalError?.(err instanceof Error ? err.message : "Agent key regeneration failed");
+              } finally {
+                setKeyBusy(false);
+              }
+            }}
+          >
+            Regenerate Agent Signing Key
+          </button>
+          <button
+            type="button"
+            className="btn btn--sm btn--ghost"
+            disabled={keyBusy}
+            onClick={async () => {
+              setKeyBusy(true);
+              setKeyNotice(null);
+              onLocalError?.(null);
+              try {
+                const res = await fetch("/api/auth/rotate-tls", { method: "POST" });
+                const body = await res.json().catch(() => ({}));
+                if (!res.ok) throw new Error(body.detail || `HTTP ${res.status}`);
+                const rot = body as RotateTlsResponse;
+                setKeyNotice(`Regenerated TLS certificate (${rot.certfile}); restart router to serve new cert.`);
+                onSavedNotice?.("TLS certificate regenerated");
+              } catch (err) {
+                onLocalError?.(err instanceof Error ? err.message : "TLS certificate regeneration failed");
+              } finally {
+                setKeyBusy(false);
+              }
+            }}
+          >
+            Regenerate TLS Cert
+          </button>
+        </div>
+        {rotatedApiKey && (
+          <div className="pill pill--warn" data-testid="rotated-api-key-banner">
+            New API Key (save now, shown once): <code>{rotatedApiKey}</code>
+          </div>
+        )}
+        {keyNotice && <div className="pill pill--ok">{keyNotice}</div>}
+      </div>
 
       {desktopCfg && (
         <div className="settings-subcard">

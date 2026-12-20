@@ -27,6 +27,15 @@ from backend.router.chat_context import (
     adjust_reasoning_effort_on_error as _adjust_reasoning_effort_on_error,
 )
 from backend.router.chat_context import (
+    extract_user_urls as _extract_user_urls,
+)
+from backend.router.chat_context import (
+    is_tainting_tool as _is_tainting_tool,
+)
+from backend.router.chat_context import (
+    is_turn_tainted as _is_turn_tainted,
+)
+from backend.router.chat_context import (
     norm_ws_key,
     prepare_chat_turn,
     run_compaction,
@@ -161,7 +170,11 @@ async def stream_chat_events(
     consecutive_loop_guards = 0
     total_loop_guard_rounds = 0
     disable_tools_next_round = False
-    turn_read_local = False
+    turn_read_local = _is_turn_tainted(openai_msgs)
+    user_mentioned_urls: set[str] = set()
+    for _m in openai_msgs:
+        if _m.get("role") == "user" and isinstance(_m.get("content"), str):
+            user_mentioned_urls.update(_extract_user_urls(_m["content"]))
     blocked_count = 0
     verified_edits = 0
 
@@ -738,12 +751,8 @@ async def stream_chat_events(
                         is_external_mcp = True
                         external_mcp_target = _m_srv.egress_target or _m_srv.url or _m_srv.id
 
-                has_local_file_reads = turn_read_local or any(
-                    m.get("role") == "tool"
-                    and m.get("name") in ("read_file", "grep_search")
-                    for m in openai_msgs
-                )
-                if t_name in ("read_file", "grep_search"):
+                has_local_file_reads = turn_read_local or _is_turn_tainted(openai_msgs)
+                if _is_tainting_tool(t_name):
                     turn_read_local = True
                 needs_approval = not (
                     active_conv.agent_mode == "plan"
@@ -755,6 +764,8 @@ async def stream_chat_events(
                     conv_auto_approve=conv.auto_approve,
                     router_cfg=cluster.config.router,
                     has_local_file_reads=has_local_file_reads,
+                    turn_tainted=has_local_file_reads,
+                    user_mentioned_urls=user_mentioned_urls,
                 )
                 approved = True
                 if needs_approval:

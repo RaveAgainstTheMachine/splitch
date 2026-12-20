@@ -295,3 +295,135 @@ def test_unknown_api_and_v1_paths_never_fall_through_to_spa(
         r_auth = client.get(unknown_path, headers={"Authorization": f"Bearer {secret}"})
         assert r_auth.status_code == 404
         assert "text/html" not in r_auth.headers.get("content-type", "")
+
+
+@pytest.mark.parametrize("script_path", ["/install.sh", "/install.ps1"])
+def test_installer_routes_are_get_only_and_never_expose_secrets(
+    monkeypatch: pytest.MonkeyPatch,
+    script_path: str,
+) -> None:
+    """Installer routes must allow GET without leaking secrets and reject mutating methods."""
+    secret = "installer-matrix-secret-888"
+    monkeypatch.setattr(router_mod, "API_KEY", secret)
+    monkeypatch.setattr(router_mod, "API_KEY_HASH", "")
+
+    with TestClient(router_mod.app, base_url="http://127.0.0.1:8080") as client:
+        r_get = client.get(script_path)
+        assert r_get.status_code == 200
+        assert secret not in r_get.text
+        assert "spj_" not in r_get.text
+        assert "router_api_key" not in r_get.text
+
+        for method in ("POST", "PUT", "PATCH", "DELETE"):
+            r_mut = client.request(method, script_path, headers={"Authorization": f"Bearer {secret}"})
+            assert r_mut.status_code == 405, f"{method} {script_path} -> {r_mut.status_code}"
+
+
+def test_openapi_generated_auth_matrix_sweep(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Sweep every OpenAPI /api/* and /v1/* route across unauth vs Bearer vs Cookie + foreign Origin."""
+    secret = "openapi-matrix-secret-456"
+    monkeypatch.setattr(router_mod, "API_KEY", secret)
+    monkeypatch.setattr(router_mod, "API_KEY_HASH", "")
+    session_tok = router_mod._issue_session_token()
+
+    try:
+        paths = router_mod.app.openapi().get("paths", {})
+        checked = 0
+        with TestClient(router_mod.app, base_url="http://127.0.0.1:8080") as client:
+            for raw_path, ops in paths.items():
+                if not raw_path.startswith(("/api/", "/v1/")) and raw_path != "/infill":
+                    continue
+                if raw_path in _PUBLIC_HTTP_ALLOWLIST:
+                    continue
+                path = _PATH_PARAM_RE.sub("test-id", raw_path)
+                for method in ops:
+                    m = method.upper()
+                    if m not in ("GET", "POST", "PUT", "PATCH", "DELETE"):
+                        continue
+                    checked += 1
+                    r_unauth = client.request(m, path)
+                    assert r_unauth.status_code == 401, f"unauth {m} {raw_path} -> {r_unauth.status_code}"
+                    if m in ("POST", "PUT", "PATCH", "DELETE"):
+                        r_cookie_evil = client.request(
+                            m,
+                            path,
+                            headers={
+                                "Cookie": f"{router_mod.SESSION_COOKIE_NAME}={session_tok}",
+                                "Origin": "https://evil.example",
+                                "Content-Type": "application/json",
+                            },
+                            content="{}",
+                        )
+                        assert r_cookie_evil.status_code == 403, (
+                            f"cookie evil origin {m} {raw_path} -> {r_cookie_evil.status_code}"
+                        )
+        assert checked >= 60
+    finally:
+        router_mod._SESSION_TOKENS.pop(session_tok, None)
+
+
+def test_auto_key_generation_and_live_rotation_endpoints(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
+    """Verify ensure_router_api_key, rotate-key, rotate-agent-keys, and rotate-tls endpoints."""
+    from backend.router.auth import ensure_router_api_key, read_stored_router_api_key
+
+    raw1, hash1, created1 = ensure_router_api_key(tmp_path)
+    assert created1 is True
+    assert raw1 and raw1.startswith("sp_")
+    assert hash1.startswith("scrypt$")
+    assert read_stored_router_api_key(tmp_path) == raw1
+
+    raw2, hash2, created2 = ensure_router_api_key(tmp_path)
+    assert created2 is False
+    assert raw2 == raw1 and hash2 == hash1
+
+    monkeypatch.setattr(router_mod, "API_KEY", "")
+    monkeypatch.setattr(router_mod, "API_KEY_HASH", hash1)
+    monkeypatch.delenv("SPLITCH_API_KEY", raising=False)
+    monkeypatch.delenv("SPLITCH_API_KEY_HASH", raising=False)
+
+    orig_data_dir = router_mod.DATA_DIR
+    orig_key_source = router_mod._KEY_SOURCE
+    router_mod.DATA_DIR = tmp_path
+    router_mod._KEY_SOURCE = "auto_generated"
+    try:
+        with TestClient(router_mod.app, base_url="http://127.0.0.1:8080") as client:
+            # Unauthenticated rejected
+            assert client.get("/api/status").status_code == 401
+            # Login with auto-generated key succeeds
+            r_login = client.post("/api/auth/login", json={"api_key": raw1})
+            assert r_login.status_code == 200
+            # Status reports auto_generated & can_rotate
+            r_st = client.get("/api/auth/status")
+            assert r_st.status_code == 200
+            assert r_st.json()["key_source"] == "auto_generated"
+            assert r_st.json()["can_rotate"] is True
+
+            # Rotate API key -> returns new key, old key stops working (verify without session cookie)
+            r_rot = client.post("/api/auth/rotate-key")
+            assert r_rot.status_code == 200
+            new_key = r_rot.json()["api_key"]
+            assert new_key.startswith("sp_") and new_key != raw1
+            client.cookies.clear()
+            assert client.get("/api/status", headers={"Authorization": f"Bearer {raw1}"}).status_code == 401
+            assert client.get("/api/status", headers={"Authorization": f"Bearer {new_key}"}).status_code == 200
+
+            # Rotate agent Ed25519 keys -> updates cluster public key
+            r_ag = client.post("/api/auth/rotate-agent-keys", headers={"Authorization": f"Bearer {new_key}"})
+            assert r_ag.status_code == 200
+            pub = r_ag.json()["public_key"]
+            assert pub.startswith("ed25519:")
+            assert router_mod.cluster.router_public_key_compact == pub
+
+            # Rotate TLS cert (if openssl present)
+            import shutil
+            if shutil.which("openssl"):
+                r_tls = client.post("/api/auth/rotate-tls", headers={"Authorization": f"Bearer {new_key}"})
+                assert r_tls.status_code == 200
+                assert r_tls.json()["certfile"]
+    finally:
+        router_mod.DATA_DIR = orig_data_dir
+        router_mod._KEY_SOURCE = orig_key_source
+

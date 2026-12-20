@@ -3,6 +3,23 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.55.0] - 2026-12-20
+
+### P0 Security Hardening: Always-On Auth, Always-HTTPS, CSRF Guard, `web_fetch` Taint & Safe Rollback
+- **Always-Authenticated Auto-Generated Keys & Live Rotation (`backend/router/auth.py`, `backend/router/app.py`, `backend/cli.py`, `dashboard/src/components/settings/SecuritySystemPane.tsx`, `install.sh`, `install.ps1`):**
+  - Eliminated keyless router startup: `install.sh`, `install.ps1`, `splitch up`, `splitch router`, and router startup auto-generate a `sp_...` API key (`0600` salted `scrypt` hash) and Ed25519 agent keypair if missing.
+  - Added `POST /api/auth/rotate-key` (revokes other sessions, returns new key once), `POST /api/auth/rotate-agent-keys`, `POST /api/auth/rotate-tls`, CLI commands `splitch secret init-keys|show-key|rotate-key`, and a **Key & Certificate Management** card in **Settings → Security & System**.
+- **Always-HTTPS Default (`backend/shared/tls.py`, `backend/desktop/shortcuts.py`, `backend/cli.py`):**
+  - Auto-generates ECDSA P-256 SAN TLS certificates at install/startup (`--http` / `--behind-proxy` / `SPLITCH_ALLOW_HTTP=1` explicit opt-out for reverse proxies), defaults `DesktopConfig.router_url` and CLI URLs to `https://127.0.0.1:8080`, and auto-upgrades stale `http://` entries in `desktop.json`.
+- **CSRF Defense-in-Depth & FastAPI Pin (`backend/router/app.py`, `pyproject.toml`, `tests/test_csrf_guard.py`):**
+  - Applied `Origin`, `Sec-Fetch-Site: cross-site`, and browser-simple content-type (`text/plain`, `application/x-www-form-urlencoded`, `multipart/form-data`) checks to both `"open"` and `"cookie"` mutating `/v1/*`, `/api/*`, and `/infill` routes; pinned `fastapi>=0.115.12`.
+- **`web_fetch` Exfiltration Hardening (`backend/router/chat_context.py`, `backend/router/chat_stream_runner.py`, `backend/router/swarm.py`):**
+  - Expanded turn taint tracking across `read_file`, `grep_search`, `list_dir`, `run_command`, `git_*`, `mcp__*`, `vault_*`, and `@` mentions in both Agent Chat and Swarm, and required approval for `web_fetch` URLs not explicitly typed by the user.
+- **Safe Rollback & Signed-Update TOCTOU Fix (`backend/shared/updater.py`, `backend/shared/models/platform.py`, `backend/cli.py`):**
+  - Added dirty-tree guard to `perform_rollback` (with `--force` / `force=True` override) and fixed `perform_update` (`SPLITCH_REQUIRE_SIGNED_UPDATES=1`) to verify and fast-forward directly to an immutable commit SHA.
+- **OpenAPI Auth/CSRF/Installer Matrix (`tests/test_auth_matrix.py`, `tests/test_csrf_guard.py`, `tests/test_security.py`, `tests/test_ui_e2e.py`):**
+  - Added OpenAPI-generated auth/CSRF sweeps, GET-only & zero-secret `/install.sh` + `/install.ps1` assertions, key/cert rotation tests, and Chromium E2E test for **Rotate API Key**.
+
 ## [0.54.1] - 2026-12-20
 
 ### Inno Setup Brace Escaping Fix

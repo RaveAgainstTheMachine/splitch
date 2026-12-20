@@ -711,6 +711,20 @@ if ($WithMedia -or (Test-Path $SdMetaPath)) {
 }
 
 Show-StepBar 8 $TotalSteps "Complete"
+if (-not $AgentOnly) {
+    try {
+        & $VenvPython -m backend.cli secret init-keys | Out-Null
+        Write-Ok "Initialized router API key & Ed25519 agent keypair"
+    } catch {
+        Write-Warn "Skipped key init (keys will auto-generate on first 'splitch up')"
+    }
+    try {
+        & $VenvPython -m backend.cli tls init | Out-Null
+        Write-Ok "Initialized native HTTPS TLS certificate"
+    } catch {
+        Write-Warn "Skipped TLS init (install OpenSSL or pass --http behind a reverse proxy)"
+    }
+}
 if (-not $AgentOnly -and -not $NoDesktop) {
     try {
         & $VenvPython -m backend.cli desktop install | Out-Null
@@ -760,11 +774,12 @@ if ($Join) {
 Write-Host ""
 Write-Step "Splitch is ready!"
 if ($AgentOnly) {
-    Write-Host "  Next step: splitch agent --yield-on-gaming --join http://<ROUTER_IP>:8080"
+    Write-Host "  Next step: splitch agent --yield-on-gaming --join https://<ROUTER_IP>:8080"
 } else {
     Write-Host "  Next steps:"
+    Write-Host "    splitch secret show-key          # print your auto-generated router API key"
     Write-Host "    splitch doctor --check-updates   # verify GPU, engines, and upstream updates"
-    Write-Host "    splitch up                       # start local agent + router + UI on http://localhost:8080"
+    Write-Host "    splitch up                       # start local agent + router + UI on https://127.0.0.1:8080"
     Write-Host "    splitch update --with-engine     # update Splitch + inference engine anytime"
     Write-Host "    $UninstWrapper                   # interactive uninstaller (keep models/data or purge)"
 }

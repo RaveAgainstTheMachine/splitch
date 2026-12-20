@@ -62,7 +62,8 @@ def test_router_api_key_hash_and_independent_session_secret(monkeypatch) -> None
 
     # Unauthenticated blocked
     assert tc.get("/api/status").status_code == 401
-    assert tc.get("/api/auth/status").json() == {"auth_required": True, "authenticated": False}
+    st = tc.get("/api/auth/status").json()
+    assert st["auth_required"] is True and st["authenticated"] is False
 
     # Wrong Bearer & wrong login rejected
     assert tc.get("/api/status", headers={"Authorization": "Bearer nope"}).status_code == 401

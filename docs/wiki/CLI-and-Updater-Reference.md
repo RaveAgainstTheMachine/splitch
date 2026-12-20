@@ -59,6 +59,7 @@ splitch up [options]
 | `--config` | auto-discover | Explicit `splitch.toml` path |
 | `--enable-tools` | off | Opt in to sandboxed Agent Chat workspace tools |
 | `--workspace` | `$HOME` | Allowed root directory for workspace tools |
+| `--http` / `--behind-proxy` | off (HTTPS default) | Serve plain HTTP locally only when behind an external TLS-terminating reverse proxy |
 
 ### `splitch router` — Run Router & Dashboard Only
 

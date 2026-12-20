@@ -6,12 +6,13 @@ import hmac
 import secrets
 import time
 from collections.abc import Iterable
+from pathlib import Path
 from typing import Literal
 from urllib.parse import urlparse
 
 from fastapi import Request
 
-from backend.shared.secrets import verify_secret_hash
+from backend.shared.secrets import hash_secret_scrypt, verify_secret_hash, write_private_text
 
 SESSION_COOKIE_NAME = "splitch_session"
 SESSION_TTL_S = 86400.0
@@ -66,6 +67,58 @@ def revoke_session_token(candidate: str) -> None:
     cleaned = candidate.strip()
     if cleaned:
         SESSION_TOKENS.pop(cleaned, None)
+
+
+def revoke_all_sessions(*, keep_token: str | None = None) -> int:
+    """Revoke all active browser session tokens, optionally preserving `keep_token`."""
+    keep = (keep_token or "").strip()
+    to_remove = [tok for tok in SESSION_TOKENS if tok != keep]
+    for tok in to_remove:
+        SESSION_TOKENS.pop(tok, None)
+    return len(to_remove)
+
+
+_ROUTER_KEY_FILE = "router_api_key.key"
+_ROUTER_HASH_FILE = "router_api_key.hash"
+
+
+def read_stored_router_api_key(data_dir: Path) -> str | None:
+    """Return the locally stored auto-generated router API key, if present."""
+    key_path = data_dir / _ROUTER_KEY_FILE
+    if not key_path.is_file():
+        return None
+    try:
+        val = key_path.read_text(encoding="utf-8").strip()
+        return val or None
+    except OSError:
+        return None
+
+
+def rotate_router_api_key(data_dir: Path) -> tuple[str, str]:
+    """Generate and persist a fresh router API key (`sp_...`) and salted scrypt hash (0600)."""
+    data_dir.mkdir(parents=True, exist_ok=True)
+    raw_key = f"sp_{secrets.token_urlsafe(32)}"
+    key_hash = hash_secret_scrypt(raw_key)
+    write_private_text(data_dir / _ROUTER_HASH_FILE, key_hash + "\n")
+    write_private_text(data_dir / _ROUTER_KEY_FILE, raw_key + "\n")
+    return raw_key, key_hash
+
+
+def ensure_router_api_key(data_dir: Path) -> tuple[str | None, str, bool]:
+    """Load `<data_dir>/router_api_key.hash` or auto-generate a strong keypair on first run.
+
+    Returns `(raw_key_or_none, key_hash, created_now)`.
+    """
+    hash_path = data_dir / _ROUTER_HASH_FILE
+    if hash_path.is_file():
+        try:
+            existing_hash = hash_path.read_text(encoding="utf-8").strip()
+            if existing_hash:
+                return read_stored_router_api_key(data_dir), existing_hash, False
+        except OSError:
+            pass
+    raw_key, key_hash = rotate_router_api_key(data_dir)
+    return raw_key, key_hash, True
 
 
 def resolve_auth_method(

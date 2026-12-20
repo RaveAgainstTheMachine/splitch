@@ -236,6 +236,76 @@ def _is_turbo_safe_command(cmd_str: str, allowlist: list[str]) -> bool:
     return True
 
 
+_TAINTING_TOOL_NAMES = frozenset(
+    {
+        "read_file",
+        "grep_search",
+        "list_dir",
+        "run_command",
+        "git_status",
+        "git_diff",
+        "git_log",
+        "memory_search",
+        "wait_agents",
+        "list_agents",
+        "board_read",
+        "web_fetch",
+    }
+)
+_URL_RE = re.compile(r"https?://[^\s<>\"'`\)\]]+", re.IGNORECASE)
+_AT_MENTION_RE = re.compile(r"(?:^|\s)@[\w./-]+")
+
+
+def is_tainting_tool(tool_name: str) -> bool:
+    """Return True if `tool_name` can introduce local or untrusted data into the turn."""
+    return (
+        tool_name in _TAINTING_TOOL_NAMES
+        or tool_name.startswith(("git_", "mcp__", "vault_"))
+    )
+
+
+def extract_user_urls(text: str) -> set[str]:
+    """Extract explicit http(s) URLs typed by the user (stripping trailing punctuation)."""
+    urls: set[str] = set()
+    for match in _URL_RE.findall(text or ""):
+        cleaned = match.rstrip(".,;:!?")
+        if cleaned:
+            urls.add(cleaned)
+    return urls
+
+
+def _content_to_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, dict) and item.get("type") == "text":
+                parts.append(str(item.get("text") or ""))
+        return "\n".join(parts)
+    return ""
+
+
+def is_turn_tainted(messages: list[dict[str, Any]]) -> bool:
+    """Return True if any prior tool output, `@` file mention, or compacted history exposed local/untrusted data."""
+    for m in messages:
+        role = m.get("role")
+        if role == "tool" and is_tainting_tool(str(m.get("name") or "")):
+            return True
+        text = _content_to_text(m.get("content"))
+        if role == "user" and text and (
+            "<workspace_file" in text or _AT_MENTION_RE.search(text)
+        ):
+            return True
+        if role == "system" and text and (
+            "Pinned @Mention Context:" in text
+            or "<workspace_file" in text
+            or "<conversation_summary" in text
+        ):
+            return True
+    return False
+
+
 def requires_tool_approval(
     tool_name: str,
     parsed_args: dict[str, Any],
@@ -244,6 +314,8 @@ def requires_tool_approval(
     conv_auto_approve: bool,
     router_cfg: Any,
     has_local_file_reads: bool = False,
+    turn_tainted: bool = False,
+    user_mentioned_urls: set[str] | None = None,
 ) -> bool:
     """Evaluate tiered approval policy + shell allow/denylist (denylist always wins)."""
     policy = getattr(router_cfg, "approval_policy", "ask")
@@ -252,8 +324,10 @@ def requires_tool_approval(
     if tool_name == "web_fetch":
         if conv_auto_approve or policy == "full_auto":
             return False
-        url_str = str(parsed_args.get("url") or "")
-        return has_local_file_reads or ("?" in url_str)
+        url_str = str(parsed_args.get("url") or "").strip()
+        if turn_tainted or has_local_file_reads or ("?" in url_str):
+            return True
+        return user_mentioned_urls is not None and url_str not in user_mentioned_urls
     if tool_name not in APPROVAL_REQUIRED_TOOLS:
         return False
     if tool_name == "run_command":

@@ -16,6 +16,7 @@ from typing import Any
 
 import httpx
 
+from backend.router.chat_context import is_turn_tainted
 from backend.router.chat_store import (
     APPROVAL_REQUIRED_TOOLS,
     WORKSPACE_TOOLS_SCHEMA,
@@ -1054,6 +1055,8 @@ class SwarmManager:
                             is_external_mcp = True
                             external_target = _ms.egress_target or _ms.url or _ms.id
 
+                    # Swarm worker prompts (`agent.task`) are LLM-authored, never human-typed URLs.
+                    swarm_tainted = is_turn_tainted(openai_msgs)
                     approved = True
                     if not (agent.readonly and t_name in APPROVAL_REQUIRED_TOOLS) and self._requires_tool_approval(
                         t_name,
@@ -1061,6 +1064,9 @@ class SwarmManager:
                         is_external_mcp=is_external_mcp,
                         conv_auto_approve=conv.auto_approve,
                         router_cfg=self.cluster.config.router,
+                        has_local_file_reads=swarm_tainted,
+                        turn_tainted=swarm_tainted,
+                        user_mentioned_urls=set(),
                     ):
                         approval_id = uuid.uuid4().hex[:10]
                         fut: asyncio.Future[bool] = asyncio.get_running_loop().create_future()

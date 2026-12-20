@@ -115,6 +115,27 @@ class AuthLoginRequest(BaseModel):
 class AuthStatusResponse(BaseModel):
     auth_required: bool = False
     authenticated: bool = True
+    key_source: Literal["env", "auto_generated", "none"] = "none"
+    can_rotate: bool = False
+    agent_public_key: str = ""
+
+
+class RotateKeyResponse(BaseModel):
+    api_key: str
+    rotated_at: float
+    revoked_sessions: int = 0
+
+
+class RotateAgentKeysResponse(BaseModel):
+    public_key: str
+    rotated_at: float
+
+
+class RotateTlsResponse(BaseModel):
+    certfile: str
+    keyfile: str
+    san: str = ""
+    not_after: str = ""
 
 
 class McpTestResult(BaseModel):
@@ -456,6 +477,7 @@ class AgentUpdateRequest(BaseModel):
 
 class AgentRollbackRequest(BaseModel):
     to_sha: str | None = None
+    force: bool = False
 
 
 class NodeUpdateRunResult(BaseModel):
@@ -480,6 +502,7 @@ class ClusterUpdateRequest(BaseModel):
 
 class ClusterRollbackRequest(BaseModel):
     to_sha: str | None = None
+    force: bool = False
 
 
 class ClusterUpdateJob(BaseModel):

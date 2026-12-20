@@ -1449,6 +1449,7 @@ async def agent_system_rollback(req: AgentRollbackRequest | None = None) -> Upda
         perform_rollback,
         agent_only=True,
         to_sha=body.to_sha,
+        force=body.force,
         restart_services=False,
     )
     if res.ok and res.updated:

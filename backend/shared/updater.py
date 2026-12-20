@@ -926,11 +926,20 @@ def perform_update(
         return result
 
     if status.update_available:
+        target_ref = f"{remote_name}/{status.branch}"
+        rc_rev, target_sha, err_rev = _run(
+            [git_bin, "rev-parse", "--verify", f"{target_ref}^{{commit}}"],
+            cwd=resolved,
+        )
+        if rc_rev != 0 or not target_sha:
+            result.ok = False
+            result.error = f"Could not resolve {target_ref}: {err_rev or 'commit not found'}"
+            return result
+
         if os.getenv("SPLITCH_REQUIRE_SIGNED_UPDATES", "").strip().lower() in ("1", "true", "yes"):
-            target_ref = f"{remote_name}/{status.branch}"
-            with step_ctx(f"Verifying commit signature on {target_ref}"):
+            with step_ctx(f"Verifying commit signature on {target_sha[:12]}"):
                 rc_sig, _, err_sig = _run(
-                    [git_bin, "verify-commit", target_ref],
+                    [git_bin, "verify-commit", target_sha],
                     cwd=resolved,
                     timeout=10.0,
                 )
@@ -938,26 +947,26 @@ def perform_update(
                 result.ok = False
                 result.error = (
                     f"Signed update verification failed (SPLITCH_REQUIRE_SIGNED_UPDATES=1) "
-                    f"for {target_ref}: {err_sig or 'missing or untrusted signature'}"
+                    f"for {target_ref} ({target_sha[:12]}): {err_sig or 'missing or untrusted signature'}"
                 )
                 return result
 
         rc_diff, diff_out, _ = _run(
-            [git_bin, "diff", "--name-only", f"HEAD..{remote_name}/{status.branch}"],
+            [git_bin, "diff", "--name-only", f"HEAD..{target_sha}"],
             cwd=resolved,
         )
         if rc_diff == 0 and any(line.startswith("dashboard/") for line in diff_out.splitlines()):
             dashboard_changed = True
 
-        with step_ctx(f"Pulling {status.behind_count} commit(s) from {remote_name}/{status.branch}"):
+        with step_ctx(f"Fast-forwarding {status.behind_count} commit(s) to {target_sha[:12]}"):
             rc_pull, _, err_pull = _run(
-                [git_bin, "pull", "--ff-only", remote_name, status.branch],
+                [git_bin, "merge", "--ff-only", target_sha],
                 cwd=resolved,
                 timeout=30.0,
             )
         if rc_pull != 0:
             result.ok = False
-            result.error = f"Fast-forward pull failed: {err_pull}"
+            result.error = f"Fast-forward merge failed: {err_pull}"
             return result
 
         _, new_sha, _ = _run([git_bin, "rev-parse", "--short", "HEAD"], cwd=resolved)
@@ -1071,6 +1080,7 @@ def perform_rollback(
     rebuild_ui: bool = False,
     restart_services: bool = True,
     sync_deps: bool = True,
+    force: bool = False,
     progress: TerminalProgress | None = None,
 ) -> UpdateResult:
     """Roll back Splitch to the previously recorded working git SHA (or an explicit `--to <sha>`)."""
@@ -1087,6 +1097,19 @@ def perform_rollback(
 
     _, cur_short, _ = _run([git_bin, "rev-parse", "--short", "HEAD"], cwd=resolved)
     _, cur_full, _ = _run([git_bin, "rev-parse", "HEAD"], cwd=resolved)
+    if not force:
+        rc_st, porcelain, err_st = _run([git_bin, "status", "--porcelain"], cwd=resolved)
+        if rc_st != 0 or bool(porcelain.strip()):
+            return UpdateResult(
+                ok=False,
+                previous_sha=cur_short,
+                current_sha=cur_short,
+                error=(
+                    f"git status check failed ({err_st}); pass --force to roll back anyway."
+                    if rc_st != 0
+                    else "Working tree has uncommitted changes. Commit/stash them first or re-run rollback with --force."
+                ),
+            )
     target = (
         (to_sha or "").strip()
         or str(meta.get("previous_full_sha") or "").strip()

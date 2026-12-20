@@ -357,3 +357,16 @@ def resolve_tls_files(
         return str(cp), str(kp)
 
     return None, None
+
+
+def ensure_tls_cert(
+    *,
+    force: bool = False,
+) -> tuple[Path, Path, bool]:
+    """Ensure a self-signed ECDSA SAN TLS cert exists; returns `(cert, key, created_or_rotated)`."""
+    certs_dir = default_certs_dir()
+    cert_file = (certs_dir / "splitch-selfsigned.crt").expanduser().resolve()
+    key_file = (certs_dir / "splitch-selfsigned.key").expanduser().resolve()
+    existed = cert_file.is_file() and key_file.is_file()
+    cp, kp = generate_self_signed_cert(cert_path=cert_file, key_path=key_file, force=force)
+    return cp, kp, (force or not existed)

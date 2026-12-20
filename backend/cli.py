@@ -43,8 +43,14 @@ from backend.desktop.shortcuts import (
     stop_splitch_graceful,
     sync_desktop_icons,
     uninstall_desktop_integration,
+    upgrade_desktop_router_url_to_https,
 )
 from backend.desktop.tray import run_tray
+from backend.router.auth import (
+    ensure_router_api_key,
+    read_stored_router_api_key,
+    rotate_router_api_key,
+)
 from backend.router.config import default_data_root, load_config
 from backend.router.telemetry import VERSION
 from backend.shared.bench import BenchRunRequest, format_bench_table, run_benchmark_suite
@@ -151,7 +157,12 @@ def _uvicorn_tls_and_proxy_kwargs(args: argparse.Namespace) -> dict:
     certfile = getattr(args, "ssl_certfile", None) or (cfg.tls.certfile or None)
     keyfile = getattr(args, "ssl_keyfile", None) or (cfg.tls.keyfile or None)
     le_domain = getattr(args, "letsencrypt_domain", None) or (cfg.tls.letsencrypt_domain or None)
-    behind_proxy = bool(getattr(args, "behind_proxy", False) or cfg.tls.behind_proxy)
+    behind_proxy = bool(
+        getattr(args, "behind_proxy", False)
+        or getattr(args, "http", False)
+        or cfg.tls.behind_proxy
+        or os.getenv("SPLITCH_ALLOW_HTTP", "").strip().lower() in ("1", "true", "yes")
+    )
     self_signed = bool(
         getattr(args, "tls_self_signed", False) or cfg.tls.self_signed or not behind_proxy
     )
@@ -241,6 +252,25 @@ def _enforce_auth_on_exposed_bind(
     return True
 
 
+def _ensure_local_router_keys(data_dir: Path) -> tuple[str | None, bool, Path]:
+    """Ensure router API key hash and Ed25519 keypair exist on disk (no keyless mode).
+
+    Does NOT write SPLITCH_API_KEY_HASH into os.environ so `backend.router.app`
+    detects `key_source = 'auto_generated'` and allows live key rotation.
+    """
+    created_key = False
+    raw_key: str | None = None
+    if not (
+        os.getenv("SPLITCH_API_KEY", "").strip()
+        or os.getenv("SPLITCH_API_KEY_HASH", "").strip()
+    ):
+        raw_key, _, created_key = ensure_router_api_key(data_dir)
+    priv_path = data_dir / "router_ed25519.pem"
+    if not priv_path.is_file() and not os.getenv("SPLITCH_ROUTER_PRIVATE_KEY", "").strip():
+        generate_ed25519_keypair(priv_path, data_dir / "router_ed25519.pub")
+    return raw_key, created_key, priv_path
+
+
 def _cmd_router(args: argparse.Namespace) -> int:
     if args.config:
         os.environ["SPLITCH_CONFIG"] = str(args.config)
@@ -251,12 +281,20 @@ def _cmd_router(args: argparse.Namespace) -> int:
         allow_unauthenticated=bool(getattr(args, "allow_unauthenticated", False)),
     ):
         return 2
+    data_dir = Path(os.getenv("SPLITCH_DATA_DIR", str(default_data_root() / "data")))
+    raw_key, created_key, _ = _ensure_local_router_keys(data_dir)
     try:
         extra = _uvicorn_tls_and_proxy_kwargs(args)
     except (OSError, RuntimeError, ValueError) as exc:
         print(f"[splitch] TLS configuration error: {exc}", file=sys.stderr)
         return 1
     scheme = "https" if "ssl_certfile" in extra else "http"
+    if scheme == "https":
+        upgrade_desktop_router_url_to_https()
+    if created_key and raw_key:
+        print(f"[splitch] Generated router API key (0600): {raw_key}")
+    elif raw_key:
+        print("[splitch] API key auth active (run `splitch secret show-key` to view key)")
     print(f"[splitch] Router listening on {scheme}://{args.host}:{args.port}")
     uvicorn.run("backend.router.app:app", host=args.host, port=args.port, **extra)
     return 0
@@ -381,33 +419,36 @@ def _cmd_up(args: argparse.Namespace) -> int:
         allow_unauthenticated=bool(getattr(args, "allow_unauthenticated", False)),
     ):
         return 2
+    data_dir = Path(os.getenv("SPLITCH_DATA_DIR", str(default_data_root() / "data")))
+    raw_key, created_key, priv_path = _ensure_local_router_keys(data_dir)
     try:
         extra = _uvicorn_tls_and_proxy_kwargs(args)
     except (OSError, RuntimeError, ValueError) as exc:
         print(f"[splitch] TLS configuration error: {exc}", file=sys.stderr)
         return 1
     scheme = "https" if "ssl_certfile" in extra else "http"
+    if scheme == "https":
+        upgrade_desktop_router_url_to_https()
+        env["SPLITCH_LOCAL_AGENT_URL"] = f"https://127.0.0.1:{args.agent_port}"
+        if "ssl_certfile" in extra and not env.get("SPLITCH_CA_BUNDLE", "").strip():
+            env["SPLITCH_CA_BUNDLE"] = extra["ssl_certfile"]
 
-    # Auto-mint an ephemeral Ed25519 keypair for local router <-> agent auth & signed tool approvals
+    # Ensure persistent Ed25519 keypair for router <-> agent auth & signed tool approvals
     ephemeral_dir: tempfile.TemporaryDirectory[str] | None = None
-    data_dir = Path(os.getenv("SPLITCH_DATA_DIR", str(default_data_root() / "data")))
-    has_router_auth = bool(
+    agent_env = dict(env)
+    if priv_path.is_file() and not agent_env.get("SPLITCH_ROUTER_PUBLIC_KEY", "").strip():
+        _, pub_compact = generate_ed25519_keypair(priv_path, data_dir / "router_ed25519.pub")
+        env.setdefault("SPLITCH_ROUTER_PRIVATE_KEY", str(priv_path))
+        agent_env["SPLITCH_ROUTER_PUBLIC_KEY"] = pub_compact
+    elif not (
         env.get("SPLITCH_AGENT_TOKEN", "").strip()
         or env.get("SPLITCH_ROUTER_PRIVATE_KEY", "").strip()
-        or (data_dir / "router_ed25519.pem").is_file()
-    )
-    agent_env = dict(env)
-    if not has_router_auth:
+    ):
         ephemeral_dir = tempfile.TemporaryDirectory(prefix="splitch-up-auth-")
-        priv_path, pub_compact = generate_ed25519_keypair(
+        ep_priv, pub_compact = generate_ed25519_keypair(
             Path(ephemeral_dir.name) / "router_ed25519.pem"
         )
-        env["SPLITCH_ROUTER_PRIVATE_KEY"] = str(priv_path)
-        agent_env["SPLITCH_ROUTER_PUBLIC_KEY"] = pub_compact
-    elif (data_dir / "router_ed25519.pem").is_file() and not agent_env.get(
-        "SPLITCH_ROUTER_PUBLIC_KEY", ""
-    ).strip():
-        _, pub_compact = generate_ed25519_keypair(data_dir / "router_ed25519.pem")
+        env["SPLITCH_ROUTER_PRIVATE_KEY"] = str(ep_priv)
         agent_env["SPLITCH_ROUTER_PUBLIC_KEY"] = pub_compact
 
     agent_cmd = [
@@ -432,7 +473,11 @@ def _cmd_up(args: argparse.Namespace) -> int:
         env=agent_env,
     )
     time.sleep(0.8)
-    print(f"[splitch] Dashboard + API ready at {scheme}://localhost:{args.port}")
+    print(f"[splitch] Dashboard + API ready at {scheme}://127.0.0.1:{args.port}")
+    if created_key and raw_key:
+        print(f"[splitch] Generated router API key (0600): {raw_key}")
+    elif raw_key:
+        print("[splitch] API key auth active (run `splitch secret show-key` to view key)")
     try:
         os.environ.update(env)
         uvicorn.run("backend.router.app:app", host=args.host, port=args.port, **extra)
@@ -877,6 +922,38 @@ def _cmd_secret(args: argparse.Namespace) -> int:
         print(f"[splitch] Secret '{args.name}' not found in vault.", file=sys.stderr)
         return 1
 
+    if args.secret_cmd == "init-keys":
+        raw_key, _, created_now = ensure_router_api_key(data_dir)
+        priv_path, pub_compact = generate_ed25519_keypair(
+            data_dir / "router_ed25519.pem",
+            data_dir / "router_ed25519.pub",
+            force=bool(getattr(args, "force", False)),
+        )
+        if created_now and raw_key:
+            print(f"  ✓ Generated Router API Key (0600): {raw_key}")
+        else:
+            print(f"  ✓ Router API Key Hash Ready:      {data_dir / 'router_api_key.hash'}")
+        print(f"  ✓ Router Private Key (0600):      {priv_path}")
+        print(f"  ✓ Agent Public Key:               {pub_compact}")
+        return 0
+
+    if args.secret_cmd == "show-key":
+        stored = read_stored_router_api_key(data_dir)
+        if stored:
+            print(stored)
+            return 0
+        if os.getenv("SPLITCH_API_KEY", "").strip() or os.getenv("SPLITCH_API_KEY_HASH", "").strip():
+            print("[splitch] API key is managed via SPLITCH_API_KEY / SPLITCH_API_KEY_HASH env var.", file=sys.stderr)
+            return 1
+        print("[splitch] No stored API key found. Run `splitch secret init-keys` first.", file=sys.stderr)
+        return 1
+
+    if args.secret_cmd == "rotate-key":
+        new_key, _ = rotate_router_api_key(data_dir)
+        print(f"  ✓ Rotated Router API Key (0600): {new_key}")
+        print("  Restart `splitch` or use Settings -> Security & System -> Rotate API Key to apply live.")
+        return 0
+
     # init-agent-keys
     out_dir = Path(args.out_dir).expanduser() if args.out_dir else data_dir
     priv_path, pub_compact = generate_ed25519_keypair(
@@ -900,6 +977,7 @@ def _cmd_rollback(args: argparse.Namespace) -> int:
         agent_only=bool(args.agent_only),
         rebuild_ui=bool(args.rebuild_ui),
         restart_services=not bool(args.no_restart),
+        force=bool(args.force),
         progress=progress,
     )
     for step in res.steps:
@@ -928,6 +1006,8 @@ def main() -> None:
         )
         p.add_argument(
             "--behind-proxy",
+            "--http",
+            dest="behind_proxy",
             action="store_true",
             help="Bind plain HTTP locally for an external TLS-terminating reverse proxy (Nginx/Caddy/Traefik)",
         )
@@ -1061,6 +1141,25 @@ def main() -> None:
     p_sec_del.add_argument("name", help="Secret identifier to delete")
     p_sec_del.set_defaults(func=_cmd_secret)
 
+    p_sec_init = sec_sub.add_parser(
+        "init-keys",
+        help="Ensure router API key (0600 scrypt hash) and Ed25519 agent keypair exist",
+    )
+    p_sec_init.add_argument("--force", action="store_true", help="Regenerate Ed25519 keypair if present")
+    p_sec_init.set_defaults(func=_cmd_secret)
+
+    p_sec_show = sec_sub.add_parser(
+        "show-key",
+        help="Print the locally auto-generated router API key",
+    )
+    p_sec_show.set_defaults(func=_cmd_secret)
+
+    p_sec_rot = sec_sub.add_parser(
+        "rotate-key",
+        help="Generate and persist a new router API key (invalidates prior auto-generated key)",
+    )
+    p_sec_rot.set_defaults(func=_cmd_secret)
+
     p_sec_keys = sec_sub.add_parser(
         "init-agent-keys",
         help="Generate Ed25519 keypair so router signs requests/tool approvals and agents verify with public key only",
@@ -1173,6 +1272,7 @@ def main() -> None:
     p_rb.add_argument("--agent-only", action="store_true", help="Skip Node.js / dashboard rebuild")
     p_rb.add_argument("--rebuild-ui", action="store_true", help="Force dashboard UI rebuild")
     p_rb.add_argument("--no-restart", action="store_true", help="Do not restart active OS services")
+    p_rb.add_argument("--force", action="store_true", help="Discard uncommitted working tree changes during rollback")
     p_rb.set_defaults(func=_cmd_rollback)
 
     p_ver = sub.add_parser("version", help="Print installed Splitch version")
@@ -1184,8 +1284,8 @@ def main() -> None:
     )
     p_bench.add_argument(
         "--router",
-        default=os.getenv("SPLITCH_ROUTER_URL", "http://127.0.0.1:8080"),
-        help="Target Splitch router or OpenAI-compatible base URL (default: http://127.0.0.1:8080)",
+        default=os.getenv("SPLITCH_ROUTER_URL", "https://127.0.0.1:8080"),
+        help="Target Splitch router or OpenAI-compatible base URL (default: https://127.0.0.1:8080)",
     )
     p_bench.add_argument(
         "--model",

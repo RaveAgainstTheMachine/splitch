@@ -677,6 +677,15 @@ EOF
   fi
 fi
 
+if [ "$SPLITCH_AGENT_ONLY" != "1" ]; then
+  if "$SPLITCH_BIN_DIR/splitch" secret init-keys >/dev/null 2>&1; then
+    ok "Initialized router API key & Ed25519 agent keypair"
+  fi
+  if "$SPLITCH_BIN_DIR/splitch" tls init >/dev/null 2>&1; then
+    ok "Initialized native HTTPS TLS certificate"
+  fi
+fi
+
 ENGINE_HINT=""
 if command -v llama-server >/dev/null 2>&1; then
   ENGINE_HINT="llama-server ready ($(command -v llama-server))"

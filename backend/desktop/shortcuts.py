@@ -136,7 +136,7 @@ def clear_desktop_api_key() -> bool:
 
 class DesktopConfig(BaseModel):
     mode: Literal["local", "remote"] = "local"
-    router_url: str = "http://127.0.0.1:8080"
+    router_url: str = "https://127.0.0.1:8080"
     auto_tray: bool = True
     autostart: bool = False
     desktop_icon: bool = True
@@ -168,6 +168,22 @@ def save_desktop_config(cfg: DesktopConfig) -> Path:
         with contextlib.suppress(OSError):
             p.chmod(0o600)
     return p
+
+
+def upgrade_desktop_router_url_to_https() -> bool:
+    """Auto-upgrade stale local `http://` router_url in desktop.json to `https://`."""
+    p = desktop_config_path()
+    if not p.exists():
+        return False
+    cfg = load_desktop_config()
+    url = (cfg.router_url or "").strip()
+    if url.startswith("http://"):
+        parsed_host = (urlparse(url).hostname or "").lower()
+        if parsed_host in ("127.0.0.1", "localhost", "::1"):
+            cfg.router_url = "https://" + url.removeprefix("http://")
+            save_desktop_config(cfg)
+            return True
+    return False
 
 
 def is_desktop_applicable() -> bool:
@@ -868,7 +884,7 @@ def install_desktop_integration(
     if api_key is not None and api_key.strip():
         save_desktop_api_key(api_key)
     existing = load_desktop_config()
-    eff_url = (router_url or existing.router_url or "http://127.0.0.1:8080").rstrip("/")
+    eff_url = (router_url or existing.router_url or "https://127.0.0.1:8080").rstrip("/")
     eff_mode: Literal["local", "remote"] = (
         mode
         if mode is not None

@@ -38,6 +38,9 @@ from backend.router.auth import (
 )
 from backend.router.auth import (
     SESSION_COOKIE_NAME,
+    ensure_router_api_key,
+    revoke_all_sessions,
+    rotate_router_api_key,
 )
 from backend.router.auth import (
     SESSION_TOKENS as _SESSION_TOKENS,
@@ -108,6 +111,9 @@ from backend.shared.models import (
     NodeStatus,
     NodeUpdateRequest,
     NodeUpdateRunResult,
+    RotateAgentKeysResponse,
+    RotateKeyResponse,
+    RotateTlsResponse,
     SecurityAuditReport,
     StorageCleanResponse,
     StorageUsageResponse,
@@ -150,6 +156,12 @@ def _safe_resolve_env_secret(name: str) -> str:
 
 API_KEY = _safe_resolve_env_secret("SPLITCH_API_KEY")
 API_KEY_HASH = _safe_resolve_env_secret("SPLITCH_API_KEY_HASH")
+_KEY_SOURCE: Literal["env", "auto_generated", "none"] = (
+    "env" if (API_KEY or API_KEY_HASH) else "none"
+)
+if _KEY_SOURCE == "none" and "pytest" not in sys.modules and not os.getenv("PYTEST_CURRENT_TEST"):
+    _, API_KEY_HASH, _ = ensure_router_api_key(DATA_DIR)
+    _KEY_SOURCE = "auto_generated"
 SESSION_SECRET = load_or_create_session_secret(DATA_DIR)
 
 config = load_config()
@@ -406,6 +418,39 @@ def _is_origin_allowed(request: Request, origin: str) -> bool:
     return _is_origin_allowed_impl(request, origin, allowed_origins=allowed)
 
 
+_MUTATING_METHODS = ("POST", "PUT", "PATCH", "DELETE")
+_BROWSER_SIMPLE_CONTENT_TYPES = (
+    "text/plain",
+    "application/x-www-form-urlencoded",
+    "multipart/form-data",
+)
+
+
+def _needs_csrf_guard(request: Request, auth_kind: str) -> bool:
+    """Ambient-authority requests (open loopback router or session cookie) must be CSRF-checked.
+
+    Header-authenticated requests carry an explicit credential a browser cannot attach
+    cross-origin without a CORS preflight, so they are exempt.
+    """
+    if auth_kind not in ("open", "cookie") or request.method not in _MUTATING_METHODS:
+        return False
+    path = request.url.path
+    return path.startswith(("/v1/", "/api/")) or path == "/infill"
+
+
+def _csrf_block_reason(request: Request) -> str:
+    origin = request.headers.get("origin", "").strip()
+    sec_fetch_site = request.headers.get("sec-fetch-site", "").strip().lower()
+    if origin and not _is_origin_allowed(request, origin):
+        return "Cross-origin mutation blocked"
+    if not origin and sec_fetch_site == "cross-site":
+        return "Cross-site mutation blocked"
+    content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if content_type in _BROWSER_SIMPLE_CONTENT_TYPES:
+        return "Unsupported content type for mutation (use application/json)"
+    return ""
+
+
 @app.middleware("http")
 async def _security_and_auth_middleware(request: Request, call_next):
     extra_hosts: list[str] = []
@@ -440,20 +485,10 @@ async def _security_and_auth_middleware(request: Request, call_next):
         response: Response = JSONResponse(
             status_code=401, content={"detail": "Invalid or missing API key"}
         )
-    elif (
-        auth_kind == "cookie"
-        and request.method in ("POST", "PUT", "PATCH", "DELETE")
-        and (path.startswith(("/v1/", "/api/")) or path == "/infill")
-    ):
-        origin = request.headers.get("origin", "").strip()
-        sec_fetch_site = request.headers.get("sec-fetch-site", "").strip().lower()
-        if (origin and not _is_origin_allowed(request, origin)) or (
-            not origin and sec_fetch_site == "cross-site"
-        ):
-            response = JSONResponse(
-                status_code=403,
-                content={"detail": "Cross-origin cookie-authenticated mutation blocked"},
-            )
+    elif _needs_csrf_guard(request, auth_kind):
+        blocked = _csrf_block_reason(request)
+        if blocked:
+            response = JSONResponse(status_code=403, content={"detail": blocked})
         else:
             response = await call_next(request)
     else:
@@ -601,11 +636,21 @@ async def get_prometheus_metrics() -> PlainTextResponse:
     )
 
 
+def _current_key_source() -> Literal["env", "auto_generated", "none"]:
+    if API_KEY or API_KEY_HASH:
+        return "auto_generated" if _KEY_SOURCE == "auto_generated" else "env"
+    return "none"
+
+
 @app.get("/api/auth/status", response_model=AuthStatusResponse)
 async def get_auth_status(request: Request) -> AuthStatusResponse:
+    ks = _current_key_source()
     return AuthStatusResponse(
         auth_required=_auth_enabled(),
         authenticated=_is_request_authenticated(request),
+        key_source=ks,
+        can_rotate=(ks == "auto_generated"),
+        agent_public_key=cluster.router_public_key_compact,
     )
 
 
@@ -656,14 +701,90 @@ async def login_session(
         max_age=int(_SESSION_TTL_S),
         path="/",
     )
-    return AuthStatusResponse(auth_required=True, authenticated=True)
+    ks = _current_key_source()
+    return AuthStatusResponse(
+        auth_required=True,
+        authenticated=True,
+        key_source=ks,
+        can_rotate=(ks == "auto_generated"),
+        agent_public_key=cluster.router_public_key_compact,
+    )
 
 
 @app.post("/api/auth/logout", response_model=AuthStatusResponse)
 async def logout_session(request: Request, response: Response) -> AuthStatusResponse:
     _revoke_session_token(request.cookies.get(SESSION_COOKIE_NAME, ""))
     response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
-    return AuthStatusResponse(auth_required=_auth_enabled(), authenticated=not _auth_enabled())
+    ks = _current_key_source()
+    return AuthStatusResponse(
+        auth_required=_auth_enabled(),
+        authenticated=not _auth_enabled(),
+        key_source=ks,
+        can_rotate=(ks == "auto_generated"),
+        agent_public_key=cluster.router_public_key_compact,
+    )
+
+
+@app.post("/api/auth/rotate-key", response_model=RotateKeyResponse)
+async def rotate_api_key_endpoint(request: Request, response: Response) -> RotateKeyResponse:
+    global API_KEY, API_KEY_HASH, _KEY_SOURCE
+    if _current_key_source() == "env" and (
+        os.getenv("SPLITCH_API_KEY", "").strip() or os.getenv("SPLITCH_API_KEY_HASH", "").strip()
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="API key is pinned via SPLITCH_API_KEY / SPLITCH_API_KEY_HASH environment variable.",
+        )
+    new_raw, new_hash = rotate_router_api_key(DATA_DIR)
+    API_KEY = ""
+    API_KEY_HASH = new_hash
+    _KEY_SOURCE = "auto_generated"
+    revoked = revoke_all_sessions()
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=_issue_session_token(),
+        httponly=True,
+        secure=_is_https_request(request),
+        samesite="strict",
+        max_age=int(_SESSION_TTL_S),
+        path="/",
+    )
+    return RotateKeyResponse(
+        api_key=new_raw,
+        rotated_at=time.time(),
+        revoked_sessions=revoked,
+    )
+
+
+@app.post("/api/auth/rotate-agent-keys", response_model=RotateAgentKeysResponse)
+async def rotate_agent_keys_endpoint() -> RotateAgentKeysResponse:
+    from backend.shared.secrets import generate_ed25519_keypair, load_ed25519_private_key
+
+    priv_path, pub_compact = generate_ed25519_keypair(
+        DATA_DIR / "router_ed25519.pem",
+        DATA_DIR / "router_ed25519.pub",
+        force=True,
+    )
+    cluster.router_private_key = load_ed25519_private_key(str(priv_path))
+    cluster.router_public_key_compact = pub_compact
+    return RotateAgentKeysResponse(public_key=pub_compact, rotated_at=time.time())
+
+
+@app.post("/api/auth/rotate-tls", response_model=RotateTlsResponse)
+async def rotate_tls_cert_endpoint() -> RotateTlsResponse:
+    from backend.shared.tls import ensure_tls_cert, inspect_certificate
+
+    try:
+        cert, key, _ = await asyncio.to_thread(ensure_tls_cert, force=True)
+        info = await asyncio.to_thread(inspect_certificate, cert)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise HTTPException(status_code=500, detail=f"TLS certificate generation failed: {exc}") from exc
+    return RotateTlsResponse(
+        certfile=str(cert),
+        keyfile=str(key),
+        san=str(info.get("san") or ""),
+        not_after=str(info.get("not_after") or ""),
+    )
 
 
 @app.get("/api/status", response_model=DashboardSnapshot)
@@ -950,7 +1071,7 @@ async def _run_cluster_rollback_job(
                     client,
                     node,
                     "/system/rollback",
-                    {"to_sha": req.to_sha},
+                    {"to_sha": req.to_sha, "force": req.force},
                 )
                 entry.ok = bool(data.get("ok"))
                 entry.updated = bool(data.get("updated"))
@@ -974,6 +1095,7 @@ async def _run_cluster_rollback_job(
             perform_rollback,
             to_sha=req.to_sha,
             restart_services=False,
+            force=req.force,
         )
         router_entry.ok = res.ok
         router_entry.updated = res.updated

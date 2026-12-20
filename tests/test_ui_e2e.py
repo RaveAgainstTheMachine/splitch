@@ -200,7 +200,30 @@ def _build_test_spa_app(tmp_path: Path) -> tuple[FastAPI, dict]:
 
     @app.get("/api/auth/status")
     async def auth_status():
-        return {"auth_required": False, "authenticated": True}
+        return {
+            "auth_required": False,
+            "authenticated": True,
+            "key_source": "auto_generated",
+            "can_rotate": True,
+            "agent_public_key": cluster.router_public_key_compact,
+        }
+
+    @app.post("/api/auth/rotate-key")
+    async def auth_rotate_key():
+        from backend.router.auth import rotate_router_api_key
+
+        raw_key, _ = rotate_router_api_key(data_dir)
+        return {"api_key": raw_key, "rotated_at": time.time(), "revoked_sessions": 0}
+
+    @app.post("/api/auth/rotate-agent-keys")
+    async def auth_rotate_agent_keys():
+        from backend.shared.secrets import generate_ed25519_keypair
+
+        _, pub = generate_ed25519_keypair(
+            data_dir / "router_ed25519.pem", data_dir / "router_ed25519.pub", force=True
+        )
+        cluster.router_public_key_compact = pub
+        return {"public_key": pub, "rotated_at": time.time()}
 
     @app.get("/v1/models")
     async def list_v1_models():
@@ -1592,4 +1615,33 @@ async def test_ui_swarm_artifacts_composer_and_rules_e2e(tmp_path: Path) -> None
                     "(document.querySelector('.rules-guard-popover')?.textContent || '').includes('Global User Rules') && "
                     "(document.querySelector('.rules-guard-popover')?.textContent || '').includes('Workspace Sandbox') && "
                     "(document.querySelector('.rules-guard-popover')?.textContent || '').includes('HITL Approvals')"
+                )
+
+                # Test Settings -> Security & System -> Key & Certificate Management
+                await eval_js(
+                    "document.querySelector('button[aria-label=\"Settings\"], button[title*=\"Settings\"]').click()"
+                )
+                await wait_until(
+                    "Boolean(Array.from(document.querySelectorAll('.settings-nav__item')).find(b => (b.textContent || '').includes('Security')))"
+                )
+                await eval_js(
+                    "Array.from(document.querySelectorAll('.settings-nav__item')).find(b => (b.textContent || '').includes('Security')).click()"
+                )
+                await wait_until(
+                    "Boolean(Array.from(document.querySelectorAll('button')).find(b => (b.textContent || '').includes('Rotate API Key'))) && "
+                    "Boolean(Array.from(document.querySelectorAll('button')).find(b => (b.textContent || '').includes('Regenerate Agent Signing Key')))"
+                )
+                await eval_js(
+                    "Array.from(document.querySelectorAll('button')).find(b => (b.textContent || '').includes('Regenerate Agent Signing Key')).click()"
+                )
+                await wait_until(
+                    "(document.body.textContent || '').includes('Regenerated Ed25519 agent signing keypair.') && "
+                    "(document.body.textContent || '').includes('ed25519:')"
+                )
+                await eval_js(
+                    "Array.from(document.querySelectorAll('button')).find(b => (b.textContent || '').includes('Rotate API Key')).click()"
+                )
+                await wait_until(
+                    "Boolean(document.querySelector('[data-testid=\"rotated-api-key-banner\"]')) && "
+                    "(document.querySelector('[data-testid=\"rotated-api-key-banner\"]')?.textContent || '').includes('sp_')"
                 )

@@ -28,9 +28,12 @@ curl http://localhost:8080/v1/models
 | Method | Path | Description |
 | --- | --- | --- |
 | `GET` | `/health` | Unauthenticated liveness probe returning `version`, `online_nodes`, `gaming_mode`, `force_node`. |
-| `GET` | `/api/auth/status` | Check whether `SPLITCH_API_KEY` authentication is required and if the session is authenticated. |
+| `GET` | `/api/auth/status` | Check authentication status, `key_source` (`env` \| `auto_generated` \| `none`), `can_rotate`, and `agent_public_key`. |
 | `POST` | `/api/auth/login` | Validate `{"api_key": "..."}` and set an `HttpOnly`, `SameSite=Strict` session cookie for the Web UI. |
 | `POST` | `/api/auth/logout` | Clear the Web UI session cookie. |
+| `POST` | `/api/auth/rotate-key` | Rotate the auto-generated router API key (`sp_...`, `0600` scrypt hash), revoke other sessions, and return the new key once. |
+| `POST` | `/api/auth/rotate-agent-keys` | Regenerate the router Ed25519 signing keypair and reload `agent_public_key` live. |
+| `POST` | `/api/auth/rotate-tls` | Regenerate the self-signed ECDSA SAN TLS certificate and private key (`0600`). |
 | `GET` | `/api/status` | Full `DashboardSnapshot` (control state, node telemetry, aliases, recent routing traces). |
 | `GET` | `/api/system/doctor?check_updates=false` | Structured environment diagnostics (Python, `uv`, Node, GPU, engine binary, local engines, SQLite, auth). |
 | `GET` | `/api/security/audit?refresh=false` | Return the cached or fresh offline supply-chain, MCP, Skill, and binary integrity audit report. |

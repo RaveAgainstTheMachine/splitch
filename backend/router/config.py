@@ -118,6 +118,10 @@ def _default_single_node_config() -> SplitchConfig:
     host_label = platform.node() or "Local Machine"
     engine_url = os.getenv("SPLITCH_ENGINE_URL", "http://127.0.0.1:8081")
     agent_port = int(os.getenv("SPLITCH_AGENT_PORT", "8090"))
+    agent_url = (
+        os.getenv("SPLITCH_LOCAL_AGENT_URL", "").strip()
+        or f"http://127.0.0.1:{agent_port}"
+    )
     return SplitchConfig(
         nodes=[
             NodeConfig(
@@ -125,7 +129,7 @@ def _default_single_node_config() -> SplitchConfig:
                 display_name=host_label,
                 role=role,
                 yield_on_gaming=(role == "gpu"),
-                agent_url=f"http://127.0.0.1:{agent_port}",
+                agent_url=agent_url,
                 engine_url=engine_url,
                 storage_path=str(default_data_root() / "models"),
             )
