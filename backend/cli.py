@@ -15,6 +15,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import getpass
 import json
 import os
@@ -391,11 +392,34 @@ def _cmd_agent(args: argparse.Namespace) -> int:
         if getattr(args, "join_only", False):
             return 0
 
+    data_root = default_data_root()
+    data_root.mkdir(parents=True, exist_ok=True)
+    agent_pid_file = data_root / "agent.pid"
+    agent_launch_file = data_root / "agent_launch.json"
+    with contextlib.suppress(OSError):
+        agent_pid_file.write_text(str(os.getpid()), encoding="utf-8")
+        launch_payload = json.dumps(
+            {
+                "argv": [sys.executable, "-m", "backend.cli", *sys.argv[1:]],
+                "cwd": os.getcwd(),
+            },
+            indent=2,
+        )
+        agent_launch_file.write_text(launch_payload, encoding="utf-8")
+        if os.name != "nt":
+            os.chmod(agent_pid_file, 0o600)
+            os.chmod(agent_launch_file, 0o600)
+
     uv_kwargs: dict = {}
     if ssl_cert and ssl_key:
         uv_kwargs["ssl_certfile"] = ssl_cert
         uv_kwargs["ssl_keyfile"] = ssl_key
-    uvicorn.run("backend.agent.main:app", host=args.host, port=args.port, **uv_kwargs)
+    try:
+        uvicorn.run("backend.agent.main:app", host=args.host, port=args.port, **uv_kwargs)
+    finally:
+        with contextlib.suppress(OSError):
+            if agent_pid_file.is_file() and agent_pid_file.read_text(encoding="utf-8").strip() == str(os.getpid()):
+                agent_pid_file.unlink(missing_ok=True)
     return 0
 
 

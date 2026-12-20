@@ -412,6 +412,11 @@ class AgentState:
         self._task: asyncio.Task | None = None
         self._refresh_task: asyncio.Task | None = None
         self.model_inventory_cache: ModelInventoryCache = ModelInventoryCache(ttl_s=30.0)
+        self._model_loading_since: dict[str, float] = {}
+        self._model_prev_status: dict[str, str] = {}
+        self._seen_loaded_models: set[str] = set()
+        self._model_load_stats: dict[str, tuple[float, Literal["cold", "warm"]]] = {}
+        self._model_stalled_unload_ts: dict[str, float] = {}
 
     def schedule_poll(self, coro_factory=None) -> None:
         """Schedule an out-of-band refresh when the agent lifespan is active."""
@@ -454,6 +459,80 @@ class AgentState:
         engine_healthy, engine_kind, models, context_length = await _collect_engine_models(
             self.client
         )
+        now_ts = time.time()
+        try:
+            stale_timeout_s = max(
+                0.0, float(os.getenv("SPLITCH_STALE_LOADING_TIMEOUT_S", "180"))
+            )
+        except ValueError:
+            stale_timeout_s = 180.0
+        stalled_to_unload: list[str] = []
+        active_model_ids: set[str] = set()
+        tracked_models: list[LoadedModel] = []
+        for m in models:
+            active_model_ids.add(m.id)
+            prev_status = self._model_prev_status.get(m.id)
+            loading_since: float | None = None
+            is_stalled = False
+            if m.status == "loading":
+                loading_since = self._model_loading_since.setdefault(m.id, now_ts)
+                elapsed_s = now_ts - loading_since
+                if stale_timeout_s > 0 and elapsed_s >= stale_timeout_s:
+                    is_stalled = True
+                    last_unload = self._model_stalled_unload_ts.get(m.id, 0.0)
+                    if now_ts - last_unload >= 120.0:
+                        self._model_stalled_unload_ts[m.id] = now_ts
+                        stalled_to_unload.append(m.id)
+            elif m.status == "loaded":
+                started = self._model_loading_since.pop(m.id, None)
+                if prev_status == "loading" and started is not None:
+                    load_ms = round(max(0.0, (now_ts - started) * 1000.0), 1)
+                    load_kind: Literal["cold", "warm"] = (
+                        "warm" if m.id in self._seen_loaded_models else "cold"
+                    )
+                    self._model_load_stats[m.id] = (load_ms, load_kind)
+                self._seen_loaded_models.add(m.id)
+            else:
+                self._model_loading_since.pop(m.id, None)
+            self._model_prev_status[m.id] = m.status
+            load_stat = self._model_load_stats.get(m.id)
+            tracked_models.append(
+                m.model_copy(
+                    update={
+                        "loading_since_ts": loading_since,
+                        "loading_stalled": is_stalled,
+                        "last_load_ms": load_stat[0] if load_stat else None,
+                        "last_load_kind": load_stat[1] if load_stat else None,
+                    }
+                )
+            )
+        models = tracked_models
+        for stale_id in list(self._model_loading_since):
+            if stale_id not in active_model_ids:
+                self._model_loading_since.pop(stale_id, None)
+        for stale_id in list(self._model_prev_status):
+            if stale_id not in active_model_ids:
+                self._model_prev_status.pop(stale_id, None)
+        if stalled_to_unload and engine_healthy:
+            for stalled_id in stalled_to_unload:
+                logger.warning(
+                    "Model '%s' stuck in loading state >= %.0fs; issuing watchdog unload",
+                    stalled_id,
+                    stale_timeout_s,
+                )
+                with contextlib.suppress(httpx.HTTPError, OSError):
+                    if engine_kind == "ollama":
+                        await self.client.post(
+                            f"{ENGINE_URL}/api/generate",
+                            json={"model": stalled_id, "prompt": "", "keep_alive": 0},
+                            timeout=10.0,
+                        )
+                    else:
+                        await self.client.post(
+                            f"{ENGINE_URL}/models/unload",
+                            json={"model": stalled_id},
+                            timeout=10.0,
+                        )
         cached_files = self.model_inventory_cache._files
         if models and cached_files:
             by_key: dict[str, LocalModelFile] = {}
@@ -663,6 +742,7 @@ async def model_action(action: Literal["load", "unload"], req: ModelActionReques
         raise HTTPException(status_code=400, detail="Invalid model identifier")
     assert state.client is not None
     try:
+        t0 = time.perf_counter()
         if state.snapshot.engine == "ollama":
             resp = await state.client.post(
                 f"{ENGINE_URL}/api/generate",
@@ -677,8 +757,20 @@ async def model_action(action: Literal["load", "unload"], req: ModelActionReques
             )
         if resp.status_code >= 400:
             raise HTTPException(status_code=resp.status_code, detail=resp.text[:500])
+        load_ms: float | None = None
+        load_kind: Literal["cold", "warm"] | None = None
+        if action == "load":
+            load_ms = round(max(0.0, (time.perf_counter() - t0) * 1000.0), 1)
+            load_kind = "warm" if req.model in state._seen_loaded_models else "cold"
+            state._seen_loaded_models.add(req.model)
+            state._model_load_stats[req.model] = (load_ms, load_kind)
+            state._model_loading_since.pop(req.model, None)
         spawn_bg(state.poll_once(), name="agent_poll")
-        return {"ok": True, "action": action, "model": req.model}
+        out: dict[str, object] = {"ok": True, "action": action, "model": req.model}
+        if load_ms is not None and load_kind is not None:
+            out["load_ms"] = load_ms
+            out["load_kind"] = load_kind
+        return out
     except HTTPException:
         raise
     except httpx.HTTPError as exc:

@@ -1496,6 +1496,24 @@ dialog h2 {
   color: var(--accent);
 }
 
+.model-status--stalled {
+  color: var(--warn);
+}
+
+.model-status-stack {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.12rem;
+}
+
+.model-load-badge {
+  font-size: 0.68rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 .model-status--idle {
   color: var(--muted);
 }

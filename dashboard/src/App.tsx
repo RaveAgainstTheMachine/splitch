@@ -1020,6 +1020,7 @@ export default function App() {
                 <ModelsTab
                   nodes={snapshot?.nodes ?? []}
                   aliases={snapshot?.aliases ?? []}
+                  deletedAliases={snapshot?.deleted_aliases ?? []}
                   busyAction={busyAction}
                   onModelAction={triggerModelAction}
                   onStatusRefresh={fetchStatus}

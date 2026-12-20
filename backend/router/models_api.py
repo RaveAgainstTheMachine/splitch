@@ -517,6 +517,7 @@ def _build_gguf_file_list(
 def build_models_router(cluster: ClusterState, data_dir: Path) -> APIRouter:
     router = APIRouter(prefix="/api", tags=["models"])
     aliases_file = data_dir / "aliases.json"
+    tombstones_file = data_dir / "deleted_aliases.json"
 
     if aliases_file.exists():
         try:
@@ -528,9 +529,26 @@ def build_models_router(cluster: ClusterState, data_dir: Path) -> APIRouter:
         except (OSError, ValueError):
             pass
 
+    if tombstones_file.exists():
+        try:
+            raw_tombs = json.loads(tombstones_file.read_text(encoding="utf-8"))
+            if isinstance(raw_tombs, list):
+                cluster.deleted_aliases = {
+                    str(item).strip() for item in raw_tombs if str(item).strip()
+                }
+        except (OSError, ValueError):
+            pass
+
+    for tomb in list(cluster.deleted_aliases):
+        cluster.aliases.pop(tomb, None)
+
     async def _persist_aliases() -> None:
         cluster.data_dir = data_dir
         await cluster.persist_aliases()
+
+    async def _persist_deleted_aliases() -> None:
+        cluster.data_dir = data_dir
+        await cluster.persist_deleted_aliases()
 
     @router.get("/models/search", response_model=list[HfRepoResult])
     async def search_hf_models(
@@ -978,6 +996,9 @@ def build_models_router(cluster: ClusterState, data_dir: Path) -> APIRouter:
         cfg.auto_score = None
         cfg.auto_reason = None
         cluster.aliases[clean] = cfg
+        if clean in cluster.deleted_aliases:
+            cluster.deleted_aliases.discard(clean)
+            await _persist_deleted_aliases()
         await _persist_aliases()
         await cluster.broadcast_snapshot()
         return cfg
@@ -999,6 +1020,9 @@ def build_models_router(cluster: ClusterState, data_dir: Path) -> APIRouter:
             raise HTTPException(status_code=400, detail="Invalid alias name")
         if clean in cluster.aliases:
             del cluster.aliases[clean]
+        if clean in cluster.deleted_aliases:
+            cluster.deleted_aliases.discard(clean)
+            await _persist_deleted_aliases()
         updated = await cluster.sync_auto_aliases(force=True)
         await _persist_aliases()
         await cluster.broadcast_snapshot()
@@ -1011,11 +1035,28 @@ def build_models_router(cluster: ClusterState, data_dir: Path) -> APIRouter:
             "config": resulting.model_dump() if resulting is not None else None,
         }
 
+    @router.post("/aliases/restore-defaults")
+    async def restore_default_aliases() -> dict:
+        restored = sorted(cluster.deleted_aliases)
+        cluster.deleted_aliases.clear()
+        await _persist_deleted_aliases()
+        updated = await cluster.sync_auto_aliases(force=True)
+        await _persist_aliases()
+        await cluster.broadcast_snapshot()
+        return {
+            "ok": True,
+            "restored": restored,
+            "updated": updated,
+            "aliases": [a.model_dump() for a in cluster.aliases.values()],
+        }
+
     @router.delete("/aliases/{alias_name}")
     async def delete_alias(alias_name: str) -> dict:
         if alias_name not in cluster.aliases:
             raise HTTPException(status_code=404, detail="Alias not found")
         del cluster.aliases[alias_name]
+        cluster.deleted_aliases.add(alias_name)
+        await _persist_deleted_aliases()
         await _persist_aliases()
         await cluster.broadcast_snapshot()
         return {"ok": True, "deleted": alias_name}

@@ -28,6 +28,10 @@ class LoadedModel(BaseModel):
     quant: str | None = None
     model_kind: ModelKind = "llm"
     is_component: bool = False
+    loading_since_ts: float | None = None
+    loading_stalled: bool = False
+    last_load_ms: float | None = None
+    last_load_kind: Literal["cold", "warm"] | None = None
 
 
 class GpuProcess(BaseModel):
@@ -111,6 +115,9 @@ class NodeStatus(BaseModel):
     engine_url: str
     media_url: str = ""
     online: bool = False
+    poll_failures: int = 0
+    poll_successes: int = 0
+    ever_online: bool = Field(default=False, exclude=True)
     latency_ms: float = 0.0
     in_flight: int = 0
     last_splitch_work_ts: float = Field(default=0.0, exclude=True)
@@ -202,7 +209,15 @@ class TraceEntry(BaseModel):
 class ClusterEvent(BaseModel):
     id: str
     timestamp: float
-    kind: Literal["gaming_yield", "circuit_open", "failover", "node_offline", "node_online"]
+    kind: Literal[
+        "gaming_yield",
+        "circuit_open",
+        "failover",
+        "node_offline",
+        "node_online",
+        "auto_aliases_updated",
+        "model_load",
+    ]
     node_id: str
     detail: str = ""
 
@@ -242,6 +257,7 @@ class DashboardSnapshot(BaseModel):
     theme: UiThemeConfig = Field(default_factory=UiThemeConfig)
     nodes: list[NodeStatus]
     aliases: list[AliasConfig]
+    deleted_aliases: list[str] = Field(default_factory=list)
     traces: list[TraceEntry]
     update_summary: UpdateSummary | None = None
 

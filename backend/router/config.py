@@ -54,6 +54,8 @@ class RouterSettings(BaseModel):
     host: str = "127.0.0.1"
     port: int = 8080
     poll_interval_s: float = 3.0
+    health_offline_threshold: int = 3
+    health_online_threshold: int = 2
     max_traces: int = 120
     auto_heavy_char_threshold: int = 12000
     state_file: str = ".splitch_state.json"

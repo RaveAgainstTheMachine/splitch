@@ -3,6 +3,16 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.57.0] - 2026-12-20
+
+### P1 Stability, Aliases & Agent Lifecycle
+- **Node Health Hysteresis (`backend/router/config.py`, `backend/router/telemetry.py`, `backend/shared/models/telemetry.py`, `splitch.example.toml`):** Added configurable `health_offline_threshold` (default `3`) and `health_online_threshold` (default `2`) to stop single-poll flapping, while keeping cold-start discovery instant.
+- **Stale `loading` Watchdog & Model Load-Time Profiling (`backend/agent/main.py`, `backend/shared/models/telemetry.py`, `backend/router/telemetry.py`, `dashboard/src/components/ModelsTab.tsx`):** Tracked `loading_since_ts`, `loading_stalled`, `last_load_ms`, and `last_load_kind` (`cold`/`warm`) across `POST /models/load` and `poll_once()`. Models stuck in `loading` past `SPLITCH_STALE_LOADING_TIMEOUT_S` (default `180s`) are flagged and receive a single cooldown-guarded (120s) watchdog unload. Recorded `model_load` events in `TraceStore` and surfaced elapsed loading / stalled / load-time badges in **Models & Aliases**.
+- **Alias Churn Elimination & Deleted Alias Tombstones (`backend/router/auto_aliases.py`, `backend/router/telemetry.py`, `backend/router/models_api.py`, `dashboard/src/components/ModelsTab.tsx`, `docs/wiki/API-Reference.md`):**
+  - Stopped cosmetic `auto_score`/`auto_reason` drift from rewriting `aliases.json` or emitting `auto_aliases_updated` events; decoupled `inventory_signature` from transient `loading` flicker; smoothed the `TraceStore` sample ramp; added 15s cooldown and structured re-rank logs; sorted alias rows deterministically.
+  - Persisted tombstones in `deleted_aliases.json` on `DELETE /api/aliases/{name}` so upgrades/restarts/recomputes never resurrect deleted defaults. Added `POST /api/aliases/restore-defaults` and a **Restore Defaults** toolbar button.
+- **Cross-Platform `splitch-agent` Restart on Update (`backend/cli.py`, `backend/shared/updater.py`):** Recorded `agent.pid` + `agent_launch.json` (`0600` on POSIX) on `splitch agent` startup and expanded `_restart_active_services()` across Linux (`systemd --user` and system units as root), macOS (`launchd`), and detached/Windows `agent.pid` respawns (spawning replacement before exiting when self-restarting).
+
 ## [0.56.0] - 2026-12-20
 
 ### P0 Security Items 6–9: `SECURITY.md`, Trust Model, Single-Use WS Tickets & SSRF IP Pinning

@@ -26,6 +26,10 @@ export interface LoadedModel {
   quant?: string | null;
   model_kind?: ModelKind;
   is_component?: boolean;
+  loading_since_ts?: number | null;
+  loading_stalled?: boolean;
+  last_load_ms?: number | null;
+  last_load_kind?: "cold" | "warm" | null;
 }
 
 export interface GpuProcess {
@@ -109,6 +113,8 @@ export interface NodeStatus {
   engine_url: string;
   media_url?: string;
   online: boolean;
+  poll_failures?: number;
+  poll_successes?: number;
   latency_ms: number;
   in_flight: number;
   yield_until_ts?: number;
@@ -170,7 +176,14 @@ export interface TraceEntry {
 export interface ClusterEvent {
   id: string;
   timestamp: number;
-  kind: "gaming_yield" | "circuit_open" | "failover" | "node_offline" | "node_online";
+  kind:
+    | "gaming_yield"
+    | "circuit_open"
+    | "failover"
+    | "node_offline"
+    | "node_online"
+    | "auto_aliases_updated"
+    | "model_load";
   node_id: string;
   detail: string;
 }
@@ -210,6 +223,7 @@ export interface DashboardSnapshot {
   theme?: UiThemeConfig;
   nodes: NodeStatus[];
   aliases: AliasConfig[];
+  deleted_aliases?: string[];
   traces: TraceEntry[];
   update_summary?: UpdateSummary | null;
 }

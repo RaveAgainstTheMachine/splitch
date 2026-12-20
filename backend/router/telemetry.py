@@ -146,6 +146,7 @@ class ClusterState:
         self._load_dynamic_nodes()
         self.theme: UiThemeConfig = self._load_ui_theme()
         self.aliases: dict[str, AliasConfig] = {a.alias: a for a in config.aliases}
+        self.deleted_aliases: set[str] = set()
         self.traces: deque[TraceEntry] = deque(maxlen=config.router.max_traces)
         self._ws_clients: set[WebSocket] = set()
         self._poll_client: httpx.AsyncClient | None = None
@@ -164,6 +165,8 @@ class ClusterState:
         self.metric_tokens_generated: dict[tuple[str, str], int] = {}
         self._last_model_inventory_sig: tuple[Any, ...] | None = None
         self._last_auto_alias_perf_ts: float = 0.0
+        self._last_auto_alias_recompute_ts: float = 0.0
+        self._last_model_load_ms: dict[tuple[str, str], float] = {}
 
     CIRCUIT_BREAKER_THRESHOLD = 3
     CIRCUIT_BREAKER_COOLDOWN_S = 15.0
@@ -577,6 +580,13 @@ class ClusterState:
         payload = json.dumps([a.model_dump() for a in self.aliases.values()], indent=2)
         await asyncio.to_thread(aliases_file.write_text, payload, "utf-8")
 
+    async def persist_deleted_aliases(self) -> None:
+        base_dir = self.data_dir or (default_data_root() / "data")
+        tomb_file = base_dir / "deleted_aliases.json"
+        base_dir.mkdir(parents=True, exist_ok=True)
+        payload = json.dumps(sorted(self.deleted_aliases), indent=2)
+        await asyncio.to_thread(tomb_file.write_text, payload, "utf-8")
+
     async def auto_heal_aliases_for_node(self, node: NodeStatus) -> list[str]:
         """Rebind broken/placeholder aliases targeting `node` once real models are indexed."""
         t = node.telemetry
@@ -624,16 +634,30 @@ class ClusterState:
         """Recompute capability-based auto aliases when cluster inventory or perf stats refresh."""
         sig = inventory_signature(self.nodes)
         now = time.time()
+        inv_changed = sig != self._last_model_inventory_sig
         perf_stale = (now - self._last_auto_alias_perf_ts) >= 60.0
-        if not force and sig == self._last_model_inventory_sig and not perf_stale:
-            return []
+        if not force:
+            if not inv_changed and not perf_stale:
+                return []
+            if (
+                self._last_auto_alias_recompute_ts > 0.0
+                and (now - self._last_auto_alias_recompute_ts) < 15.0
+                and not inv_changed
+            ):
+                return []
+        trigger = "force" if force else ("inventory" if inv_changed else "perf_stale")
         self._last_model_inventory_sig = sig
         self._last_auto_alias_perf_ts = now
+        self._last_auto_alias_recompute_ts = now
         perf_stats: dict[tuple[str, str], dict[str, float]] = {}
         with contextlib.suppress(OSError, RuntimeError):
             perf_stats = await self.trace_store.node_model_stats(86400.0)
         changed, updated = recompute_auto_aliases(
-            self.nodes, self.aliases, perf_stats=perf_stats or None
+            self.nodes,
+            self.aliases,
+            perf_stats=perf_stats or None,
+            suppressed_roles=self.deleted_aliases or None,
+            trigger=trigger,
         )
         if changed:
             with contextlib.suppress(OSError):
@@ -653,13 +677,30 @@ class ClusterState:
             )
             resp.raise_for_status()
             telemetry = NodeTelemetry.model_validate(resp.json())
-            node.online = True
+            node.poll_failures = 0
+            node.poll_successes += 1
+            online_threshold = max(1, int(self.config.router.health_online_threshold))
+            if not node.ever_online or node.poll_successes >= online_threshold:
+                node.online = True
+                node.ever_online = True
             node.telemetry = telemetry
             node.latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+            for m in telemetry.models:
+                if m.last_load_ms is not None:
+                    load_key = (node.node_id, m.id)
+                    if self._last_model_load_ms.get(load_key) != m.last_load_ms:
+                        self._last_model_load_ms[load_key] = m.last_load_ms
+                        kind_lbl = m.last_load_kind or "unknown"
+                        self._schedule_event(
+                            "model_load",
+                            node.node_id,
+                            f"{m.id} ({kind_lbl}, {m.last_load_ms:.0f}ms)",
+                        )
             if telemetry.engine_healthy or telemetry.strata_healthy:
                 self.record_node_success(node)
             if (
-                not was_online
+                node.online
+                and not was_online
                 and self.theme.updated_at > 0
                 and not os.getenv("PYTEST_CURRENT_TEST")
                 and os.getenv("SPLITCH_SYNC_DESKTOP_ON_ROUTER", "1") != "0"
@@ -667,7 +708,7 @@ class ClusterState:
                 spawn_bg(
                     self._push_theme_to_node(node, self.theme.model_dump(mode="json"))
                 )
-            if telemetry.models:
+            if node.online and telemetry.models:
                 await self.auto_heal_aliases_for_node(node)
             if node.in_flight > 0:
                 node.last_splitch_work_ts = time.time()
@@ -694,17 +735,21 @@ class ClusterState:
                     )
                 if self.config.guards.auto_evict_on_yield and node.in_flight == 0:
                     await self._auto_evict_loaded_models(node, telemetry)
-            if not was_online:
+            if node.online and not was_online:
                 self._schedule_event("node_online", node.node_id)
             node.busy_reason = check_node_eligibility(
                 node, "", self.control, self.config.guards
             )
         except (httpx.HTTPError, ValueError, ValidationError):
-            if was_online:
-                self._schedule_event("node_offline", node.node_id)
-            node.online = False
-            node.latency_ms = 0.0
-            node.busy_reason = f"{node.node_id}_offline"
+            node.poll_successes = 0
+            node.poll_failures += 1
+            offline_threshold = max(1, int(self.config.router.health_offline_threshold))
+            if not node.ever_online or node.poll_failures >= offline_threshold:
+                if was_online:
+                    self._schedule_event("node_offline", node.node_id)
+                node.online = False
+                node.latency_ms = 0.0
+                node.busy_reason = f"{node.node_id}_offline"
 
     async def poll_all_nodes(self) -> None:
         if not self.nodes:
@@ -739,6 +784,7 @@ class ClusterState:
             theme=self.theme,
             nodes=list(self.nodes.values()),
             aliases=list(self.aliases.values()),
+            deleted_aliases=sorted(self.deleted_aliases),
             traces=list(self.traces),
             update_summary=self.update_summary,
         )

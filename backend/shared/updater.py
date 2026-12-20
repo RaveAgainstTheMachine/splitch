@@ -736,8 +736,90 @@ def _uv_sync_cmd(uv_bin: str, resolved: Path, meta: dict) -> list[str]:
     return cmd
 
 
+def _restart_detached_agent() -> bool:
+    """Restart a detached/Windows `splitch agent` recorded in `agent.pid` + `agent_launch.json`."""
+    import signal as _signal
+
+    data_root = default_data_root()
+    pid_file = data_root / "agent.pid"
+    launch_file = data_root / "agent_launch.json"
+    if not pid_file.is_file() or not launch_file.is_file():
+        return False
+    try:
+        raw_pid = pid_file.read_text(encoding="utf-8").strip()
+        target_pid = int(raw_pid)
+        launch_cfg = json.loads(launch_file.read_text(encoding="utf-8"))
+        argv = launch_cfg.get("argv")
+        cwd = str(launch_cfg.get("cwd") or "")
+        if not isinstance(argv, list) or not argv or not all(isinstance(a, str) for a in argv):
+            return False
+    except (OSError, ValueError, TypeError):
+        return False
+
+    if target_pid <= 0:
+        return False
+
+    is_self = target_pid == os.getpid()
+    spawn_kwargs: dict = {
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "stdin": subprocess.DEVNULL,
+        "close_fds": True,
+    }
+    if cwd and Path(cwd).is_dir():
+        spawn_kwargs["cwd"] = cwd
+    if os.name == "nt":
+        creationflags = getattr(subprocess, "DETACHED_PROCESS", 0x00000008) | getattr(
+            subprocess, "CREATE_NO_WINDOW", 0x08000000
+        )
+        spawn_kwargs["creationflags"] = creationflags
+    else:
+        spawn_kwargs["start_new_session"] = True
+
+    if is_self:
+        # Spawn replacement first so we never kill ourselves before launching the new process.
+        try:
+            proc = subprocess.Popen(argv, **spawn_kwargs)
+            pid_file.write_text(str(proc.pid), encoding="utf-8")
+            return True
+        except OSError:
+            return False
+
+    # Check if old PID is alive, terminate cleanly, then respawn.
+    try:
+        import psutil as _psutil
+
+        if _psutil.pid_exists(target_pid):
+            old_proc = _psutil.Process(target_pid)
+            old_proc.terminate()
+            try:
+                old_proc.wait(timeout=5.0)
+            except _psutil.TimeoutExpired:
+                old_proc.kill()
+                old_proc.wait(timeout=3.0)
+    except ImportError:
+        with contextlib.suppress(OSError):
+            os.kill(target_pid, _signal.SIGTERM)
+        time.sleep(0.5)
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.kill(target_pid, _signal.SIGTERM)
+        time.sleep(0.5)
+
+    try:
+        new_proc = subprocess.Popen(argv, **spawn_kwargs)
+        pid_file.write_text(str(new_proc.pid), encoding="utf-8")
+        if os.name != "nt":
+            with contextlib.suppress(OSError):
+                os.chmod(pid_file, 0o600)
+        return True
+    except OSError:
+        return False
+
+
 def _restart_active_services() -> list[str]:
     restarted: list[str] = []
+    agent_restarted = False
     if sys.platform.startswith("linux") and shutil.which("systemctl"):
         for unit in ("splitch-agent.service", "splitch-router.service"):
             rc, active, _ = _run(["systemctl", "--user", "is-active", unit], timeout=4.0)
@@ -745,6 +827,19 @@ def _restart_active_services() -> list[str]:
                 rc2, _, _ = _run(["systemctl", "--user", "restart", unit], timeout=10.0)
                 if rc2 == 0:
                     restarted.append(unit)
+                    if unit == "splitch-agent.service":
+                        agent_restarted = True
+        if hasattr(os, "geteuid") and os.geteuid() == 0:
+            for unit in ("splitch-agent.service", "splitch-router.service"):
+                if unit in restarted:
+                    continue
+                rc, active, _ = _run(["systemctl", "is-active", unit], timeout=4.0)
+                if rc == 0 and active == "active":
+                    rc2, _, _ = _run(["systemctl", "restart", unit], timeout=10.0)
+                    if rc2 == 0:
+                        restarted.append(f"system:{unit}")
+                        if unit == "splitch-agent.service":
+                            agent_restarted = True
     elif sys.platform == "darwin" and shutil.which("launchctl"):
         uid = os.getuid()
         for label in ("com.splitch.agent", "com.splitch.router"):
@@ -754,6 +849,11 @@ def _restart_active_services() -> list[str]:
                 rc2, _, _ = _run(["launchctl", "kickstart", "-k", target], timeout=10.0)
                 if rc2 == 0:
                     restarted.append(label)
+                    if label == "com.splitch.agent":
+                        agent_restarted = True
+
+    if not agent_restarted and _restart_detached_agent():
+        restarted.append("splitch-agent")
 
     # Also restart a running `splitch tray` process so it reloads the updated version & icon sync logic
     if not os.getenv("PYTEST_CURRENT_TEST"):

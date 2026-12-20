@@ -151,7 +151,8 @@ curl -X POST "http://localhost:8080/api/chat/conversations/<conv_id>/compact?kee
 | `PUT` | `/api/aliases/{alias_name}` | Create or update an alias (automatically locks `managed_by: "manual"` and hot-reloads). |
 | `POST` | `/api/aliases/recompute` | Re-score models across all online nodes and refresh auto-managed canonical aliases. |
 | `POST` | `/api/aliases/{alias_name}/reset` | Release a manual pin and re-compute the alias automatically from cluster capabilities. |
-| `DELETE` | `/api/aliases/{alias_name}` | Delete an alias. |
+| `POST` | `/api/aliases/restore-defaults` | Clear deleted alias tombstones and recompute canonical auto-managed aliases. |
+| `DELETE` | `/api/aliases/{alias_name}` | Delete an alias and record a tombstone so upgrades/restarts do not resurrect it. |
 | `GET` | `/api/theme` | Retrieve persisted UI appearance theme (`scheme`, `accent`, `surface`, `resolved_light`). |
 | `PATCH` | `/api/theme` | Persist UI appearance theme, broadcast over `/ws/status`, and sync `/favicon.svg`, system tray, and desktop/menu icons. |
 | `GET` | `/api/media/hf/search?q=...&kind=image\|video` | Search Hugging Face for `.gguf` and `.safetensors` image/video diffusion repositories. |

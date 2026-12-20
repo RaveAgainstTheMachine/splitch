@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Literal
 
 from backend.shared.model_capabilities import (
@@ -11,6 +12,8 @@ from backend.shared.model_capabilities import (
     parse_quant_score,
 )
 from backend.shared.models.telemetry import AliasConfig, LoadedModel, NodeStatus
+
+logger = logging.getLogger("splitch.router.aliases")
 
 CANONICAL_AUTO_ROLES: tuple[str, ...] = (
     "fast",
@@ -44,16 +47,19 @@ def _iter_node_models(node: NodeStatus) -> list[LoadedModel]:
 
 def inventory_signature(
     nodes: dict[str, NodeStatus],
-) -> tuple[tuple[str, bool, tuple[tuple[str, str, tuple[str, ...]], ...]], ...]:
-    """Build a lightweight deterministic signature of node online state + model inventories."""
-    sig: list[tuple[str, bool, tuple[tuple[str, str, tuple[str, ...]], ...]]] = []
+) -> tuple[tuple[str, bool, tuple[tuple[str, bool, tuple[str, ...]], ...]], ...]:
+    """Build a lightweight deterministic signature of node online state + model inventories.
+
+    Decouples from transient `loading` state flicker by keying on `m.status == "loaded"`.
+    """
+    sig: list[tuple[str, bool, tuple[tuple[str, bool, tuple[str, ...]], ...]]] = []
     for node_id in sorted(nodes):
         node = nodes[node_id]
-        models_sig: tuple[tuple[str, str, tuple[str, ...]], ...] = ()
+        models_sig: tuple[tuple[str, bool, tuple[str, ...]], ...] = ()
         all_models = _iter_node_models(node)
         if node.online and all_models:
             models_sig = tuple(
-                (m.id, m.status, tuple(sorted(m.capabilities or ())))
+                (m.id, m.status == "loaded", tuple(sorted(m.capabilities or ())))
                 for m in sorted(all_models, key=lambda x: x.id)
             )
         sig.append((node_id, node.online, models_sig))
@@ -112,8 +118,10 @@ def score_candidate(
     perf = (perf_stats or {}).get((node.node_id, model.id))
     err_penalty = 0.0
     tps_note = ""
+    perf_weight = 0.0
     if perf and perf.get("sample_count", 0.0) >= 3.0:
-        err_penalty = 30.0 * float(perf.get("error_rate", 0.0))
+        perf_weight = min(1.0, (float(perf["sample_count"]) - 2.0) / 6.0)
+        err_penalty = 30.0 * float(perf.get("error_rate", 0.0)) * perf_weight
 
     if role == "embed":
         if "embed" not in caps and model.model_kind != "embed" and kind != "embed":
@@ -171,10 +179,12 @@ def score_candidate(
             size_pts = 10.0 if is_moe else -10.0
         moe_bonus = 20.0 if is_moe else 0.0
         perf_bonus = 0.0
-        if perf and perf.get("sample_count", 0.0) >= 3.0 and perf.get("median_tps", 0.0) > 0:
+        if perf and perf_weight > 0.0 and perf.get("median_tps", 0.0) > 0:
             med_tps = float(perf["median_tps"])
             ttft_ms = float(perf.get("ttft_p50_ms", 0.0))
-            perf_bonus = min(med_tps, 120.0) * 0.35 - min(ttft_ms, 5000.0) * 0.002
+            perf_bonus = (
+                min(med_tps, 120.0) * 0.35 - min(ttft_ms, 5000.0) * 0.002
+            ) * perf_weight
             tps_note = f"; {med_tps:.0f}tok/s"
         score = size_pts + moe_bonus + fast_loaded_bonus + (fit_bonus if fit_bonus > 0 else 0.0) + quant * 12.0 + min(mem_gb, 64.0) * 0.1 + perf_bonus - err_penalty
         reason = f"{params_b or '?'}B{' MoE' if is_moe else ''}; {'loaded' if is_loaded else 'on-disk'}{tps_note}"
@@ -188,17 +198,23 @@ def recompute_auto_aliases(
     aliases: dict[str, AliasConfig],
     *,
     perf_stats: dict[tuple[str, str], dict[str, float]] | None = None,
+    suppressed_roles: set[str] | None = None,
+    trigger: str = "sync",
 ) -> tuple[bool, list[str]]:
     """
     Recompute canonical auto-managed aliases across all online nodes.
 
-    Manual aliases (`managed_by == "manual"`) are never overwritten.
-    Returns `(changed, updated_alias_names)`.
+    Manual aliases (`managed_by == "manual"`) and tombstoned roles in
+    `suppressed_roles` are never overwritten or recreated.
+    Returns `(changed, updated_alias_names)` where `changed` only reflects
+    structural routing changes (not cosmetic `auto_score`/`auto_reason` drift).
     """
     changed = False
     updated: list[str] = []
 
     for role in CANONICAL_AUTO_ROLES:
+        if suppressed_roles and role in suppressed_roles:
+            continue
         existing = aliases.get(role)
         if existing is not None and existing.managed_by == "manual":
             continue
@@ -260,7 +276,7 @@ def recompute_auto_aliases(
             auto_reason=best_reason,
         )
 
-        if (
+        structural_changed = (
             existing is None
             or existing.managed_by != "auto"
             or existing.task_kind != next_cfg.task_kind
@@ -268,10 +284,34 @@ def recompute_auto_aliases(
             or existing.primary_model != next_cfg.primary_model
             or existing.fallback_node != next_cfg.fallback_node
             or existing.fallback_model != next_cfg.fallback_model
-            or existing.auto_reason != next_cfg.auto_reason
-        ):
+        )
+        if structural_changed:
+            prev_target = (
+                f"{existing.primary_node}/{existing.primary_model}"
+                if existing is not None
+                else "<none>"
+            )
+            prev_score = (
+                existing.auto_score
+                if existing is not None and existing.auto_score is not None
+                else 0.0
+            )
+            logger.info(
+                "auto-alias %s: %s -> %s/%s (trigger=%s, score %.2f -> %.2f)",
+                role,
+                prev_target,
+                next_cfg.primary_node,
+                next_cfg.primary_model,
+                trigger,
+                prev_score,
+                best_score,
+            )
             aliases[role] = next_cfg
             changed = True
             updated.append(role)
+        elif existing is not None:
+            # Update cosmetic score/reason in place without triggering persistence/events.
+            existing.auto_score = best_score
+            existing.auto_reason = best_reason
 
     return changed, updated

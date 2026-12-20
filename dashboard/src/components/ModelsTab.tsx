@@ -40,6 +40,7 @@ import type {
 export function ModelsTab({
   nodes,
   aliases,
+  deletedAliases = [],
   busyAction,
   onModelAction,
   onStatusRefresh,
@@ -48,12 +49,17 @@ export function ModelsTab({
 }: {
   nodes: NodeStatus[];
   aliases: AliasConfig[];
+  deletedAliases?: string[];
   busyAction: string | null;
   onModelAction: (nodeId: string, model: string, action: "load" | "unload") => Promise<void>;
   onStatusRefresh: () => Promise<void>;
   onError: (msg: string | null) => void;
   onConfirm: (state: ConfirmState) => void;
 }) {
+  const sortedAliases = useMemo(
+    () => [...aliases].sort((a, b) => a.alias.localeCompare(b.alias)),
+    [aliases]
+  );
   const [inventory, setInventory] = useState<NodeModelInventory[]>([]);
   const [inventoryLoading, setInventoryLoading] = useState(true);
   const fetchingInventoryRef = useRef(false);
@@ -720,6 +726,25 @@ export function ModelsTab({
     }
   };
 
+  const restoreDefaultAliases = async () => {
+    setRecomputingAliases(true);
+    try {
+      const res = await fetch("/api/aliases/restore-defaults", { method: "POST" });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = (await res.json().catch(() => ({}))) as { restored?: string[] };
+      await onStatusRefresh();
+      const restoredCount = data.restored?.length ?? 0;
+      setAliasNotice(
+        `Restored ${restoredCount} deleted default alias${restoredCount === 1 ? "" : "es"}.`
+      );
+      onError(null);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Failed to restore default aliases");
+    } finally {
+      setRecomputingAliases(false);
+    }
+  };
+
   const resetAliasToAuto = async (name: string) => {
     try {
       const res = await fetch(`/api/aliases/${encodeURIComponent(name)}/reset`, {
@@ -1114,18 +1139,41 @@ export function ModelsTab({
                       <td className="model-cell__size">{f.size_gb} GB</td>
                       <td>
                         {engineModel ? (
-                          <span
-                            className={`model-status ${
-                              isLoaded
-                                ? "model-status--loaded"
-                                : isLoading
-                                  ? "model-status--loading"
-                                  : "model-status--idle"
-                            }`}
-                          >
-                            <span className="model-status__dot" aria-hidden="true" />
-                            {isLoading ? "Loading…" : isLoaded ? "Loaded" : "Unloaded"}
-                          </span>
+                          <div className="model-status-stack">
+                            <span
+                              className={`model-status ${
+                                isLoaded
+                                  ? "model-status--loaded"
+                                  : isLoading
+                                    ? engineModel.loading_stalled
+                                      ? "model-status--stalled"
+                                      : "model-status--loading"
+                                    : "model-status--idle"
+                              }`}
+                              title={
+                                engineModel.loading_stalled
+                                  ? "Model has been stuck loading past the watchdog timeout"
+                                  : undefined
+                              }
+                            >
+                              <span className="model-status__dot" aria-hidden="true" />
+                              {isLoading
+                                ? engineModel.loading_stalled
+                                  ? "Stalled"
+                                  : engineModel.loading_since_ts
+                                    ? `Loading ${Math.max(1, Math.round(Date.now() / 1000 - engineModel.loading_since_ts))}s`
+                                    : "Loading…"
+                                : isLoaded
+                                  ? "Loaded"
+                                  : "Unloaded"}
+                            </span>
+                            {isLoaded && engineModel.last_load_ms != null && (
+                              <span className="model-load-badge">
+                                {(engineModel.last_load_ms / 1000).toFixed(1)}s
+                                {engineModel.last_load_kind ? ` ${engineModel.last_load_kind}` : ""}
+                              </span>
+                            )}
+                          </div>
                         ) : (
                           <span
                             className="model-status model-status--idle"
@@ -1379,6 +1427,17 @@ export function ModelsTab({
             >
               <Settings size={12} aria-hidden="true" /> {aliasManageMode ? "Done" : "Manage"}
             </button>
+            {deletedAliases.length > 0 && (
+              <button
+                type="button"
+                className="btn btn--sm"
+                disabled={recomputingAliases}
+                onClick={() => void restoreDefaultAliases()}
+                title={`Restore deleted default aliases: ${deletedAliases.join(", ")}`}
+              >
+                <RotateCcw size={12} aria-hidden="true" /> Restore Defaults ({deletedAliases.length})
+              </button>
+            )}
             <button
               type="button"
               className="btn btn--sm"
@@ -1420,7 +1479,7 @@ export function ModelsTab({
               </tr>
             </thead>
             <tbody>
-              {aliases.map((a) => {
+              {sortedAliases.map((a) => {
                 const isAuto = a.managed_by === "auto";
                 const isCanonical = ["fast", "heavy", "coder", "vision", "reasoning", "embed"].includes(
                   a.alias
