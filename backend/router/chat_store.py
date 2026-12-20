@@ -76,9 +76,20 @@ class ChatStore:
                     enabled_skills_json TEXT NOT NULL DEFAULT '[]',
                     enabled_mcps_json TEXT NOT NULL DEFAULT '[]',
                     system_prompt TEXT NOT NULL DEFAULT '',
+                    owner TEXT NOT NULL DEFAULT 'local',
                     deleted_at REAL DEFAULT NULL,
                     created_at REAL NOT NULL,
                     updated_at REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS workspaces (
+                    id TEXT PRIMARY KEY,
+                    node_id TEXT NOT NULL DEFAULT '',
+                    subpath TEXT NOT NULL,
+                    label TEXT NOT NULL DEFAULT '',
+                    owner TEXT NOT NULL DEFAULT 'local',
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL,
+                    UNIQUE(node_id, subpath)
                 );
                 CREATE TABLE IF NOT EXISTS messages (
                     id TEXT PRIMARY KEY,
@@ -168,6 +179,7 @@ class ChatStore:
                     current_version INTEGER NOT NULL DEFAULT 1,
                     content TEXT NOT NULL,
                     summary TEXT NOT NULL DEFAULT '',
+                    owner TEXT NOT NULL DEFAULT 'local',
                     created_at REAL NOT NULL,
                     updated_at REAL NOT NULL,
                     UNIQUE(conversation_id, slug),
@@ -248,6 +260,56 @@ class ChatStore:
                 conn.execute(
                     "ALTER TABLE conversations ADD COLUMN steps_json TEXT NOT NULL DEFAULT '[]'"
                 )
+            if "owner" not in cols:
+                conn.execute(
+                    "ALTER TABLE conversations ADD COLUMN owner TEXT NOT NULL DEFAULT 'local'"
+                )
+            art_cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(artifacts)").fetchall()
+            }
+            if "owner" not in art_cols:
+                conn.execute(
+                    "ALTER TABLE artifacts ADD COLUMN owner TEXT NOT NULL DEFAULT 'local'"
+                )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_conversations_owner ON conversations(owner, updated_at DESC)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_workspaces_owner ON workspaces(owner, updated_at DESC)"
+            )
+            # Idempotently backfill workspaces from existing conversations.
+            ws_rows = conn.execute(
+                """
+                SELECT exec_node, workspace_subpath,
+                       MIN(created_at) AS min_ts, MAX(updated_at) AS max_ts,
+                       COALESCE(owner, 'local') AS owner
+                FROM conversations
+                WHERE TRIM(workspace_subpath) != ''
+                GROUP BY exec_node, workspace_subpath
+                """
+            ).fetchall()
+            for w in ws_rows:
+                sub = str(w["workspace_subpath"]).strip()
+                if not sub:
+                    continue
+                nid = str(w["exec_node"] or "").strip()
+                lbl = Path(sub).name or sub
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO workspaces (id, node_id, subpath, label, owner, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        uuid.uuid4().hex[:12],
+                        nid,
+                        sub,
+                        lbl,
+                        str(w["owner"] or "local"),
+                        float(w["min_ts"] or time.time()),
+                        float(w["max_ts"] or time.time()),
+                    ),
+                )
         if sys.platform != "win32":
             with contextlib.suppress(OSError):
                 self.db_path.chmod(0o600)
@@ -283,6 +345,7 @@ class ChatStore:
             enabled_skills=json.loads(row["enabled_skills_json"] or "[]"),
             enabled_mcps=json.loads(row["enabled_mcps_json"] or "[]"),
             system_prompt=row["system_prompt"] or "",
+            owner=str(rdict.get("owner") or "local"),
             deleted_at=row["deleted_at"],
             created_at=row["created_at"],
             updated_at=row["updated_at"],
@@ -359,6 +422,23 @@ class ChatStore:
                     now,
                 ),
             )
+            ws_sub = req.workspace_subpath.strip()
+            if ws_sub:
+                conn.execute(
+                    """
+                    INSERT INTO workspaces (id, node_id, subpath, label, owner, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, 'local', ?, ?)
+                    ON CONFLICT(node_id, subpath) DO UPDATE SET updated_at = excluded.updated_at
+                    """,
+                    (
+                        uuid.uuid4().hex[:12],
+                        req.exec_node.strip(),
+                        ws_sub,
+                        Path(ws_sub).name or ws_sub,
+                        now,
+                        now,
+                    ),
+                )
             row = conn.execute("SELECT * FROM conversations WHERE id = ?", (conv_id,)).fetchone()
             return self._row_to_conv(row)
 
@@ -406,6 +486,23 @@ class ChatStore:
                     conv_id,
                 ),
             )
+            ws_sub = updated.workspace_subpath.strip()
+            if ws_sub:
+                conn.execute(
+                    """
+                    INSERT INTO workspaces (id, node_id, subpath, label, owner, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, 'local', ?, ?)
+                    ON CONFLICT(node_id, subpath) DO UPDATE SET updated_at = excluded.updated_at
+                    """,
+                    (
+                        uuid.uuid4().hex[:12],
+                        updated.exec_node.strip(),
+                        ws_sub,
+                        Path(ws_sub).name or ws_sub,
+                        new_updated_at,
+                        new_updated_at,
+                    ),
+                )
         updated.updated_at = new_updated_at
         return updated
 
@@ -902,6 +999,7 @@ class ChatStore:
             current_version=int(row["current_version"] or 1),
             content=row["content"],
             summary=row["summary"] or "",
+            owner=str(dict(row).get("owner") or "local"),
             created_at=float(row["created_at"]),
             updated_at=float(row["updated_at"]),
         )

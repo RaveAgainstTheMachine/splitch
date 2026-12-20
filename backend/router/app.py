@@ -107,6 +107,7 @@ from backend.shared.bench import (
     load_bench_history,
     run_benchmark_suite,
 )
+from backend.shared.cluster_join import convert_standalone_to_worker
 from backend.shared.engines import EngineStatus, get_engine_status
 from backend.shared.models import (
     AuthLoginRequest,
@@ -135,6 +136,7 @@ from backend.shared.models import (
     WorkspaceDirListing,
     WsTicketResponse,
 )
+from backend.shared.models.platform import JoinClusterRequest, JoinClusterResult
 from backend.shared.secrets import (
     load_or_create_session_secret,
     resolve_secret_value,
@@ -1241,8 +1243,30 @@ async def patch_ui_theme(update: UiThemeUpdate) -> UiThemeConfig:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@app.post("/api/system/join-cluster", response_model=JoinClusterResult)
+async def join_existing_cluster(
+    req: JoinClusterRequest, request: Request
+) -> JoinClusterResult:
+    _assert_ui_update_allowed(request)
+    ca_bundle = os.getenv("SPLITCH_CA_BUNDLE", "").strip()
+    result = await asyncio.to_thread(
+        convert_standalone_to_worker,
+        req.router_url,
+        join_token=req.join_token,
+        api_key=req.api_key,
+        node_id=req.node_id,
+        display_name=req.display_name,
+        role=req.role,
+        advertise_host=req.advertise_host,
+        purge_router_data=req.purge_router_data,
+        dry_run=req.dry_run,
+        ca_bundle=ca_bundle,
+    )
+    return result
+
+
 @app.post("/api/nodes", response_model=NodeStatus)
-async def register_node(req: NodeRegisterRequest, request: Request) -> NodeStatus:
+async def register_node(req: NodeRegisterRequest, request: Request, response: Response) -> NodeStatus:
     if _auth_enabled() and not _is_request_authenticated(request):
         jtok = request.headers.get("x-splitch-join-token", "")
         if not join_tokens.validate_and_consume(jtok):
@@ -1261,6 +1285,8 @@ async def register_node(req: NodeRegisterRequest, request: Request) -> NodeStatu
     req.agent_url = await _validate_node_url(req.agent_url, "agent_url")
     req.engine_url = await _validate_node_url(req.engine_url, "engine_url")
     req.media_url = await _validate_node_url(req.media_url, "media_url", allow_empty=True)
+    if cluster.router_public_key_compact:
+        response.headers["X-Splitch-Router-Public-Key"] = cluster.router_public_key_compact
     return await cluster.register_node(req)
 
 

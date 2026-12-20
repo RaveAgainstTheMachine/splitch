@@ -203,6 +203,7 @@ class TraceEntry(BaseModel):
     est_vram_mb: float | None = None
     route_latency_ms: float | None = None
     skip_reasons: dict[str, str] = Field(default_factory=dict)
+    owner: str = "local"
     error: str | None = None
 
 

@@ -55,6 +55,7 @@ from backend.router.auth import (
 from backend.router.config import default_data_root, load_config
 from backend.router.telemetry import VERSION
 from backend.shared.bench import BenchRunRequest, format_bench_table, run_benchmark_suite
+from backend.shared.cluster_join import convert_standalone_to_worker
 from backend.shared.engines import get_engine_status, install_or_update_engine
 from backend.shared.progress import TerminalProgress
 from backend.shared.secrets import (
@@ -638,6 +639,37 @@ def _cmd_launch(args: argparse.Namespace) -> int:
 
 def _cmd_tray(args: argparse.Namespace) -> int:
     return run_tray(router_url=args.url, api_key=getattr(args, "api_key", None))
+
+
+def _cmd_join(args: argparse.Namespace) -> int:
+    res = convert_standalone_to_worker(
+        args.router_url,
+        join_token=args.join_token or os.getenv("SPLITCH_JOIN_TOKEN", ""),
+        api_key=args.api_key or os.getenv("SPLITCH_API_KEY", ""),
+        node_id=args.node_id or "",
+        display_name=args.name or "",
+        role=args.role,
+        advertise_host=args.advertise_host or "",
+        purge_router_data=bool(args.purge_router_data),
+        dry_run=bool(args.dry_run),
+        ca_bundle=os.getenv("SPLITCH_CA_BUNDLE", ""),
+    )
+    if not res.ok:
+        print(f"[splitch] Join failed: {res.error}", file=sys.stderr)
+        return 1
+    if res.dry_run:
+        print(f"[splitch] Dry run OK: would register as '{res.node_id}' with {res.router_url}")
+        return 0
+    print(f"[splitch] Converted to worker node '{res.node_id}' joined to {res.router_url}")
+    if res.router_public_key_pinned:
+        print("[splitch] Pinned target router Ed25519 public key")
+    if res.stopped_services:
+        print(f"[splitch] Stopped local router: {', '.join(res.stopped_services)}")
+    if res.archived_path:
+        print(f"[splitch] Archived standalone router state -> {res.archived_path}")
+    elif res.purged and res.handled_files:
+        print(f"[splitch] Purged standalone router files: {', '.join(res.handled_files)}")
+    return 0
 
 
 def _cmd_stop(args: argparse.Namespace) -> int:
@@ -1349,6 +1381,25 @@ def main() -> None:
     p_stop = sub.add_parser("stop", help="Gracefully stop managed local Splitch services and tray")
     p_stop.add_argument("--keep-tray", action="store_true", help="Leave system tray running")
     p_stop.set_defaults(func=_cmd_stop)
+
+    p_join = sub.add_parser(
+        "join",
+        help="Convert a standalone Splitch install into a worker node joined to an existing router",
+    )
+    p_join.add_argument("router_url", help="Target cluster router URL (e.g. https://192.168.1.10:8080)")
+    p_join.add_argument("--join-token", default="", help="One-time join token from target router")
+    p_join.add_argument("--api-key", default="", help="Target router API key (if not using join token)")
+    p_join.add_argument("--node-id", default="", help="Node ID slug override")
+    p_join.add_argument("--name", default="", help="Display name override")
+    p_join.add_argument("--role", choices=["gpu", "unified", "cpu"], default="gpu")
+    p_join.add_argument("--advertise-host", default="", help="Advertised LAN IP/hostname")
+    p_join.add_argument(
+        "--purge-router-data",
+        action="store_true",
+        help="Delete unused standalone router DBs instead of archiving (models/ is always preserved)",
+    )
+    p_join.add_argument("--dry-run", action="store_true", help="Validate without modifying local state")
+    p_join.set_defaults(func=_cmd_join)
 
     p_desk = sub.add_parser("desktop", help="Manage OS desktop icon, application menu & tray autostart")
     desk_sub = p_desk.add_subparsers(dest="desktop_cmd", required=True)

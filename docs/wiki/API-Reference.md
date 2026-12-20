@@ -289,6 +289,7 @@ Authenticated with `SPLITCH_AGENT_TOKEN` when configured:
 | --- | --- | --- |
 | `POST` | `/api/system/update-cluster` | Update all online worker nodes first, roll back siblings on partial failure, then update router (requires auth, loopback, or `SPLITCH_ALLOW_UI_UPDATE=1`). |
 | `POST` | `/api/system/rollback-cluster` | Roll back online worker nodes and router to their previous git revision. |
+| `POST` | `/api/system/join-cluster` | Convert a standalone install into a worker node joined to an existing cluster router (archives unused local router data, preserves `models/`). |
 | `GET` | `/api/system/update-cluster/status` | Poll live per-node progress for the active cluster update/rollback job. |
 | `GET` | `/api/nodes/{node_id}/workspace/tree` | Proxy lazy directory tree listing for a tools-enabled node. |
 | `GET` | `/api/nodes/{node_id}/workspace/files` | Proxy workspace file path search for `@` mention autocomplete. |

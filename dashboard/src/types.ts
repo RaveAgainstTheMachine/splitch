@@ -170,6 +170,7 @@ export interface TraceEntry {
   est_vram_mb?: number | null;
   route_latency_ms?: number | null;
   skip_reasons?: Record<string, string>;
+  owner?: string;
   error: string | null;
 }
 
@@ -507,6 +508,7 @@ export interface ArtifactRecord {
   current_version: number;
   content: string;
   summary: string;
+  owner?: string;
   created_at: number;
   updated_at: number;
 }
@@ -540,9 +542,33 @@ export interface ConversationSummary {
   enabled_skills: string[];
   enabled_mcps: string[];
   system_prompt: string;
+  owner?: string;
   deleted_at: number | null;
   created_at: number;
   updated_at: number;
+}
+
+export interface WorkspaceRecord {
+  id: string;
+  node_id: string;
+  subpath: string;
+  label: string;
+  owner: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface JoinClusterResult {
+  ok: boolean;
+  router_url: string;
+  node_id: string;
+  router_public_key_pinned: boolean;
+  stopped_services: string[];
+  archived_path: string | null;
+  handled_files: string[];
+  purged: boolean;
+  dry_run: boolean;
+  error: string | null;
 }
 
 export type MemoryKind = "core" | "fact" | "decision" | "gotcha" | "preference";
@@ -561,6 +587,7 @@ export interface MemoryRecord {
   importance: number;
   confidence: number;
   hit_count: number;
+  owner?: string;
   created_at: number;
   updated_at: number;
   last_accessed_at: number;

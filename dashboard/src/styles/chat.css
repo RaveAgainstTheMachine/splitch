@@ -888,93 +888,150 @@
 }
 
 
-/* ── Context Progress Ring (progress-ring guide) ──────────────────────────── */
+/* ── Context Dialog Header & Horizontal Usage Meter ───────────────────────── */
 
-.ctx-meter {
-  display: inline-flex;
+.ctx-dialog-head {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  margin-block-end: 0.75rem;
+}
+
+.ctx-dialog-head__top {
+  display: flex;
   align-items: center;
-  gap: 0.45rem;
-  padding: 0.2rem 0.55rem 0.2rem 0.3rem;
-  border-radius: 6px;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.ctx-dialog-head__top h2 {
+  margin: 0;
+  font-size: 1.05rem;
+}
+
+.ctx-dialog-tabs {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding-block-end: 0.5rem;
+  border-block-end: 1px solid var(--border);
+}
+
+.ctx-budget-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  padding: 0.7rem 0.85rem;
+  margin-block-end: 0.85rem;
+  border-radius: 8px;
   border: 1px solid var(--border);
   background: var(--surface);
 }
 
-.ctx-meter__text {
-  font-size: 0.74rem;
+.ctx-budget-card__actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.ctx-meter-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  inline-size: 100%;
+}
+
+.ctx-meter-card__row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.ctx-meter-card__label {
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--text);
+  letter-spacing: 0.01em;
+}
+
+.ctx-meter-card__stats {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.55rem;
   font-variant-numeric: tabular-nums;
+}
+
+.ctx-meter-card__tokens {
+  font-size: 0.74rem;
   white-space: nowrap;
 }
 
-.progress-ring-wrapper {
-  position: relative;
-  display: grid;
-  place-items: center;
-  flex-shrink: 0;
+.ctx-meter-card__pct {
+  font-size: 0.76rem;
+  font-weight: 700;
+  padding: 0.1rem 0.4rem;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--ok);
 }
 
-progress.progress-ring::-webkit-progress-bar,
-progress.progress-ring::-webkit-progress-value,
-progress.progress-ring::-moz-progress-bar,
-progress.progress-ring::slider-fill {
-  display: none;
-  background: none;
+.ctx-meter-card__pct--warn {
+  color: var(--warn);
 }
 
-progress.progress-ring {
+.ctx-meter-card__pct--err {
+  color: var(--err);
+}
+
+progress.ctx-bar {
   -webkit-appearance: none;
   appearance: none;
-  --size: 32px;
-  --thickness: 4px;
-  --track-color: var(--surface-2);
-  --fill-color: var(--ok);
-  --value: attr(value type(<number>));
-  width: var(--size);
-  height: var(--size);
-  border-radius: 50%;
-  border: var(--thickness) solid transparent;
-  background: conic-gradient(
-    var(--fill-color) calc(var(--value) * 1%),
-    var(--track-color) 0
-  );
-  background-clip: border-area;
-  background-origin: border-box;
-  transition: --value 0s ease-in-out;
-
-  @media (prefers-reduced-motion: no-preference) {
-    transition-duration: 0.4s;
-  }
-
-  @supports not (background-clip: border-area) {
-    border: 0;
-    mask-image: radial-gradient(
-      transparent calc(50% - var(--thickness)),
-      black calc(50% - var(--thickness) + 0.5px)
-    );
-  }
-
-  @media (forced-colors: active) {
-    forced-color-adjust: none;
-    --fill-color: CanvasText;
-    --track-color: Canvas;
-  }
+  inline-size: 100%;
+  block-size: 6px;
+  border: 0;
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--surface-2);
+  accent-color: var(--ok);
 }
 
-progress.progress-ring--warn {
-  --fill-color: var(--warn);
+progress.ctx-bar::-webkit-progress-bar {
+  background: var(--surface-2);
+  border-radius: 4px;
 }
 
-progress.progress-ring--err {
-  --fill-color: var(--err);
+progress.ctx-bar::-webkit-progress-value {
+  background: var(--ok);
+  border-radius: 4px;
+  transition: width 0.25s ease;
 }
 
-.progress-ring-content {
-  position: absolute;
-  font-size: 0.58rem;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-  color: var(--text);
-  pointer-events: none;
+progress.ctx-bar::-moz-progress-bar {
+  background: var(--ok);
+  border-radius: 4px;
+}
+
+progress.ctx-bar--warn::-webkit-progress-value,
+progress.ctx-bar--warn::-moz-progress-bar {
+  background: var(--warn);
+}
+
+progress.ctx-bar--warn {
+  accent-color: var(--warn);
+}
+
+progress.ctx-bar--err::-webkit-progress-value,
+progress.ctx-bar--err::-moz-progress-bar {
+  background: var(--err);
+}
+
+progress.ctx-bar--err {
+  accent-color: var(--err);
 }
 
 /* ── Confirmation Modal & Theme Settings (dialog + contrast-color) ────────── */

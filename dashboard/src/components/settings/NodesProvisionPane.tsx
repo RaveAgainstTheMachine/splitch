@@ -15,6 +15,7 @@ import {
 import type {
   DashboardSnapshot,
   EngineRuntimeConfig,
+  JoinClusterResult,
   JoinTokenInfo,
   JoinTokenResponse,
   NodeKvCacheStatus,
@@ -113,6 +114,41 @@ export function NodesProvisionPane({
   const [storageMap, setStorageMap] = useState<Record<string, StorageUsageResponse>>({});
   const [kvMap, setKvMap] = useState<Record<string, NodeKvCacheStatus>>({});
   const [storageBusyNode, setStorageBusyNode] = useState<string | null>(null);
+  const [joinForm, setJoinForm] = useState({
+    router_url: "",
+    join_token: "",
+    node_id: "",
+    display_name: "",
+    role: "gpu" as NodeRole,
+    purge_router_data: false
+  });
+  const [joiningCluster, setJoiningCluster] = useState(false);
+  const [joinResult, setJoinResult] = useState<JoinClusterResult | null>(null);
+
+  const submitJoinCluster = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!joinForm.router_url.trim()) return;
+    setJoiningCluster(true);
+    setJoinResult(null);
+    onLocalError(null);
+    try {
+      const res = await fetch("/api/system/join-cluster", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(joinForm)
+      });
+      const body = (await res.json().catch(() => ({}))) as JoinClusterResult & { detail?: string };
+      if (!res.ok) throw new Error(body.detail || body.error || `HTTP ${res.status}`);
+      if (!body.ok) throw new Error(body.error || "Failed to join cluster");
+      setJoinResult(body);
+      onSavedNotice(`Joined cluster ${body.router_url} as worker '${body.node_id}'`);
+      await onStatusRefresh();
+    } catch (err) {
+      onLocalError(err instanceof Error ? err.message : "Failed to join existing cluster");
+    } finally {
+      setJoiningCluster(false);
+    }
+  };
 
   const startEditNode = (n: NodeStatus) => {
     if (editingNodeId === n.node_id) {
@@ -1302,6 +1338,80 @@ export function NodesProvisionPane({
           </div>
         </form>
       )}
+
+      <div className="settings-section-divider" />
+      <form className="modal-form" onSubmit={submitJoinCluster}>
+        <h3>Join Existing Cluster (Convert to Worker Node)</h3>
+        <p className="muted">
+          If this machine was installed standalone by mistake, register it with an existing Splitch
+          router. Downloaded models are always preserved; local router data is archived unless purge
+          is checked.
+        </p>
+        <div className="settings-grid">
+          <label className="media-field">
+            <span>Target Router URL</span>
+            <input
+              required
+              type="url"
+              value={joinForm.router_url}
+              onChange={(e) => setJoinForm({ ...joinForm, router_url: e.target.value })}
+              placeholder="https://192.168.1.10:8080"
+            />
+          </label>
+          <label className="media-field">
+            <span>Join Token</span>
+            <input
+              required
+              type="password"
+              value={joinForm.join_token}
+              onChange={(e) => setJoinForm({ ...joinForm, join_token: e.target.value })}
+              placeholder="One-time token from target router"
+            />
+          </label>
+          <label className="media-field">
+            <span>Node ID (optional)</span>
+            <input
+              value={joinForm.node_id}
+              onChange={(e) => setJoinForm({ ...joinForm, node_id: e.target.value })}
+              placeholder="auto from hostname"
+            />
+          </label>
+          <label className="media-field">
+            <span>Role</span>
+            <select
+              value={joinForm.role}
+              onChange={(e) => setJoinForm({ ...joinForm, role: e.target.value as NodeRole })}
+            >
+              <option value="gpu">Discrete GPU</option>
+              <option value="unified">Unified Memory</option>
+              <option value="cpu">CPU</option>
+            </select>
+          </label>
+        </div>
+        <label className="gaming-toggle">
+          <input
+            type="checkbox"
+            {...({ switch: "" } as Record<string, string>)}
+            checked={joinForm.purge_router_data}
+            onChange={(e) => setJoinForm({ ...joinForm, purge_router_data: e.target.checked })}
+          />
+          <span>Purge unused standalone router DBs instead of archiving</span>
+        </label>
+        {joinResult && (
+          <div className="info-banner" role="status">
+            Converted to worker <strong>{joinResult.node_id}</strong>. Open{" "}
+            <a href={joinResult.router_url} target="_blank" rel="noreferrer">
+              {joinResult.router_url}
+            </a>{" "}
+            to manage this node.
+          </div>
+        )}
+        <div className="modal-actions">
+          <button type="submit" className="btn btn--accent" disabled={joiningCluster}>
+            {joiningCluster ? "Joining…" : "Join Cluster"}
+          </button>
+        </div>
+      </form>
     </div>
   );
 }

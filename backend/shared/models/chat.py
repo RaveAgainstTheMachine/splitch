@@ -28,6 +28,7 @@ class ArtifactRecord(BaseModel):
     current_version: int = 1
     content: str
     summary: str = ""
+    owner: str = "local"
     created_at: float
     updated_at: float
 
@@ -77,7 +78,18 @@ class ConversationSummary(BaseModel):
     enabled_skills: list[str] = Field(default_factory=list)
     enabled_mcps: list[str] = Field(default_factory=list)
     system_prompt: str = ""
+    owner: str = "local"
     deleted_at: float | None = None
+    created_at: float
+    updated_at: float
+
+
+class WorkspaceRecord(BaseModel):
+    id: str
+    node_id: str = ""
+    subpath: str
+    label: str = ""
+    owner: str = "local"
     created_at: float
     updated_at: float
 
@@ -155,6 +167,7 @@ class MemoryRecord(BaseModel):
     importance: float = 0.5
     confidence: float = 1.0
     hit_count: int = 0
+    owner: str = "local"
     created_at: float
     updated_at: float
     last_accessed_at: float

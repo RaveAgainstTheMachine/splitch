@@ -168,6 +168,7 @@ class MemoryStore:
                     importance REAL NOT NULL DEFAULT 0.5,
                     confidence REAL NOT NULL DEFAULT 1.0,
                     hit_count INTEGER NOT NULL DEFAULT 0,
+                    owner TEXT NOT NULL DEFAULT 'local',
                     created_at REAL NOT NULL,
                     updated_at REAL NOT NULL,
                     last_accessed_at REAL NOT NULL
@@ -216,6 +217,13 @@ class MemoryStore:
                 conn.execute(
                     "ALTER TABLE memories ADD COLUMN source TEXT NOT NULL DEFAULT 'user'"
                 )
+            if "owner" not in cols:
+                conn.execute(
+                    "ALTER TABLE memories ADD COLUMN owner TEXT NOT NULL DEFAULT 'local'"
+                )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_memories_owner ON memories(owner, updated_at DESC)"
+            )
         if sys.platform != "win32":
             with contextlib.suppress(OSError):
                 self.db_path.chmod(0o600)
@@ -238,6 +246,7 @@ class MemoryStore:
             importance=float(row["importance"]),
             confidence=float(row["confidence"]),
             hit_count=int(row["hit_count"]),
+            owner=str(dict(row).get("owner") or "local"),
             created_at=float(row["created_at"]),
             updated_at=float(row["updated_at"]),
             last_accessed_at=float(row["last_accessed_at"]),

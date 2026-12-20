@@ -150,25 +150,46 @@ export function ContextMemoryDialog({
       {...({ closedby: "any" } as Record<string, string>)}
       aria-label="Chat Context and System Prompt"
     >
-      <div className="panel-head">
-        <h2>Context & Memory</h2>
-        <div className="row-actions">
+      <div className="ctx-dialog-head">
+        <div className="ctx-dialog-head__top">
+          <h2>Context &amp; Memory</h2>
           <button
             type="button"
+            className="btn btn--sm"
+            onClick={() => dialogRef.current?.close()}
+            aria-label="Close context dialog"
+          >
+            Close
+          </button>
+        </div>
+        <div className="ctx-dialog-tabs" role="tablist" aria-label="Context sections">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={dialogTab === "context"}
             className={`btn btn--sm ${dialogTab === "context" ? "btn--accent" : ""}`}
             onClick={() => setDialogTab("context")}
           >
-            Context & Scopes
+            Context &amp; Scopes
           </button>
           <button
             type="button"
+            role="tab"
+            aria-selected={dialogTab === "memory"}
             className={`btn btn--sm ${dialogTab === "memory" ? "btn--accent" : ""}`}
             onClick={() => setDialogTab("memory")}
           >
             Long-Term Memory
           </button>
         </div>
-        <div className="row-actions">
+      </div>
+      <div className="ctx-budget-card">
+        <ContextRing
+          usedTokens={contextStats.used}
+          maxTokens={contextStats.max}
+          estimated={contextStats.estimated}
+        />
+        <div className="ctx-budget-card__actions">
           <label
             className="toolbar-switch"
             title="Automatically summarize older messages when context reaches 80%"
@@ -192,11 +213,6 @@ export function ContextMemoryDialog({
             <Minimize2 size={12} aria-hidden="true" />
             {compacting ? "Compacting…" : "Compact Now"}
           </button>
-          <ContextRing
-            usedTokens={contextStats.used}
-            maxTokens={contextStats.max}
-            estimated={contextStats.estimated}
-          />
         </div>
       </div>
       {dialogTab === "memory" ? (

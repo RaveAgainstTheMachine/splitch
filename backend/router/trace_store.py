@@ -32,6 +32,7 @@ CREATE TABLE IF NOT EXISTS traces (
     est_vram_mb REAL,
     route_latency_ms REAL,
     skip_reasons_json TEXT NOT NULL DEFAULT '{}',
+    owner TEXT NOT NULL DEFAULT 'local',
     error TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_traces_ts ON traces(timestamp DESC);
@@ -88,6 +89,17 @@ class TraceStore:
         conn = self._connect()
         try:
             conn.executescript(_SCHEMA)
+            cols = {
+                str(r["name"])
+                for r in conn.execute("PRAGMA table_info(traces)").fetchall()
+            }
+            if "owner" not in cols:
+                conn.execute(
+                    "ALTER TABLE traces ADD COLUMN owner TEXT NOT NULL DEFAULT 'local'"
+                )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_traces_owner_ts ON traces(owner, timestamp DESC)"
+            )
             conn.commit()
         finally:
             conn.close()
@@ -201,6 +213,7 @@ class TraceStore:
                     est_vram_mb=r["est_vram_mb"],
                     route_latency_ms=r["route_latency_ms"],
                     skip_reasons=skips,
+                    owner=str(dict(r).get("owner") or "local"),
                     error=r["error"],
                 )
             )

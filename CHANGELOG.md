@@ -3,6 +3,18 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.58.0] - 2026-12-20
+
+### P1 Standalone → Worker Conversion, Pre-1.0 `owner` Schema & Chat Context UI Redesign
+- **Graceful Standalone → Worker Node Switch (`backend/shared/cluster_join.py`, `backend/router/app.py`, `backend/cli.py`, `dashboard/src/components/settings/NodesProvisionPane.tsx`, `docs/wiki/API-Reference.md`):**
+  - Added `X-Splitch-Router-Public-Key` response header on `POST /api/nodes` so joining nodes pin the target router's Ed25519 key automatically.
+  - Added `splitch join <router_url>` CLI and `POST /api/system/join-cluster` endpoint + **Join Existing Cluster** Settings UI card. Fails fast on rejected registration with zero local side effects; otherwise stops/disables local standalone router, flips `install_meta.json` to `agent_only: true`, repoints `desktop.json`, archives unused router DBs/files (`--purge-router-data` optional), and always preserves `models/`.
+- **Pre-1.0 Schema Prep (`backend/router/chat_store.py`, `backend/router/memory_store.py`, `backend/router/trace_store.py`, `backend/shared/models/`, `dashboard/src/types.ts`):**
+  - Added `owner TEXT NOT NULL DEFAULT 'local'` with idempotent `ALTER TABLE` migrations and composite indexes to `conversations`, `artifacts`, `memories`, and `traces`.
+  - Added a dedicated `workspaces` SQLite table (`owner TEXT NOT NULL DEFAULT 'local'`, `UNIQUE(node_id, subpath)`) with automatic idempotent backfill from `conversations.workspace_subpath`.
+- **Chat Context Dialog & Usage Meter UI Redesign (`dashboard/src/components/ContextRing.tsx`, `dashboard/src/components/chat/ChatDialogs.tsx`, `dashboard/src/styles/chat.css`):**
+  - Replaced the cramped `32px` circular percentage ring with a clean horizontal `<progress>` usage meter card with legible tabular tokens and percentage readout. Restructured the modal header (title, Close button, tab bar) and grouped Context Budget + `Auto-Compact` + `Compact Now` into a dedicated card.
+
 ## [0.57.0] - 2026-12-20
 
 ### P1 Stability, Aliases & Agent Lifecycle

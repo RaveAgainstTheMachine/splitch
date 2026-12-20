@@ -647,6 +647,31 @@ class GitCommitDetailResponse(BaseModel):
     truncated: bool = False
 
 
+class JoinClusterRequest(BaseModel):
+    router_url: str
+    join_token: str = ""
+    api_key: str = ""
+    node_id: str = ""
+    display_name: str = ""
+    role: Literal["gpu", "unified", "cpu"] = "gpu"
+    advertise_host: str = ""
+    purge_router_data: bool = False
+    dry_run: bool = False
+
+
+class JoinClusterResult(BaseModel):
+    ok: bool
+    router_url: str
+    node_id: str = ""
+    router_public_key_pinned: bool = False
+    stopped_services: list[str] = Field(default_factory=list)
+    archived_path: str | None = None
+    handled_files: list[str] = Field(default_factory=list)
+    purged: bool = False
+    dry_run: bool = False
+    error: str | None = None
+
+
 # ── Strata Sparse-MoE Engine Schemas ─────────────────────────────────────────
 
 
