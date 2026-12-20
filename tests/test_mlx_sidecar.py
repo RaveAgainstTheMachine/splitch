@@ -322,12 +322,19 @@ def test_mlx_lifecycle_routes_with_real_subprocess(tmp_path: Path, monkeypatch: 
         ),
         encoding="utf-8",
     )
-    wrapper_py = tmp_path / "mlx_python_wrapper.sh"
-    wrapper_py.write_text(
-        f"#!/bin/sh\nexec {sys.executable} {server_script} \"$@\"\n",
-        encoding="utf-8",
-    )
-    os.chmod(wrapper_py, os.stat(wrapper_py).st_mode | stat.S_IXUSR)
+    if sys.platform == "win32":
+        wrapper_py = tmp_path / "mlx_python_wrapper.cmd"
+        wrapper_py.write_text(
+            f'@echo off\r\n"{sys.executable}" "{server_script}" %*\r\n',
+            encoding="utf-8",
+        )
+    else:
+        wrapper_py = tmp_path / "mlx_python_wrapper.sh"
+        wrapper_py.write_text(
+            f"#!/bin/sh\nexec {sys.executable} {server_script} \"$@\"\n",
+            encoding="utf-8",
+        )
+        os.chmod(wrapper_py, os.stat(wrapper_py).st_mode | stat.S_IXUSR)
     monkeypatch.setenv("SPLITCH_MLX_PYTHON", str(wrapper_py))
 
     with TestClient(app) as client:
