@@ -501,6 +501,7 @@ def build_settings_router(
             )
         except (ValueError, TypeError, OSError) as exc:
             raise HTTPException(status_code=400, detail=f"Invalid CSR: {exc}") from exc
+        await cluster.reload_http_clients()
         return SignCsrResponse(
             ok=True,
             cert_pem=cert_pem,

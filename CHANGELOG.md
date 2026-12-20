@@ -3,6 +3,11 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.61.1] - 2026-12-20
+
+### Reload Router HTTP Clients After CSR Signing
+- **Live Cluster CA Trust Reload (`backend/router/app.py`, `backend/router/settings_api.py`):** Called `await cluster.reload_http_clients()` immediately after `sign_agent_csr()` in `POST /api/nodes` and `POST /api/system/tls/sign-csr` so a freshly bootstrapped Cluster Root CA is trusted by the router's polling/proxy clients without requiring a manual router restart.
+
 ## [0.61.0] - 2026-12-20
 
 ### Router-as-Cluster-CA & Worker CSR Signing (Pure-Python `cryptography.x509`)

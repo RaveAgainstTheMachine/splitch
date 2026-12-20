@@ -1312,6 +1312,7 @@ async def register_node(
             )
         except (ValueError, TypeError, OSError) as exc:
             raise HTTPException(status_code=400, detail=f"Invalid agent CSR: {exc}") from exc
+        await cluster.reload_http_clients()
 
     if cluster.router_public_key_compact:
         response.headers["X-Splitch-Router-Public-Key"] = cluster.router_public_key_compact

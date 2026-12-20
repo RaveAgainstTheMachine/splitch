@@ -179,12 +179,12 @@ Full methodology, multi-node split tables, and reproduction commands: **[Live Be
 curl -fsSL https://raw.githubusercontent.com/RaveAgainstTheMachine/splitch/main/install.sh | sh
 
 # Inspect-first & pinned release tag (recommended for production/shared hosts)
-curl -fsSLO https://raw.githubusercontent.com/RaveAgainstTheMachine/splitch/v0.61.0/install.sh
+curl -fsSLO https://raw.githubusercontent.com/RaveAgainstTheMachine/splitch/v0.61.1/install.sh
 less install.sh
-SPLITCH_REF=v0.61.0 sh install.sh
+SPLITCH_REF=v0.61.1 sh install.sh
 
 # Windows (PowerShell — works on fresh Windows 11 with zero prerequisites)
-irm https://raw.githubusercontent.com/RaveAgainstTheMachine/splitch/v0.61.0/install.ps1 | iex
+irm https://raw.githubusercontent.com/RaveAgainstTheMachine/splitch/v0.61.1/install.ps1 | iex
 ```
 
 **Windows GUI Installer (`.exe`):** Prefer a native Windows wizard? Download **`Splitch-Setup-vX.Y.Z-win-x64.exe`** (or the portable `splitch-vX.Y.Z-win-x64.zip`) from [GitHub Releases](https://github.com/RaveAgainstTheMachine/splitch/releases/latest) — it bundles Python + the pre-built dashboard, checks VC++ Redistributable, installs `llama.cpp`, registers `splitch` on `PATH`, and adds a 3-tier uninstaller in **Windows Settings → Installed Apps**.
