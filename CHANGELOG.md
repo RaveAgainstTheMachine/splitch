@@ -3,6 +3,11 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.54.1] - 2026-12-20
+
+### Inno Setup Brace Escaping Fix
+- **Windows Setup `.exe` Build Fix (`infra/windows/splitch.iss`):** Escaped the PowerShell script block `{` as `{{` in `[Run]` so Inno Setup 6 compiles `Splitch-Setup-vX.Y.Z-win-x64.exe` cleanly on GitHub Actions `windows-latest`.
+
 ## [0.54.0] - 2026-12-20
 
 ### Zero-Prerequisite Windows Installer, Native `.exe` Setup & 3-Tier Uninstaller

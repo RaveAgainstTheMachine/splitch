@@ -56,7 +56,7 @@ Name: "{autodesktop}\Splitch AI Orchestrator"; Filename: "{app}\splitch.exe"; Pa
 
 [Run]
 ; Ensure Visual C++ 2015-2022 Redistributable is present on fresh Windows installs (non-fatal)
-Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""if (-not (Test-Path (Join-Path $env:SystemRoot 'System32\vcruntime140_1.dll')) -and (Get-Command winget -ErrorAction SilentlyContinue)) { winget install --id Microsoft.VCRedist.2015+.x64 -e --source winget --accept-source-agreements --accept-package-agreements --silent }"""; StatusMsg: "Checking Visual C++ Redistributable..."; Flags: runhidden waituntilterminated
+Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""if (-not (Test-Path (Join-Path $env:SystemRoot 'System32\vcruntime140_1.dll')) -and (Get-Command winget -ErrorAction SilentlyContinue)) {{ winget install --id Microsoft.VCRedist.2015+.x64 -e --source winget --accept-source-agreements --accept-package-agreements --silent }"""; StatusMsg: "Checking Visual C++ Redistributable..."; Flags: runhidden waituntilterminated
 ; Install hardware-matched llama.cpp inference engine automatically
 Filename: "{app}\splitch.exe"; Parameters: "engine install llama.cpp --backend auto --bin-dir ""{localappdata}\splitch\bin"""; StatusMsg: "Installing hardware-matched llama.cpp inference engine..."; Tasks: installengine; Flags: runhidden waituntilterminated
 ; Optional launch at finish
