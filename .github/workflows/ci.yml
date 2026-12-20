@@ -152,6 +152,28 @@ jobs:
       - name: Sync Python dependencies
         run: uv sync --python 3.12
 
+      - name: Validate install.ps1 under Windows PowerShell 5.1 (irm | iex AST parse)
+        if: matrix.os == 'windows-latest'
+        shell: powershell
+        run: |
+          $bytes = [System.IO.File]::ReadAllBytes((Join-Path $PWD "install.ps1"))
+          if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) {
+            throw "install.ps1 contains a UTF-8 BOM (breaks Windows PowerShell 5.1 irm | iex)"
+          }
+          $text = [System.Text.Encoding]::UTF8.GetString($bytes)
+          $nonAscii = @($text.ToCharArray() | Where-Object { [int]$_ -gt 127 } | Select-Object -Unique)
+          if ($nonAscii.Count -gt 0) {
+            throw "install.ps1 contains non-ASCII characters: $($nonAscii -join ', ')"
+          }
+          $tokens = $null
+          $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseInput($text, [ref]$tokens, [ref]$errors)
+          if ($errors -and $errors.Count -gt 0) {
+            $errors | ForEach-Object { [Console]::Error.WriteLine($_.ToString()) }
+            throw "install.ps1 failed Windows PowerShell 5.1 AST parse ($($errors.Count) errors)"
+          }
+          Write-Host "install.ps1 parsed cleanly under Windows PowerShell $($PSVersionTable.PSVersion)"
+
       - name: Run cross-platform pytest suite
         run: uv run --no-sync pytest --ignore=tests/test_ui_e2e.py --ignore=tests/test_installer.py -v -o faulthandler_timeout=45 -o faulthandler_exit_on_timeout=true --durations=10
 

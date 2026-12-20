@@ -1084,3 +1084,12 @@ def test_install_sh_models_dir_and_ps1_storage_path(
     assert "SPLITCH_STORAGE_PATH" in ps1_text
     assert '$Meta["storage_path"]' in ps1_text
 
+
+def test_install_ps1_is_bom_free_pure_ascii() -> None:
+    """Windows PowerShell 5.1 fails to parse UTF-8 BOM / non-ASCII over irm | iex."""
+    raw = (REPO_ROOT / "install.ps1").read_bytes()
+    assert not raw.startswith(b"\xef\xbb\xbf"), "install.ps1 must not have a UTF-8 BOM"
+    non_ascii = sorted({c for c in raw.decode("utf-8", "replace") if ord(c) > 0x7F})
+    assert not non_ascii, f"install.ps1 must be pure ASCII, found: {non_ascii}"
+
+

@@ -1,4 +1,4 @@
-﻿# Splitch Universal Installer & Updater for Windows (PowerShell)
+# Splitch Universal Installer & Updater for Windows (PowerShell)
 #
 # Install or update in one command:
 #   irm https://raw.githubusercontent.com/RaveAgainstTheMachine/splitch/main/install.ps1 | iex
@@ -167,7 +167,7 @@ if (Get-Command nvidia-smi -ErrorAction SilentlyContinue) {
     $Gpu = (& nvidia-smi --query-gpu=name --format=csv,noheader 2>$null | Select-Object -First 1)
     if ($Gpu) { $HwSummary = "NVIDIA CUDA ($($Gpu.Trim()))" }
 }
-Write-Step "Installing / Updating Splitch on Windows — $HwSummary"
+Write-Step "Installing / Updating Splitch on Windows - $HwSummary"
 
 function Assert-Sha256Match([string]$FilePath, [string]$ExpectedHash, [string]$Label) {
     if (-not $ExpectedHash) {
@@ -240,7 +240,7 @@ if ($Local) {
     }
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $AppDir) | Out-Null
     if (Test-Path (Join-Path $AppDir ".git")) {
-        Write-Step "Existing installation found — updating ($TargetBranch)..."
+        Write-Step "Existing installation found - updating ($TargetBranch)..."
         $CurOrigin = (& git -C $AppDir remote get-url origin 2>$null)
         if (-not $CurOrigin) {
             & git -C $AppDir remote add origin $RepoUrl
@@ -411,11 +411,11 @@ if ($TargetEngine -eq "none") {
         & $VenvPython -m backend.cli engine update --backend $TargetBackend --bin-dir $BinDir
     } elseif (-not (Get-Command llama-server -ErrorAction SilentlyContinue) -and -not (Get-Command ollama -ErrorAction SilentlyContinue)) {
         if ($SacEnabled) {
-            Write-Warn "Windows 11 Smart App Control is enabled — skipping unsigned upstream llama-server.exe download."
+            Write-Warn "Windows 11 Smart App Control is enabled - skipping unsigned upstream llama-server.exe download."
             Write-Warn "Install Authenticode-signed Ollama:  winget install Ollama.Ollama"
             Write-Warn "Or run Splitch inside WSL2 (full NVIDIA CUDA, bypasses Smart App Control):  curl -fsSL https://raw.githubusercontent.com/RaveAgainstTheMachine/splitch/main/install.sh | sh"
         } else {
-            Write-Step "No local inference engine found — installing managed llama.cpp (backend=$TargetBackend)..."
+            Write-Step "No local inference engine found - installing managed llama.cpp (backend=$TargetBackend)..."
             & $VenvPython -m backend.cli engine install llama.cpp --backend $TargetBackend --bin-dir $BinDir
         }
     } else {

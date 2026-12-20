@@ -3,6 +3,11 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.53.1] - 2026-12-20
+
+### Windows PowerShell 5.1 Installer Parse Fix
+- **BOM-Free Pure-ASCII `install.ps1` (`install.ps1`, `scripts/preflight.sh`, `.github/workflows/ci.yml`, `tests/test_installer.py`):** Stripped the leading UTF-8 BOM (`U+FEFF`) and replaced non-ASCII em-dashes (`—`) with ASCII `-` so `irm ... | iex` parses cleanly under Windows PowerShell 5.1 without the `"The ampersand (&) character is not allowed"` cascade. Enforced BOM-free pure-ASCII invariants in `preflight.sh`, `tests/test_installer.py`, and Windows PowerShell 5.1 AST parsing in GitHub Actions `windows-latest` CI.
+
 ## [0.53.0] - 2026-12-16
 
 ### UI/UX Precision, Components Separation, Settings Unification & Docs Sync

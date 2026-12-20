@@ -233,6 +233,28 @@ sh -n scripts/preflight.sh
 sh -n scripts/bump-version.sh
 sh -n scripts/sync-wiki.sh
 echo "  ✓ install.sh, scripts/preflight.sh, scripts/bump-version.sh, and scripts/sync-wiki.sh syntax valid"
+python3 - <<'PY'
+# install.ps1 must stay BOM-free and pure ASCII: Windows PowerShell 5.1's
+# parser does not treat a UTF-8 BOM (U+FEFF) as whitespace, so a BOM glues to
+# the first-line '#' comment and the whole script fails to parse (the
+# "The ampersand (&) character is not allowed" cascade). Non-ASCII literals
+# are likewise unsafe under 5.1's ANSI codepage fallback when piped via iex.
+import sys
+from pathlib import Path
+
+ps1 = Path("install.ps1").read_bytes()
+problems = []
+if ps1.startswith(b"\xef\xbb\xbf"):
+    problems.append("UTF-8 BOM (EF BB BF) present at byte 0")
+# Report distinct non-ASCII characters (decoded as UTF-8) for a clear message.
+non_ascii = sorted({c for c in ps1.decode("utf-8", "replace") if ord(c) > 0x7F})
+if non_ascii:
+    problems.append("non-ASCII characters: " + ", ".join(f"{c!r} (U+{ord(c):04X})" for c in non_ascii))
+if problems:
+    print(f"[preflight] ERROR: install.ps1 must be BOM-free pure ASCII -> {problems}", file=sys.stderr)
+    raise SystemExit(1)
+print("  ✓ install.ps1 is BOM-free pure ASCII (PowerShell 5.1 iex-safe)")
+PY
 
 echo "[preflight 3/6] Enforcing anti-internal-mock gate on tests/..."
 python3 - <<'PY'
