@@ -227,13 +227,13 @@ def render_markdown(report: dict[str, Any]) -> str:
     cold_vals: list[float] = []
     warm_vals: list[float] = []
     for r in report.get("results") or []:
-        c_ms = f"{r['cold_ttft_ms']:.1f} ms" if r.get("cold_ttft_ms") is not None else "—"
-        s_ms = f"{r['save_ms']:.1f} ms" if r.get("save_ms") is not None else "—"
-        sz = f"{r['size_mb']:.2f}" if r.get("size_mb") is not None else "—"
-        re_ms = f"{r['restore_ms']:.1f} ms" if r.get("restore_ms") is not None else "—"
-        w_ms = f"{r['warm_ttft_ms']:.1f} ms" if r.get("warm_ttft_ms") is not None else "—"
-        sp = f"{r['speedup_x']:.2f}x" if r.get("speedup_x") is not None else "—"
-        br = f"{r['branch_ttft_ms']:.1f} ms" if r.get("branch_ttft_ms") is not None else "—"
+        c_ms = f"{r['cold_ttft_ms']:.1f} ms" if r.get("cold_ttft_ms") is not None else "-"
+        s_ms = f"{r['save_ms']:.1f} ms" if r.get("save_ms") is not None else "-"
+        sz = f"{r['size_mb']:.2f}" if r.get("size_mb") is not None else "-"
+        re_ms = f"{r['restore_ms']:.1f} ms" if r.get("restore_ms") is not None else "-"
+        w_ms = f"{r['warm_ttft_ms']:.1f} ms" if r.get("warm_ttft_ms") is not None else "-"
+        sp = f"{r['speedup_x']:.2f}x" if r.get("speedup_x") is not None else "-"
+        br = f"{r['branch_ttft_ms']:.1f} ms" if r.get("branch_ttft_ms") is not None else "-"
         lines.append(
             f"| {r['context_tokens']} | {c_ms} | {s_ms} | {sz} | {re_ms} | {w_ms} | {sp} | {br} | {'OK' if r.get('ok') else 'FAIL'} |"
         )

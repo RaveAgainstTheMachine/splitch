@@ -369,17 +369,17 @@ def render_markdown(report: dict[str, Any]) -> str:
         for n in report["nodes"]:
             lines.append(
                 f"| `{n.get('node_id')}` | {n.get('role')} | {'yes' if n.get('online') else 'no'} | "
-                f"{n.get('gpu_name') or '—'} | {n.get('vram_total_mb') or 0:.0f} | `{n.get('engine') or '—'}` |"
+                f"{n.get('gpu_name') or '-'} | {n.get('vram_total_mb') or 0:.0f} | `{n.get('engine') or '-'}` |"
             )
         lines.append("")
 
     lines.append("| Strategy | Alias | OK | Avg TTFT | Avg Speed | Tool Eval | JSON Eval |")
     lines.append("| :--- | :---: | :---: | ---: | ---: | :---: | :---: |")
     for s in report.get("strategies") or []:
-        ttft = f"{s['avg_ttft_ms']:.1f} ms" if s.get("avg_ttft_ms") is not None else "—"
-        tps = f"{s['avg_tok_s']:.2f} tok/s" if s.get("avg_tok_s") is not None else "—"
-        tool_s = "PASS" if s.get("tool_eval_passed") else ("FAIL" if s.get("tool_eval_passed") is False else "—")
-        json_s = "PASS" if s.get("json_eval_passed") else ("FAIL" if s.get("json_eval_passed") is False else "—")
+        ttft = f"{s['avg_ttft_ms']:.1f} ms" if s.get("avg_ttft_ms") is not None else "-"
+        tps = f"{s['avg_tok_s']:.2f} tok/s" if s.get("avg_tok_s") is not None else "-"
+        tool_s = "PASS" if s.get("tool_eval_passed") else ("FAIL" if s.get("tool_eval_passed") is False else "-")
+        json_s = "PASS" if s.get("json_eval_passed") else ("FAIL" if s.get("json_eval_passed") is False else "-")
         lines.append(
             f"| **{s['strategy']}** | `{s['alias']}` | {s['ok_count']}/{s['total_count']} | "
             f"{ttft} | {tps} | {tool_s} | {json_s} |"
@@ -390,7 +390,7 @@ def render_markdown(report: dict[str, Any]) -> str:
             [
                 "",
                 "### Gaming-Mode Yield & Recovery",
-                f"- Yield toggle: `{gy.get('yield_toggle_ms')} ms` → node `{gy.get('yielded_node') or '—'}` (TTFT `{gy.get('yielded_ttft_ms')} ms`)",
+                f"- Yield toggle: `{gy.get('yield_toggle_ms')} ms` -> node `{gy.get('yielded_node') or '-'}` (TTFT `{gy.get('yielded_ttft_ms')} ms`)",
                 f"- Recover toggle: `{gy.get('recover_toggle_ms')} ms`",
             ]
         )
