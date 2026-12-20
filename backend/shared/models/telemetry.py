@@ -142,6 +142,14 @@ class NodeRegisterRequest(BaseModel):
     engine_url: str
     media_url: str = ""
     storage_path: str = ""
+    csr_pem: str = ""
+
+
+class NodeRegisterResponse(NodeStatus):
+    """Returned only by POST /api/nodes so CA-signed certs are never stored in ClusterState."""
+
+    agent_cert_pem: str | None = None
+    ca_bundle_pem: str | None = None
 
 
 class NodeUpdateRequest(BaseModel):

@@ -121,11 +121,13 @@ from backend.shared.models import (
     EngineRuntimeConfig,
     ModelActionRequest,
     NodeRegisterRequest,
+    NodeRegisterResponse,
     NodeStatus,
     NodeUpdateRequest,
     NodeUpdateRunResult,
     RotateAgentKeysResponse,
     RotateKeyResponse,
+    RotateTlsRequest,
     RotateTlsResponse,
     SecurityAuditReport,
     StorageCleanResponse,
@@ -792,14 +794,19 @@ async def rotate_agent_keys_endpoint() -> RotateAgentKeysResponse:
 
 
 @app.post("/api/auth/rotate-tls", response_model=RotateTlsResponse)
-async def rotate_tls_cert_endpoint() -> RotateTlsResponse:
+async def rotate_tls_cert_endpoint(req: RotateTlsRequest | None = None) -> RotateTlsResponse:
     from backend.shared.tls import ensure_tls_cert, inspect_certificate
 
+    rotate_ca = bool(req.rotate_ca) if req is not None else False
     try:
-        cert, key, _ = await asyncio.to_thread(ensure_tls_cert, force=True)
+        cert, key, _ = await asyncio.to_thread(
+            ensure_tls_cert, force=True, rotate_ca=rotate_ca
+        )
         info = await asyncio.to_thread(inspect_certificate, cert)
     except (OSError, RuntimeError, ValueError) as exc:
         raise HTTPException(status_code=500, detail=f"TLS certificate generation failed: {exc}") from exc
+    if rotate_ca:
+        await cluster.reload_http_clients()
     return RotateTlsResponse(
         certfile=str(cert),
         keyfile=str(key),
@@ -1271,8 +1278,10 @@ async def join_existing_cluster(
     return result
 
 
-@app.post("/api/nodes", response_model=NodeStatus)
-async def register_node(req: NodeRegisterRequest, request: Request, response: Response) -> NodeStatus:
+@app.post("/api/nodes", response_model=NodeRegisterResponse)
+async def register_node(
+    req: NodeRegisterRequest, request: Request, response: Response
+) -> NodeRegisterResponse:
     if _auth_enabled() and not _is_request_authenticated(request):
         jtok = request.headers.get("x-splitch-join-token", "")
         if not join_tokens.validate_and_consume(jtok):
@@ -1291,9 +1300,27 @@ async def register_node(req: NodeRegisterRequest, request: Request, response: Re
     req.agent_url = await _validate_node_url(req.agent_url, "agent_url")
     req.engine_url = await _validate_node_url(req.engine_url, "engine_url")
     req.media_url = await _validate_node_url(req.media_url, "media_url", allow_empty=True)
+
+    agent_cert_pem: str | None = None
+    ca_bundle_pem: str | None = None
+    if req.csr_pem.strip():
+        from backend.shared.tls import sign_agent_csr
+
+        try:
+            agent_cert_pem, ca_bundle_pem, _ = await asyncio.to_thread(
+                sign_agent_csr, req.csr_pem
+            )
+        except (ValueError, TypeError, OSError) as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid agent CSR: {exc}") from exc
+
     if cluster.router_public_key_compact:
         response.headers["X-Splitch-Router-Public-Key"] = cluster.router_public_key_compact
-    return await cluster.register_node(req)
+    node = await cluster.register_node(req)
+    return NodeRegisterResponse(
+        **node.model_dump(),
+        agent_cert_pem=agent_cert_pem,
+        ca_bundle_pem=ca_bundle_pem,
+    )
 
 
 @app.patch("/api/nodes/{node_id}", response_model=NodeStatus)

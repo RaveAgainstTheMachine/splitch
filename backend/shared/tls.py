@@ -1,16 +1,21 @@
 """
-Splitch Native TLS / HTTPS & Let's Encrypt Certificate Manager.
+Splitch Native TLS / HTTPS, Cluster Root CA & Let's Encrypt Certificate Manager.
 
-Supports three TLS modes with zero extra Python runtime dependencies:
-  1. Direct HTTPS with auto-generated SAN self-signed ECDSA P-256 certificates (`splitch tls init`)
-  2. Direct HTTPS with custom / enterprise CA or Let's Encrypt certificates (`--ssl-certfile/--ssl-keyfile`
-     or `splitch tls letsencrypt <domain>`)
-  3. External HTTPS reverse proxy termination (Nginx, NPM, Caddy, Apache, HAProxy, Traefik)
+Uses pure-Python `cryptography.x509` (ECDSA P-256) with zero `openssl` CLI dependency,
+working identically across Linux, macOS, and Windows:
+  1. Router-as-Cluster-CA (`cluster-ca.pem` + `0600 cluster-ca.key`) signing both the
+     router leaf cert (`router.crt`) and every enrolled worker node's CSR (`agent.crt`).
+  2. Standalone self-signed ECDSA P-256 certificates (`splitch tls init`) for pre-join
+     nodes or single-node setups.
+  3. Custom / enterprise CA or Let's Encrypt certificates (`--ssl-certfile/--ssl-keyfile`
+     or `splitch tls letsencrypt <domain>`).
+  4. External HTTPS reverse proxy termination (`--behind-proxy`).
 """
 
 from __future__ import annotations
 
 import contextlib
+import datetime
 import ipaddress
 import os
 import re
@@ -18,9 +23,13 @@ import shutil
 import socket
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
+
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 from backend.router.config import default_data_root
 
@@ -28,6 +37,8 @@ DOMAIN_RE = re.compile(
     r"^(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$",
     re.IGNORECASE,
 )
+SAFE_DNS_RE = re.compile(r"^[a-z0-9](?:[a-z0-9._-]{0,251}[a-z0-9])?$", re.IGNORECASE)
+MAX_CSR_SANS = 12
 
 
 def default_certs_dir() -> Path:
@@ -37,7 +48,7 @@ def default_certs_dir() -> Path:
 def _guess_lan_ip() -> str | None:
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-            s.connect(("1.1.1.1", 80))
+            s.connect(("192.0.2.1", 80))
             ip = str(s.getsockname()[0])
             if ip and not ip.startswith("127."):
                 return ip
@@ -52,34 +63,25 @@ def _chmod_private(path: Path) -> None:
             path.chmod(0o600)
 
 
-def generate_self_signed_cert(
-    *,
-    cert_path: Path | None = None,
-    key_path: Path | None = None,
-    domains: list[str] | None = None,
-    ips: list[str] | None = None,
-    days: int = 825,
-    force: bool = False,
-) -> tuple[Path, Path]:
-    """Generate a modern ECDSA P-256 self-signed X.509 certificate with full SANs."""
-    openssl = shutil.which("openssl")
-    if not openssl:
-        raise RuntimeError(
-            "openssl binary not found on PATH; install OpenSSL or supply --ssl-certfile/--ssl-keyfile"
-        )
-
-    certs_dir = default_certs_dir()
-    certs_dir.mkdir(parents=True, exist_ok=True)
+def _chmod_public(path: Path) -> None:
     if sys.platform != "win32":
         with contextlib.suppress(OSError):
-            certs_dir.chmod(0o700)
+            path.chmod(0o644)
 
-    cert_file = (cert_path or (certs_dir / "splitch-selfsigned.crt")).expanduser().resolve()
-    key_file = (key_path or (certs_dir / "splitch-selfsigned.key")).expanduser().resolve()
-    if cert_file.exists() and key_file.exists() and not force:
-        _chmod_private(key_file)
-        return cert_file, key_file
 
+def _ensure_certs_dir(certs_dir: Path | None = None) -> Path:
+    d = (certs_dir or default_certs_dir()).expanduser().resolve()
+    d.mkdir(parents=True, exist_ok=True)
+    if sys.platform != "win32":
+        with contextlib.suppress(OSError):
+            d.chmod(0o700)
+    return d
+
+
+def _collect_san_names(
+    domains: list[str] | None = None,
+    ips: list[str] | None = None,
+) -> tuple[str, list[x509.GeneralName]]:
     dns_entries: list[str] = ["localhost"]
     hostname = socket.gethostname().strip()
     if hostname and hostname not in dns_entries:
@@ -89,6 +91,8 @@ def generate_self_signed_cert(
     for d in domains or []:
         cleaned = d.strip()
         if cleaned and cleaned not in dns_entries:
+            if re.search(r"[\r\n,=]", cleaned):
+                raise ValueError(f"Invalid DNS SAN entry: {cleaned!r}")
             dns_entries.append(cleaned)
 
     ip_entries: list[str] = ["127.0.0.1", "::1"]
@@ -99,86 +103,373 @@ def generate_self_signed_cert(
         cleaned_ip = raw_ip.strip()
         if not cleaned_ip:
             continue
-        # Validate IP syntax strictly so openssl config cannot be injected
         ipaddress.ip_address(cleaned_ip)
         if cleaned_ip not in ip_entries:
             ip_entries.append(cleaned_ip)
 
-    san_lines: list[str] = []
-    for idx, d in enumerate(dns_entries, 1):
-        if re.search(r"[\r\n,=]", d):
-            raise ValueError(f"Invalid DNS SAN entry: {d!r}")
-        san_lines.append(f"DNS.{idx} = {d}")
-    for idx, ip in enumerate(ip_entries, 1):
-        san_lines.append(f"IP.{idx} = {ip}")
-
+    san_list: list[x509.GeneralName] = [x509.DNSName(d) for d in dns_entries]
+    san_list.extend(x509.IPAddress(ipaddress.ip_address(ip)) for ip in ip_entries)
     cn = (domains[0].strip() if domains else (lan_ip or hostname or "localhost"))[:64]
-    cnf_text = "\n".join(
+    return cn, san_list
+
+
+def _write_key_and_cert(
+    key_path: Path,
+    key_obj: ec.EllipticCurvePrivateKey,
+    cert_path: Path,
+    cert_obj: x509.Certificate,
+) -> None:
+    key_path.parent.mkdir(parents=True, exist_ok=True)
+    cert_path.parent.mkdir(parents=True, exist_ok=True)
+    key_bytes = key_obj.private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.NoEncryption(),
+    )
+    cert_bytes = cert_obj.public_bytes(serialization.Encoding.PEM)
+    key_path.write_bytes(key_bytes)
+    cert_path.write_bytes(cert_bytes)
+    _chmod_private(key_path)
+    _chmod_public(cert_path)
+
+
+def _load_key_and_cert(
+    key_path: Path, cert_path: Path
+) -> tuple[ec.EllipticCurvePrivateKey, x509.Certificate]:
+    priv = serialization.load_pem_private_key(key_path.read_bytes(), password=None)
+    if not isinstance(priv, ec.EllipticCurvePrivateKey):
+        raise TypeError(f"Expected ECDSA private key in {key_path}")
+    cert = x509.load_pem_x509_certificate(cert_path.read_bytes())
+    return priv, cert
+
+
+def _utc_now() -> datetime.datetime:
+    return datetime.datetime.now(datetime.UTC)
+
+
+def ensure_cluster_ca(
+    certs_dir: Path | None = None,
+    *,
+    days: int = 3650,
+    force: bool = False,
+) -> tuple[Path, Path, bool]:
+    """Ensure a real ECDSA P-256 Cluster Root CA (`cluster-ca.pem` + `0600 cluster-ca.key`) exists."""
+    d = _ensure_certs_dir(certs_dir)
+    ca_cert_path = d / "cluster-ca.pem"
+    ca_key_path = d / "cluster-ca.key"
+
+    if ca_cert_path.is_file() and ca_key_path.is_file() and not force:
+        with contextlib.suppress(ValueError, TypeError, OSError):
+            _, existing_cert = _load_key_and_cert(ca_key_path, ca_cert_path)
+            bc = existing_cert.extensions.get_extension_for_class(x509.BasicConstraints).value
+            if bc.ca:
+                _chmod_private(ca_key_path)
+                return ca_cert_path, ca_key_path, False
+
+    # Preserve legacy self-signed cert bundle if present without a CA private key.
+    if ca_cert_path.is_file() and not ca_key_path.is_file():
+        legacy_backup = d / "cluster-ca.legacy.pem"
+        with contextlib.suppress(OSError):
+            shutil.copy2(ca_cert_path, legacy_backup)
+
+    ca_key = ec.generate_private_key(ec.SECP256R1())
+    now = _utc_now()
+    subject = issuer = x509.Name(
         [
-            "[req]",
-            "default_bits = 2048",
-            "prompt = no",
-            "default_md = sha256",
-            "x509_extensions = v3_req",
-            "distinguished_name = dn",
-            "",
-            "[dn]",
-            f"CN = {cn}",
-            "O = Splitch Local AI",
-            "",
-            "[v3_req]",
-            "basicConstraints = CA:FALSE",
-            "keyUsage = critical, digitalSignature, keyEncipherment",
-            "extendedKeyUsage = serverAuth",
-            "subjectAltName = @alt_names",
-            "",
-            "[alt_names]",
-            *san_lines,
-            "",
+            x509.NameAttribute(NameOID.COMMON_NAME, "Splitch Cluster Root CA"),
+            x509.NameAttribute(NameOID.ORGANIZATION_NAME, "Splitch Local AI"),
         ]
     )
-
-    cert_file.parent.mkdir(parents=True, exist_ok=True)
-    key_file.parent.mkdir(parents=True, exist_ok=True)
-
-    with tempfile.NamedTemporaryFile("w", suffix=".cnf", delete=False, encoding="utf-8") as tf:
-        tf.write(cnf_text)
-        cnf_path = Path(tf.name)
-
-    try:
-        proc = subprocess.run(
-            [
-                openssl,
-                "req",
-                "-x509",
-                "-nodes",
-                "-newkey",
-                "ec",
-                "-pkeyopt",
-                "ec_paramgen_curve:prime256v1",
-                "-keyout",
-                str(key_file),
-                "-out",
-                str(cert_file),
-                "-days",
-                str(max(1, min(days, 3650))),
-                "-config",
-                str(cnf_path),
-            ],
-            capture_output=True,
-            text=True,
-            timeout=30.0,
-            check=False,
+    ca_cert = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(issuer)
+        .public_key(ca_key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(minutes=5))
+        .not_valid_after(now + datetime.timedelta(days=max(1, min(days, 3650))))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+        .add_extension(
+            x509.KeyUsage(
+                digital_signature=True,
+                content_commitment=False,
+                key_encipherment=False,
+                data_encipherment=False,
+                key_agreement=False,
+                key_cert_sign=True,
+                crl_sign=True,
+                encipher_only=False,
+                decipher_only=False,
+            ),
+            critical=True,
         )
-        if proc.returncode != 0:
-            raise RuntimeError(f"openssl failed: {proc.stderr.strip() or proc.stdout.strip()}")
-    finally:
-        cnf_path.unlink(missing_ok=True)
+        .add_extension(
+            x509.SubjectKeyIdentifier.from_public_key(ca_key.public_key()),
+            critical=False,
+        )
+        .sign(ca_key, hashes.SHA256())
+    )
+    _write_key_and_cert(ca_key_path, ca_key, ca_cert_path, ca_cert)
+    return ca_cert_path, ca_key_path, True
 
-    _chmod_private(key_file)
-    if sys.platform != "win32":
-        with contextlib.suppress(OSError):
-            cert_file.chmod(0o644)
+
+def _sign_leaf_cert(
+    *,
+    ca_key: ec.EllipticCurvePrivateKey,
+    ca_cert: x509.Certificate,
+    subject_cn: str,
+    public_key: Any,
+    san_list: list[x509.GeneralName],
+    days: int = 825,
+) -> x509.Certificate:
+    now = _utc_now()
+    subject = x509.Name(
+        [
+            x509.NameAttribute(NameOID.COMMON_NAME, subject_cn[:64]),
+            x509.NameAttribute(NameOID.ORGANIZATION_NAME, "Splitch Local AI"),
+        ]
+    )
+    builder = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(ca_cert.subject)
+        .public_key(public_key)
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(minutes=5))
+        .not_valid_after(now + datetime.timedelta(days=max(1, min(days, 3650))))
+        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+        .add_extension(
+            x509.KeyUsage(
+                digital_signature=True,
+                content_commitment=False,
+                key_encipherment=True,
+                data_encipherment=False,
+                key_agreement=False,
+                key_cert_sign=False,
+                crl_sign=False,
+                encipher_only=False,
+                decipher_only=False,
+            ),
+            critical=True,
+        )
+        .add_extension(
+            x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]),
+            critical=False,
+        )
+        .add_extension(x509.SubjectAlternativeName(san_list), critical=False)
+        .add_extension(
+            x509.SubjectKeyIdentifier.from_public_key(public_key),
+            critical=False,
+        )
+    )
+    with contextlib.suppress(x509.ExtensionNotFound):
+        ski = ca_cert.extensions.get_extension_for_class(x509.SubjectKeyIdentifier).value
+        builder = builder.add_extension(
+            x509.AuthorityKeyIdentifier.from_issuer_subject_key_identifier(ski),
+            critical=False,
+        )
+    return builder.sign(ca_key, hashes.SHA256())
+
+
+def ensure_router_cert(
+    certs_dir: Path | None = None,
+    *,
+    domains: list[str] | None = None,
+    ips: list[str] | None = None,
+    days: int = 825,
+    force: bool = False,
+) -> tuple[Path, Path, bool]:
+    """Ensure Cluster Root CA exists and sign the router HTTPS leaf cert (`router.crt` + `router.key`)."""
+    d = _ensure_certs_dir(certs_dir)
+    ca_cert_path, ca_key_path, ca_created = ensure_cluster_ca(d)
+    router_cert_path = d / "router.crt"
+    router_key_path = d / "router.key"
+
+    if router_cert_path.is_file() and router_key_path.is_file() and not force and not ca_created:
+        _chmod_private(router_key_path)
+        return router_cert_path, router_key_path, False
+
+    ca_key, ca_cert = _load_key_and_cert(ca_key_path, ca_cert_path)
+    cn, san_list = _collect_san_names(domains=domains, ips=ips)
+    router_key = ec.generate_private_key(ec.SECP256R1())
+    router_cert = _sign_leaf_cert(
+        ca_key=ca_key,
+        ca_cert=ca_cert,
+        subject_cn=cn,
+        public_key=router_key.public_key(),
+        san_list=san_list,
+        days=days,
+    )
+    _write_key_and_cert(router_key_path, router_key, router_cert_path, router_cert)
+    return router_cert_path, router_key_path, True
+
+
+def generate_agent_csr(
+    key_path: Path | None = None,
+    *,
+    node_id: str = "",
+    domains: list[str] | None = None,
+    ips: list[str] | None = None,
+) -> tuple[Path, str]:
+    """Generate/reuse worker ECDSA P-256 `agent.key` (0600, stays local) and return `(key_path, csr_pem)`."""
+    d = _ensure_certs_dir(key_path.parent if key_path else None)
+    eff_key_path = (key_path or (d / "agent.key")).expanduser().resolve()
+    if eff_key_path.is_file():
+        loaded = serialization.load_pem_private_key(eff_key_path.read_bytes(), password=None)
+        if not isinstance(loaded, ec.EllipticCurvePrivateKey):
+            agent_key = ec.generate_private_key(ec.SECP256R1())
+        else:
+            agent_key = loaded
+    else:
+        agent_key = ec.generate_private_key(ec.SECP256R1())
+        eff_key_path.write_bytes(
+            agent_key.private_bytes(
+                encoding=serialization.Encoding.PEM,
+                format=serialization.PrivateFormat.PKCS8,
+                encryption_algorithm=serialization.NoEncryption(),
+            )
+        )
+        _chmod_private(eff_key_path)
+
+    cn_default, san_list = _collect_san_names(domains=domains, ips=ips)
+    cn = (node_id.strip() or cn_default)[:64]
+    csr = (
+        x509.CertificateSigningRequestBuilder()
+        .subject_name(
+            x509.Name(
+                [
+                    x509.NameAttribute(NameOID.COMMON_NAME, cn),
+                    x509.NameAttribute(NameOID.ORGANIZATION_NAME, "Splitch Local AI"),
+                ]
+            )
+        )
+        .add_extension(x509.SubjectAlternativeName(san_list), critical=False)
+        .sign(agent_key, hashes.SHA256())
+    )
+    return eff_key_path, csr.public_bytes(serialization.Encoding.PEM).decode("utf-8")
+
+
+def _sanitize_csr_sans(csr: x509.CertificateSigningRequest) -> list[x509.GeneralName]:
+    san_list: list[x509.GeneralName] = []
+    try:
+        ext = csr.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+    except x509.ExtensionNotFound:
+        return [x509.DNSName("localhost"), x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]
+
+    for name in ext:
+        if len(san_list) >= MAX_CSR_SANS:
+            break
+        if isinstance(name, x509.DNSName):
+            val = name.value.strip()
+            if not val or "*" in val or not SAFE_DNS_RE.fullmatch(val):
+                raise ValueError(f"Rejected invalid or wildcard DNS SAN in CSR: {val!r}")
+            san_list.append(x509.DNSName(val))
+        elif isinstance(name, x509.IPAddress):
+            san_list.append(x509.IPAddress(name.value))
+        else:
+            raise TypeError(f"Unsupported SAN type in CSR: {type(name).__name__}")
+    if not san_list:
+        raise ValueError("CSR must contain at least one valid DNS or IP SAN")
+    return san_list
+
+
+def sign_agent_csr(
+    csr_pem: str,
+    *,
+    certs_dir: Path | None = None,
+    days: int = 825,
+) -> tuple[str, str, str]:
+    """Validate a worker PKCS#10 CSR and sign it with the Cluster Root CA.
+
+    Returns `(agent_cert_pem, ca_bundle_pem, not_after_iso)`.
+    """
+    raw = csr_pem.strip().encode("utf-8")
+    if not raw:
+        raise ValueError("Empty CSR PEM")
+    csr = x509.load_pem_x509_csr(raw)
+    if not csr.is_signature_valid:
+        raise ValueError("CSR signature verification failed")
+
+    san_list = _sanitize_csr_sans(csr)
+    cn = "splitch-agent"
+    for attr in csr.subject.get_attributes_for_oid(NameOID.COMMON_NAME):
+        cand = str(attr.value).strip()
+        if cand and not re.search(r"[\r\n]", cand):
+            cn = cand[:64]
+            break
+
+    ca_cert_path, ca_key_path, _ = ensure_cluster_ca(certs_dir)
+    ca_key, ca_cert = _load_key_and_cert(ca_key_path, ca_cert_path)
+    leaf = _sign_leaf_cert(
+        ca_key=ca_key,
+        ca_cert=ca_cert,
+        subject_cn=cn,
+        public_key=csr.public_key(),
+        san_list=san_list,
+        days=days,
+    )
+    cert_pem = leaf.public_bytes(serialization.Encoding.PEM).decode("utf-8")
+    ca_pem = ca_cert_path.read_text(encoding="utf-8")
+    return cert_pem, ca_pem, leaf.not_valid_after_utc.isoformat()
+
+
+def generate_self_signed_cert(
+    *,
+    cert_path: Path | None = None,
+    key_path: Path | None = None,
+    domains: list[str] | None = None,
+    ips: list[str] | None = None,
+    days: int = 825,
+    force: bool = False,
+) -> tuple[Path, Path]:
+    """Generate a pure-Python ECDSA P-256 self-signed X.509 certificate with full SANs."""
+    certs_dir = _ensure_certs_dir()
+    cert_file = (cert_path or (certs_dir / "splitch-selfsigned.crt")).expanduser().resolve()
+    key_file = (key_path or (certs_dir / "splitch-selfsigned.key")).expanduser().resolve()
+    if cert_file.exists() and key_file.exists() and not force:
+        _chmod_private(key_file)
+        return cert_file, key_file
+
+    cn, san_list = _collect_san_names(domains=domains, ips=ips)
+    priv = ec.generate_private_key(ec.SECP256R1())
+    now = _utc_now()
+    subject = issuer = x509.Name(
+        [
+            x509.NameAttribute(NameOID.COMMON_NAME, cn),
+            x509.NameAttribute(NameOID.ORGANIZATION_NAME, "Splitch Local AI"),
+        ]
+    )
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(issuer)
+        .public_key(priv.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(minutes=5))
+        .not_valid_after(now + datetime.timedelta(days=max(1, min(days, 3650))))
+        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+        .add_extension(
+            x509.KeyUsage(
+                digital_signature=True,
+                content_commitment=False,
+                key_encipherment=True,
+                data_encipherment=False,
+                key_agreement=False,
+                key_cert_sign=False,
+                crl_sign=False,
+                encipher_only=False,
+                decipher_only=False,
+            ),
+            critical=True,
+        )
+        .add_extension(
+            x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]),
+            critical=False,
+        )
+        .add_extension(x509.SubjectAlternativeName(san_list), critical=False)
+        .sign(priv, hashes.SHA256())
+    )
+    _write_key_and_cert(key_file, priv, cert_file, cert)
     return cert_file, key_file
 
 
@@ -272,46 +563,28 @@ def issue_letsencrypt_cert(
 
 
 def inspect_certificate(cert_path: Path) -> dict[str, Any]:
-    """Return parsed X.509 certificate metadata via openssl."""
+    """Return parsed X.509 certificate metadata via pure-Python `cryptography.x509`."""
     if not cert_path.is_file():
         return {"exists": False, "path": str(cert_path)}
-    openssl = shutil.which("openssl")
     info: dict[str, Any] = {"exists": True, "path": str(cert_path)}
-    if not openssl:
+    try:
+        cert = x509.load_pem_x509_certificate(cert_path.read_bytes())
+    except (OSError, ValueError) as exc:
+        info["error"] = str(exc)
         return info
-    proc = subprocess.run(
-        [
-            openssl,
-            "x509",
-            "-in",
-            str(cert_path),
-            "-noout",
-            "-subject",
-            "-issuer",
-            "-dates",
-            "-ext",
-            "subjectAltName",
-        ],
-        capture_output=True,
-        text=True,
-        timeout=5.0,
-        check=False,
-    )
-    if proc.returncode != 0:
-        info["error"] = proc.stderr.strip()
-        return info
-    lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
-    for ln in lines:
-        if ln.startswith("subject="):
-            info["subject"] = ln.removeprefix("subject=").strip()
-        elif ln.startswith("issuer="):
-            info["issuer"] = ln.removeprefix("issuer=").strip()
-        elif ln.startswith("notBefore="):
-            info["not_before"] = ln.removeprefix("notBefore=").strip()
-        elif ln.startswith("notAfter="):
-            info["not_after"] = ln.removeprefix("notAfter=").strip()
-        elif "DNS:" in ln or "IP Address:" in ln:
-            info["san"] = ln
+    info["subject"] = cert.subject.rfc4514_string()
+    info["issuer"] = cert.issuer.rfc4514_string()
+    info["not_before"] = cert.not_valid_before_utc.isoformat()
+    info["not_after"] = cert.not_valid_after_utc.isoformat()
+    with contextlib.suppress(x509.ExtensionNotFound):
+        bc = cert.extensions.get_extension_for_class(x509.BasicConstraints).value
+        info["is_ca"] = bool(bc.ca)
+    with contextlib.suppress(x509.ExtensionNotFound):
+        san = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+        parts = [f"DNS:{d}" for d in san.get_values_for_type(x509.DNSName)]
+        parts.extend(f"IP Address:{ip}" for ip in san.get_values_for_type(x509.IPAddress))
+        if parts:
+            info["san"] = ", ".join(parts)
     return info
 
 
@@ -322,6 +595,7 @@ def resolve_tls_files(
     letsencrypt_domain: str | None = None,
     self_signed: bool = True,
     behind_proxy: bool = False,
+    role: Literal["router", "agent"] = "router",
 ) -> tuple[str | None, str | None]:
     """Resolve effective `(ssl_certfile, ssl_keyfile)` from CLI flags, env vars, or defaults."""
     eff_cert = (certfile or os.getenv("SPLITCH_TLS_CERT", "")).strip()
@@ -351,8 +625,19 @@ def resolve_tls_files(
     if behind_proxy or env_proxy:
         return None, None
 
+    if role == "agent":
+        certs_dir = default_certs_dir()
+        agent_cert = certs_dir / "agent.crt"
+        agent_key = certs_dir / "agent.key"
+        if agent_cert.is_file() and agent_key.is_file():
+            _chmod_private(agent_key)
+            return str(agent_cert), str(agent_key)
+
     env_self = os.getenv("SPLITCH_TLS_SELF_SIGNED", "").strip().lower() in ("1", "true", "yes")
     if self_signed or env_self:
+        if role == "router":
+            cp, kp, _ = ensure_router_cert()
+            return str(cp), str(kp)
         cp, kp = generate_self_signed_cert()
         return str(cp), str(kp)
 
@@ -362,11 +647,9 @@ def resolve_tls_files(
 def ensure_tls_cert(
     *,
     force: bool = False,
+    rotate_ca: bool = False,
 ) -> tuple[Path, Path, bool]:
-    """Ensure a self-signed ECDSA SAN TLS cert exists; returns `(cert, key, created_or_rotated)`."""
-    certs_dir = default_certs_dir()
-    cert_file = (certs_dir / "splitch-selfsigned.crt").expanduser().resolve()
-    key_file = (certs_dir / "splitch-selfsigned.key").expanduser().resolve()
-    existed = cert_file.is_file() and key_file.is_file()
-    cp, kp = generate_self_signed_cert(cert_path=cert_file, key_path=key_file, force=force)
-    return cp, kp, (force or not existed)
+    """Ensure Cluster Root CA + CA-signed router cert exist; returns `(cert, key, created_or_rotated)`."""
+    if rotate_ca:
+        ensure_cluster_ca(force=True)
+    return ensure_router_cert(force=force or rotate_ca)

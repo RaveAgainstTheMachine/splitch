@@ -20,6 +20,7 @@ import httpx
 from backend.router.config import default_data_root
 from backend.shared.models.platform import JoinClusterResult
 from backend.shared.models.telemetry import NodeRole
+from backend.shared.tls import generate_agent_csr
 from backend.shared.updater import read_install_meta, write_install_meta
 
 _ROUTER_STATE_PATTERNS: tuple[str, ...] = (
@@ -224,6 +225,15 @@ def convert_standalone_to_worker(
     lan_ip = advertise_host.strip() or _guess_lan_ip()
     models_dir = str(root / "models")
 
+    csr_pem = ""
+    if not dry_run:
+        with contextlib.suppress(OSError, ValueError):
+            _, csr_pem = generate_agent_csr(
+                root / "certs" / "agent.key",
+                node_id=resolved_id,
+                ips=[lan_ip] if lan_ip else None,
+            )
+
     reg_payload: dict[str, Any] = {
         "id": resolved_id,
         "display_name": resolved_name,
@@ -234,6 +244,7 @@ def convert_standalone_to_worker(
         "engine_url": f"http://{lan_ip}:{engine_port}",
         "media_url": "",
         "storage_path": models_dir,
+        "csr_pem": csr_pem,
     }
     headers: dict[str, str] = {}
     if join_token.strip():
@@ -278,6 +289,23 @@ def convert_standalone_to_worker(
         )
 
     router_pub_key = resp.headers.get("x-splitch-router-public-key", "").strip()
+    with contextlib.suppress(ValueError, OSError):
+        body = resp.json()
+        if isinstance(body, dict):
+            certs_dir = root / "certs"
+            certs_dir.mkdir(parents=True, exist_ok=True)
+            agent_cert_pem = str(body.get("agent_cert_pem") or "").strip()
+            ca_bundle_pem = str(body.get("ca_bundle_pem") or "").strip()
+            if agent_cert_pem:
+                cp = certs_dir / "agent.crt"
+                cp.write_text(agent_cert_pem, encoding="utf-8")
+                if sys.platform != "win32":
+                    cp.chmod(0o644)
+            if ca_bundle_pem:
+                cap = certs_dir / "cluster-ca.pem"
+                cap.write_text(ca_bundle_pem, encoding="utf-8")
+                if sys.platform != "win32":
+                    cap.chmod(0o644)
 
     # 2. Stop & disable local standalone router (keep agent & engine alive).
     stopped_services = _stop_and_disable_local_router(root)

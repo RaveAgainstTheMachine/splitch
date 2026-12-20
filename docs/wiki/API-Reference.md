@@ -329,7 +329,8 @@ Authenticated with `SPLITCH_AGENT_TOKEN` when configured:
 | `POST` / `DELETE` | `/api/settings/secrets` | Write-only AES-256-GCM Vault storage/removal for `hf_token`, `brave_api_key`, `tavily_api_key`. |
 | `GET` / `PATCH` | `/api/desktop/config` | Read or update `DesktopConfig` (`launch_mode`, `auto_tray`, `autostart`, `desktop_icon`). |
 | `POST` | `/api/system/tls/self-signed` | Generate SAN ECDSA self-signed TLS cert & key in `SPLITCH_DATA_ROOT/certs`. |
-| `GET` | `/api/system/tls/ca-bundle` | Download the router's public TLS cert/CA bundle for node enrollment. |
+| `POST` | `/api/system/tls/sign-csr` | Sign a worker node's PKCS#10 CSR with the router's Cluster Root CA (`agent_cert_pem` + `ca_bundle_pem`). |
+| `GET` | `/api/system/tls/ca-bundle` | Download the router's public Cluster Root CA / cert PEM for node enrollment (never private keys). |
 | `PATCH` | `/api/nodes/{node_id}` | Live-edit node display name, role, GPU yield settings, or URLs (persists across restarts). |
 | `GET` / `POST` | `/api/nodes/{node_id}/engine-config` | Read or update managed `llama-server` runtime flags via systemd drop-in / launchd plist. |
 | `GET` | `/api/nodes/{node_id}/storage/usage` | Inspect node model, cache, partial download, and free disk usage. |

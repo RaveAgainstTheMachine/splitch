@@ -67,12 +67,14 @@ from backend.shared.secrets import (
 from backend.shared.security import is_loopback_host
 from backend.shared.tls import (
     default_certs_dir,
+    generate_agent_csr,
     generate_self_signed_cert,
     inspect_certificate,
     issue_letsencrypt_cert,
     resolve_tls_files,
 )
 from backend.shared.updater import (
+    _restart_active_services,
     check_update,
     fix_doctor_issues,
     perform_rollback,
@@ -341,6 +343,7 @@ def _cmd_agent(args: argparse.Namespace) -> int:
             letsencrypt_domain=getattr(args, "letsencrypt_domain", None),
             self_signed=bool(getattr(args, "tls_self_signed", False) or not behind_proxy),
             behind_proxy=behind_proxy,
+            role="agent",
         )
     except (OSError, RuntimeError, ValueError) as exc:
         print(f"[splitch] TLS configuration error: {exc}", file=sys.stderr)
@@ -357,6 +360,13 @@ def _cmd_agent(args: argparse.Namespace) -> int:
                 p = part.strip()
                 if p.isdigit():
                     yield_indices.append(int(p))
+        csr_pem = ""
+        with contextlib.suppress(OSError, ValueError):
+            _, csr_pem = generate_agent_csr(
+                default_certs_dir() / "agent.key",
+                node_id=node_id,
+                ips=[lan_ip] if lan_ip else None,
+            )
         reg_payload = {
             "id": node_id,
             "display_name": args.name or platform.node() or node_id,
@@ -367,6 +377,7 @@ def _cmd_agent(args: argparse.Namespace) -> int:
             "engine_url": engine_url.replace("127.0.0.1", lan_ip).replace("localhost", lan_ip),
             "media_url": media_adv,
             "storage_path": args.storage_path or "",
+            "csr_pem": csr_pem,
         }
         headers = {}
         join_token = (getattr(args, "join_token", None) or os.getenv("SPLITCH_JOIN_TOKEN", "")).strip()
@@ -385,6 +396,23 @@ def _cmd_agent(args: argparse.Namespace) -> int:
                 timeout=8.0,
             )
             r.raise_for_status()
+            with contextlib.suppress(ValueError, OSError):
+                body = r.json()
+                if isinstance(body, dict):
+                    cdir = default_certs_dir()
+                    cdir.mkdir(parents=True, exist_ok=True)
+                    signed_cert = str(body.get("agent_cert_pem") or "").strip()
+                    signed_ca = str(body.get("ca_bundle_pem") or "").strip()
+                    if signed_cert:
+                        (cdir / "agent.crt").write_text(signed_cert, encoding="utf-8")
+                        if os.name != "nt":
+                            os.chmod(cdir / "agent.crt", 0o644)
+                        ssl_cert = str(cdir / "agent.crt")
+                        ssl_key = str(cdir / "agent.key")
+                    if signed_ca:
+                        (cdir / "cluster-ca.pem").write_text(signed_ca, encoding="utf-8")
+                        if os.name != "nt":
+                            os.chmod(cdir / "cluster-ca.pem", 0o644)
             print(f"[splitch] Joined router {args.join} as node '{node_id}' ({reg_payload['agent_url']})")
         except httpx.HTTPError as exc:
             print(f"[splitch] Warning: failed to register with {args.join}: {exc}", file=sys.stderr)
@@ -559,6 +587,64 @@ def _cmd_tls(args: argparse.Namespace) -> int:
         print(f"  ✓ Certificate: {res['certfile']}")
         print(f"  ✓ Private Key: {res['keyfile']}")
         print(f"\nStart Splitch with Let's Encrypt:\n  splitch router --letsencrypt-domain {args.domain}")
+        return 0
+
+    if args.tls_cmd == "enroll":
+        import ssl as _ssl
+
+        router_url = args.router_url.strip().rstrip("/")
+        node_id = _slugify(args.node_id or platform.node().split(".")[0] or "worker")
+        lan_ip = (args.advertise_host or "").strip() or _guess_lan_ip()
+        api_key = (
+            (args.api_key or "").strip()
+            or os.getenv("SPLITCH_API_KEY", "").strip()
+            or (resolve_desktop_api_key() or "")
+        )
+        headers = {"Content-Type": "application/json"}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        verify_opt: bool | _ssl.SSLContext = True
+        if args.insecure:
+            verify_opt = False
+        elif (args.ca_bundle or "").strip():
+            verify_opt = _ssl.create_default_context(cafile=args.ca_bundle.strip())
+        try:
+            cdir = default_certs_dir()
+            key_path, csr_pem = generate_agent_csr(
+                cdir / "agent.key",
+                node_id=node_id,
+                ips=[lan_ip] if lan_ip else None,
+            )
+            r = httpx.post(
+                f"{router_url}/api/system/tls/sign-csr",
+                json={"csr_pem": csr_pem, "node_id": node_id},
+                headers=headers,
+                verify=verify_opt,
+                timeout=15.0,
+            )
+            r.raise_for_status()
+            data = r.json()
+            cert_pem = str(data.get("cert_pem") or "").strip()
+            ca_pem = str(data.get("ca_bundle_pem") or "").strip()
+            if not cert_pem or not ca_pem:
+                raise RuntimeError("Router returned empty cert_pem or ca_bundle_pem")
+            cert_path = cdir / "agent.crt"
+            ca_path = cdir / "cluster-ca.pem"
+            cert_path.write_text(cert_pem, encoding="utf-8")
+            ca_path.write_text(ca_pem, encoding="utf-8")
+            if os.name != "nt":
+                os.chmod(cert_path, 0o644)
+                os.chmod(ca_path, 0o644)
+        except (httpx.HTTPError, OSError, RuntimeError, ValueError) as exc:
+            print(f"[splitch] TLS enroll failed: {exc}", file=sys.stderr)
+            return 1
+        print(f"  ✓ Enrolled CA-signed cert: {cert_path}")
+        print(f"  ✓ Private Key (local):     {key_path} (0600)")
+        print(f"  ✓ Cluster Root CA saved:   {ca_path}")
+        if not args.no_restart:
+            restarted = _restart_active_services()
+            if restarted:
+                print(f"  ✓ Restarted services:      {', '.join(restarted)}")
         return 0
 
     # status
@@ -1173,6 +1259,19 @@ def main() -> None:
     p_tls_st.add_argument("--cert", default=None, help="Certificate path to inspect")
     p_tls_st.add_argument("--json", action="store_true")
     p_tls_st.set_defaults(func=_cmd_tls)
+
+    p_tls_en = tls_sub.add_parser(
+        "enroll",
+        help="Generate local agent key + CSR, get signed by router's Cluster CA, and restart agent",
+    )
+    p_tls_en.add_argument("router_url", help="Cluster router URL (e.g. https://192.168.1.10:8080)")
+    p_tls_en.add_argument("--api-key", default="", help="Router API key (falls back to SPLITCH_API_KEY / desktop vault)")
+    p_tls_en.add_argument("--node-id", default="", help="Node ID slug for certificate CN")
+    p_tls_en.add_argument("--advertise-host", default="", help="Additional LAN IP SAN for CSR")
+    p_tls_en.add_argument("--ca-bundle", default="", help="Optional CA bundle path for router HTTPS verification")
+    p_tls_en.add_argument("--insecure", action="store_true", help="Disable TLS verification during initial enrollment")
+    p_tls_en.add_argument("--no-restart", action="store_true", help="Skip restarting splitch-agent after enrollment")
+    p_tls_en.set_defaults(func=_cmd_tls)
 
     p_sec = sub.add_parser(
         "secret",

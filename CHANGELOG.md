@@ -3,6 +3,18 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.61.0] - 2026-12-20
+
+### Router-as-Cluster-CA & Worker CSR Signing (Pure-Python `cryptography.x509`)
+- **Pure-Python Cluster Root CA Engine (`backend/shared/tls.py`):**
+  - Eliminated the `openssl` CLI dependency across Linux, macOS, and Windows by implementing CA, CSR, leaf cert generation, and certificate inspection with pure-Python `cryptography.x509` (ECDSA P-256).
+  - Added `ensure_cluster_ca()` (`cluster-ca.pem` + `0600 cluster-ca.key`, backing up legacy self-signed bundles to `cluster-ca.legacy.pem`), `ensure_router_cert()` (`router.crt` / `router.key` signed by the Cluster CA), `generate_agent_csr()`, and `sign_agent_csr()` (verifies CSR signature, rejects wildcards/invalid SANs, enforces `CA:FALSE` + `serverAuth`).
+- **Automatic Router CA Trust & CSR Endpoints (`backend/router/telemetry.py`, `backend/router/app.py`, `backend/router/settings_api.py`, `backend/shared/models/`):**
+  - Updated `ClusterState.httpx_verify` to automatically trust `cluster-ca.pem` using `ssl.create_default_context(cafile=...)` (eliminating `httpx` `verify=<str>` warnings) and added `reload_http_clients()`.
+  - Added `csr_pem` support to `POST /api/nodes` (`NodeRegisterResponse` returns `agent_cert_pem` + `ca_bundle_pem` without persisting them in `ClusterState`), added authenticated `POST /api/system/tls/sign-csr`, and updated `POST /api/auth/rotate-tls` to rotate `router.crt` by default (`{"rotate_ca": true}` to rotate the root CA).
+- **Worker Enrollment CLI & Join Integration (`backend/cli.py`, `backend/shared/cluster_join.py`, `docs/wiki/API-Reference.md`):**
+  - Added `splitch tls enroll <router_url>` (local `agent.key` + CSR → signed `agent.crt` + `cluster-ca.pem` → service restart) and wired automatic CSR enrollment into `splitch join` and `splitch agent --join`.
+
 ## [0.60.0] - 2026-12-20
 
 ### P2 Reproducible Benchmarks, KV Resume Harness & Support Matrix

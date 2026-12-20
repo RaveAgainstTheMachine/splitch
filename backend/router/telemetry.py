@@ -7,6 +7,7 @@ import contextlib
 import json
 import os
 import secrets
+import ssl
 import time
 import uuid
 from collections import deque
@@ -408,11 +409,43 @@ class ClusterState:
         return True
 
     @property
-    def httpx_verify(self) -> bool | str:
+    def httpx_verify(self) -> bool | ssl.SSLContext:
         ca_bundle = (
             os.getenv("SPLITCH_CA_BUNDLE", "").strip() or self.config.tls.ca_bundle.strip()
         )
-        return ca_bundle or True
+        if not ca_bundle:
+            default_ca = default_data_root() / "certs" / "cluster-ca.pem"
+            if default_ca.is_file():
+                ca_bundle = str(default_ca)
+        if ca_bundle:
+            with contextlib.suppress(OSError, ssl.SSLError):
+                return ssl.create_default_context(cafile=ca_bundle)
+            return True
+        return True
+
+    async def reload_http_clients(self) -> None:
+        """Recreate shared httpx clients so updated Cluster CA trust takes effect immediately."""
+        verify = self.httpx_verify
+        old_poll, old_proxy, old_agent = self._poll_client, self._proxy_client, self._agent_client
+        self._poll_client = httpx.AsyncClient(
+            timeout=httpx.Timeout(3.0, connect=1.5),
+            verify=verify,
+        )
+        self._proxy_client = httpx.AsyncClient(
+            timeout=httpx.Timeout(connect=5.0, read=300.0, write=30.0, pool=10.0),
+            limits=httpx.Limits(max_keepalive_connections=16, max_connections=64),
+            verify=verify,
+        )
+        self._agent_client = httpx.AsyncClient(
+            timeout=httpx.Timeout(connect=5.0, read=60.0, write=30.0, pool=10.0),
+            limits=httpx.Limits(max_keepalive_connections=16, max_connections=64),
+            auth=self.agent_auth(),
+            verify=verify,
+        )
+        for c in (old_poll, old_proxy, old_agent):
+            if c is not None and not c.is_closed:
+                with contextlib.suppress(Exception):
+                    await c.aclose()
 
     @property
     def proxy_client(self) -> httpx.AsyncClient:

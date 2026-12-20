@@ -131,10 +131,26 @@ class RotateAgentKeysResponse(BaseModel):
     rotated_at: float
 
 
+class RotateTlsRequest(BaseModel):
+    rotate_ca: bool = False
+
+
 class RotateTlsResponse(BaseModel):
     certfile: str
     keyfile: str
     san: str = ""
+    not_after: str = ""
+
+
+class SignCsrRequest(BaseModel):
+    csr_pem: str
+    node_id: str = ""
+
+
+class SignCsrResponse(BaseModel):
+    ok: bool = True
+    cert_pem: str
+    ca_bundle_pem: str
     not_after: str = ""
 
 

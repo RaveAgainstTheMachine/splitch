@@ -488,6 +488,26 @@ def build_settings_router(
             "note": "Restart router with --ssl-self-signed (or SPLITCH_TLS_SELF_SIGNED=1) to serve HTTPS directly.",
         }
 
+    @router.post("/system/tls/sign-csr")
+    async def sign_worker_csr(req: dict) -> dict:
+        """Sign a worker node's PKCS#10 CSR with the router's Cluster Root CA."""
+        from backend.shared.models.platform import SignCsrRequest, SignCsrResponse
+        from backend.shared.tls import sign_agent_csr
+
+        try:
+            parsed = SignCsrRequest.model_validate(req)
+            cert_pem, ca_pem, not_after = await asyncio.to_thread(
+                sign_agent_csr, parsed.csr_pem
+            )
+        except (ValueError, TypeError, OSError) as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid CSR: {exc}") from exc
+        return SignCsrResponse(
+            ok=True,
+            cert_pem=cert_pem,
+            ca_bundle_pem=ca_pem,
+            not_after=not_after,
+        ).model_dump()
+
     @router.get("/system/tls/ca-bundle")
     async def download_tls_ca_bundle() -> dict:
         """Return public cluster CA / router cert PEM (never private keys) for remote desktop clients."""

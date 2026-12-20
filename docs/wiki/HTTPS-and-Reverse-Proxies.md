@@ -1,5 +1,16 @@
 # HTTPS, TLS & External Reverse Proxies
 
+## Cluster Root CA & Worker Enrollment (`v0.61.0+`)
+
+Splitch runs a **Router-as-Cluster-CA** model using pure-Python `cryptography.x509` (no `openssl` CLI required on Linux, macOS, or Windows):
+
+- On boot, the router creates `cluster-ca.pem` and `cluster-ca.key` (`0600`) in `<data_root>/certs/` and signs its own `router.crt` / `router.key`.
+- Worker nodes keep their private key local (`agent.key`, `0600`), submit a PKCS#10 CSR during `splitch join` / `splitch agent --join` (or `splitch tls enroll https://<router>:8080`), and receive a CA-signed `agent.crt` + `cluster-ca.pem`.
+- The router automatically trusts `cluster-ca.pem` for all `router -> agent` HTTPS traffic.
+- `POST /api/auth/rotate-tls` rotates `router.crt` by default without breaking enrolled workers (pass `{"rotate_ca": true}` only to rotate the root CA itself).
+
+---
+
 Splitch supports three HTTPS deployment modes:
 1. **Direct Native HTTPS (Without Let's Encrypt)** — auto-generated ECDSA P-256 SAN self-signed certificates (`splitch tls init`) or your own internal CA / `mkcert` / enterprise PEM certificates.
 2. **Direct Native HTTPS (With Let's Encrypt)** — ACME certificates via `certbot` (`splitch tls letsencrypt <domain>`) auto-loaded by `splitch router --letsencrypt-domain <domain>`.
