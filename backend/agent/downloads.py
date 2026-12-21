@@ -268,6 +268,7 @@ async def run_hf_download(
     hf_token_override: str = "",
     shard_files: list[str] | None = None,
     mmproj_filename: str | None = None,
+    invalidate_cache_cb: Callable[[], None] | None = None,
 ) -> None:
     """Download a single or sharded GGUF/safetensors/Strata model via Xet with HTTP fallback."""
     root = Path(storage_path)
@@ -308,6 +309,8 @@ async def run_hf_download(
                     repo_filename=rel_target,
                     multi_shard=is_multi,
                 )
+            if invalidate_cache_cb is not None:
+                invalidate_cache_cb()
             job.percent = 100.0
             job.speed_bytes_per_sec = 0.0
             job.status = "completed"
@@ -373,6 +376,8 @@ async def run_hf_download(
                                 pct = round((job.downloaded_bytes / job.total_bytes) * 100.0, 1)
                                 job.percent = min(99.9, pct) if is_multi else min(100.0, pct)
                 part.replace(dest)
+        if invalidate_cache_cb is not None:
+            invalidate_cache_cb()
         job.percent = 100.0
         job.speed_bytes_per_sec = 0.0
         job.status = "completed"
@@ -397,6 +402,7 @@ async def run_hf_mlx_download(
     poll_once_cb: Callable[[], Awaitable[None]],
     async_client_cls: type[httpx.AsyncClient] | None = None,
     hf_token_override: str = "",
+    invalidate_cache_cb: Callable[[], None] | None = None,
 ) -> None:
     """Download an MLX safetensors snapshot directory via Xet with HTTP tree fallback."""
     mlx_root = Path(storage_path) / "mlx"
@@ -417,6 +423,8 @@ async def run_hf_mlx_download(
             await asyncio.to_thread(
                 download_xet_mlx, job, dest_dir, tmp_dir, hf_token, xet_tracker
             )
+            if invalidate_cache_cb is not None:
+                invalidate_cache_cb()
             job.percent = 100.0
             job.speed_bytes_per_sec = 0.0
             job.status = "completed"
@@ -496,6 +504,8 @@ async def run_hf_mlx_download(
         if dest_dir.exists():
             await asyncio.to_thread(shutil.rmtree, dest_dir)
         tmp_dir.replace(dest_dir)
+        if invalidate_cache_cb is not None:
+            invalidate_cache_cb()
         job.percent = 100.0
         job.speed_bytes_per_sec = 0.0
         job.status = "completed"

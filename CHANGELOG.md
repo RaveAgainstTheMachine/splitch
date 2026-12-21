@@ -3,6 +3,11 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.64.2] - 2026-12-21
+
+### Fix Model Inventory Cache Invalidation Race After Download Completion
+- **Synchronous Cache Invalidation (`backend/agent/downloads.py`, `backend/agent/main.py`):** Invoked `model_inventory_cache.invalidate()` synchronously right before setting `job.status = "completed"` in `run_hf_download()` and `run_hf_mlx_download()`, eliminating the race where immediate `/files/models` reads after download completion saw stale shard counts (fixes intermittent `test_multipart_gguf_pull_scan_and_delete` CI flake across macOS and Linux).
+
 ## [0.64.1] - 2026-12-21
 
 ### Warmed-Up Benchmark Harness & Fresh Live KV-Resume / Concurrency Numbers

@@ -948,6 +948,7 @@ async def _run_hf_download(
         hf_token_override=hf_token_override,
         shard_files=shard_files,
         mmproj_filename=mmproj_filename,
+        invalidate_cache_cb=state.model_inventory_cache.invalidate,
     )
 
 
@@ -959,6 +960,7 @@ async def _run_hf_mlx_download(job: DownloadJob, *, hf_token_override: str = "")
             poll_once_cb=state.poll_once,
             async_client_cls=httpx.AsyncClient,
             hf_token_override=hf_token_override,
+            invalidate_cache_cb=state.model_inventory_cache.invalidate,
         )
     finally:
         state.model_inventory_cache.invalidate()
