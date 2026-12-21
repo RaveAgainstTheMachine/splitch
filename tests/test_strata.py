@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import sys
 import tarfile
 from pathlib import Path
 
@@ -51,7 +52,12 @@ def _make_tar_gz(entry_name: str = "strata", body: bytes = b"#!/bin/sh\necho ok\
 
 def test_manifest_parsing_and_sha256_verification(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("SPLITCH_DATA_ROOT", str(tmp_path / "data"))
-    archive_bytes, good_sha = _make_tar_gz()
+    if sys.platform == "win32":
+        archive_bytes, good_sha = _make_tar_gz(
+            entry_name="strata.py", body=b"print('strata 0.1.68')\n"
+        )
+    else:
+        archive_bytes, good_sha = _make_tar_gz()
     plat = strata_platform_key() or "linux-x86_64"
     manifest_txt = f"{plat} 0.1.68 strata-control-0.1.68-{plat}.tar.gz {good_sha} {len(archive_bytes)}\n"
 

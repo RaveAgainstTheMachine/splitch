@@ -60,8 +60,14 @@ def test_select_sd_assets_matrix_and_zip_install(
     monkeypatch.setenv("SPLITCH_DATA_ROOT", str(tmp_path / "data"))
     zip_path = tmp_path / "sd-master-test-bin-Linux-Ubuntu-26.04-x86_64-vulkan.zip"
     with zipfile.ZipFile(zip_path, "w") as zf:
-        zf.writestr("sd-server", "#!/usr/bin/env sh\necho sd-server-ok\n")
-        zf.writestr("sd-cli", "#!/usr/bin/env sh\necho sd-cli-ok\n")
+        if sys.platform == "win32":
+            # Real Win32 PE executable so post-swap `sd-server.exe --help` smoke check executes natively
+            pe_bytes = Path(sys.executable).read_bytes()
+            zf.writestr("sd-server.exe", pe_bytes)
+            zf.writestr("sd-cli.exe", pe_bytes)
+        else:
+            zf.writestr("sd-server", "#!/usr/bin/env sh\necho sd-server-ok\n")
+            zf.writestr("sd-cli", "#!/usr/bin/env sh\necho sd-cli-ok\n")
 
     res = install_sd_from_archives(
         tag="master-1106-532d2c1",
