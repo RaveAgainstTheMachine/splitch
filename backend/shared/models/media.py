@@ -166,7 +166,7 @@ class MediaHfRepoResult(BaseModel):
 
 
 class InstallMediaEngineRequest(BaseModel):
-    backend: Literal["auto", "cuda", "rocm", "vulkan", "metal", "cpu"] = "auto"
+    backend: Literal["auto", "cuda", "rocm", "vulkan", "sycl", "metal", "cpu"] = "auto"
     force: bool = False
 
 

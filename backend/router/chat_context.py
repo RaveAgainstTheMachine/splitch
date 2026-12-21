@@ -1232,7 +1232,7 @@ async def prepare_chat_turn(
             sb_note = (
                 f"`run_command` sandbox=`{sb}` (outbound network disabled and `$HOME` masked — "
                 "do not run `uvx`/`pip`/`npm install`/`curl` or probe `~/.local/bin` inside `run_command`)."
-                if sb in ("bwrap", "seatbelt")
+                if sb in ("bwrap", "seatbelt", "appcontainer", "wsl-bwrap")
                 else f"`run_command` sandbox=`{sb}`."
             )
             sys_parts.append(

@@ -213,6 +213,11 @@ def is_desktop_applicable() -> bool:
 def resolve_splitch_bin() -> str:
     """Resolve the most stable `splitch` executable path for desktop launcher files."""
     if sys.platform == "win32":
+        if getattr(sys, "frozen", False):
+            return str(Path(sys.executable))
+        bundle_exe = default_data_root() / "bin-bundle" / "splitch.exe"
+        if bundle_exe.is_file():
+            return str(bundle_exe)
         managed = default_data_root() / "bin" / "splitch.cmd"
         if managed.is_file():
             return str(managed)
@@ -231,6 +236,32 @@ def resolve_splitch_bin() -> str:
     if venv_bin.is_file():
         return str(venv_bin)
     return "splitch"
+
+
+def resolve_splitch_gui_cmd(splitch_bin: str | None = None) -> tuple[str, list[str]]:
+    """
+    Resolve a windowless GUI launcher command `(executable, prefix_args)`.
+    On Windows, prefers `splitchw.exe` (PyInstaller `--noconsole`) or `pythonw.exe -m backend.cli`
+    so Start Menu / Desktop / Startup shortcuts and tray spawns never flash a terminal window.
+    """
+    if splitch_bin:
+        return splitch_bin, []
+    if sys.platform == "win32":
+        if getattr(sys, "frozen", False):
+            sibling_w = Path(sys.executable).parent / "splitchw.exe"
+            if sibling_w.is_file():
+                return str(sibling_w), []
+            return str(Path(sys.executable)), []
+        bundle_w = default_data_root() / "bin-bundle" / "splitchw.exe"
+        if bundle_w.is_file():
+            return str(bundle_w), []
+        venv_pyw = default_data_root() / "app" / ".venv" / "Scripts" / "pythonw.exe"
+        if venv_pyw.is_file():
+            return str(venv_pyw), ["-m", "backend.cli"]
+        cur_pyw = Path(sys.executable).parent / "pythonw.exe"
+        if cur_pyw.is_file():
+            return str(cur_pyw), ["-m", "backend.cli"]
+    return resolve_splitch_bin(), []
 
 
 def _xdg_desktop_dir() -> Path:
@@ -835,7 +866,9 @@ def set_tray_autostart(enabled: bool, *, splitch_bin: str | None = None) -> Path
         if enabled:
             hashed_ico = default_data_root() / "icons" / f"splitch-{tag}.ico"
             ico = hashed_ico if hashed_ico.is_file() else (default_data_root() / "icons" / "splitch.ico")
-            _create_windows_shortcut(lnk, bin_path, "tray", ico, "Splitch System Tray")
+            gui_exe, gui_prefix = resolve_splitch_gui_cmd(splitch_bin)
+            tray_args = " ".join([*gui_prefix, "tray"]).strip()
+            _create_windows_shortcut(lnk, gui_exe, tray_args, ico, "Splitch System Tray")
             return lnk
         if lnk.exists():
             lnk.unlink()
@@ -983,15 +1016,17 @@ def install_desktop_integration(
         ico = _write_windows_themed_ico(icons_root, theme=eff_theme)
         installed_paths.append(str(ico))
         appdata = os.getenv("APPDATA", "")
+        gui_exe, gui_prefix = resolve_splitch_gui_cmd(splitch_bin)
+        launch_args = " ".join([*gui_prefix, "launch"]).strip()
         created_lnks: list[Path] = []
         if appdata:
             sm_lnk = Path(appdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Splitch.lnk"
-            _create_windows_shortcut(sm_lnk, bin_path, "launch", ico, "Splitch Local AI Control Plane")
+            _create_windows_shortcut(sm_lnk, gui_exe, launch_args, ico, "Splitch Local AI Control Plane")
             installed_paths.append(str(sm_lnk))
             created_lnks.append(sm_lnk)
         if desktop_icon:
             desk_lnk = Path.home() / "Desktop" / "Splitch.lnk"
-            _create_windows_shortcut(desk_lnk, bin_path, "launch", ico, "Splitch Local AI Control Plane")
+            _create_windows_shortcut(desk_lnk, gui_exe, launch_args, ico, "Splitch Local AI Control Plane")
             installed_paths.append(str(desk_lnk))
             created_lnks.append(desk_lnk)
         _notify_windows_shell_icons(created_lnks)
@@ -1125,6 +1160,29 @@ def send_desktop_notification(title: str, body: str) -> None:
                 timeout=3.0,
                 check=False,
             )
+    elif sys.platform == "win32":
+        ps_bin = shutil.which("powershell") or shutil.which("pwsh")
+        if ps_bin:
+            import xml.sax.saxutils as _sax
+
+            safe_t = _sax.escape(title).replace("'", "''")
+            safe_b = _sax.escape(body).replace("'", "''")
+            script = (
+                "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null; "
+                "[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] > $null; "
+                f"$xml = New-Object Windows.Data.Xml.Dom.XmlDocument; "
+                f"$xml.LoadXml('<toast><visual><binding template=\"ToastGeneric\"><text>{safe_t}</text><text>{safe_b}</text></binding></visual></toast>'); "
+                "$toast = [Windows.UI.Notifications.ToastNotification]::new($xml); "
+                "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Splitch').Show($toast)"
+            )
+            with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                subprocess.Popen(
+                    [ps_bin, "-NoProfile", "-WindowStyle", "Hidden", "-Command", script],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
+                )
 
 
 def copy_to_clipboard(text: str) -> bool:
@@ -1330,8 +1388,8 @@ def start_tray_detached(router_url: str | None = None) -> int | None:
     existing = read_live_pid(pid_file)
     if existing is not None:
         return existing
-    bin_path = resolve_splitch_bin()
-    cmd = [bin_path, "tray"]
+    gui_exe, gui_prefix = resolve_splitch_gui_cmd()
+    cmd = [gui_exe, *gui_prefix, "tray"]
     if router_url:
         cmd.extend(["--url", router_url])
 
@@ -1443,7 +1501,7 @@ def ensure_splitch_running(cfg: DesktopConfig) -> tuple[bool, str]:
 
     # Otherwise spawn detached `splitch up`
     send_desktop_notification("Splitch", "Starting local AI router…")
-    bin_path = resolve_splitch_bin()
+    gui_exe, gui_prefix = resolve_splitch_gui_cmd()
     log_dir = default_data_root() / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
     log_fh = (log_dir / "router.log").open("ab")
@@ -1457,7 +1515,7 @@ def ensure_splitch_running(cfg: DesktopConfig) -> tuple[bool, str]:
             kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS  # type: ignore[attr-defined]
         else:
             kwargs["start_new_session"] = True
-        proc = subprocess.Popen([bin_path, "up"], **kwargs)
+        proc = subprocess.Popen([gui_exe, *gui_prefix, "up"], **kwargs)
         write_pid_file(default_data_root() / "router.pid", proc.pid)
     except OSError as exc:
         return False, f"Failed to launch Splitch: {exc}"

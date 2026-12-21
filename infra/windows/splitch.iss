@@ -35,7 +35,8 @@ ArchitecturesInstallIn64BitMode=x64compatible
 WizardStyle=modern
 ChangesEnvironment=yes
 UninstallDisplayName=Splitch AI Orchestrator
-UninstallDisplayIcon={app}\splitch.exe
+SetupIconFile={#MyDistDir}\_internal\splitch.ico
+UninstallDisplayIcon={app}\_internal\splitch.ico
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -44,23 +45,33 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "addtopath"; Description: "Add Splitch CLI (splitch) to your User PATH"; GroupDescription: "CLI & Environment:"
 Name: "installengine"; Description: "Install hardware-matched llama.cpp inference engine automatically (CUDA / Vulkan / CPU)"; GroupDescription: "Inference Engine:"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
+Name: "autostart"; Description: "Start Splitch system tray automatically on Windows login"; GroupDescription: "Startup:"
+Name: "trustca"; Description: "Trust local Splitch HTTPS certificate in Windows user store (no browser warning)"; GroupDescription: "Security & HTTPS:"
 
 [Files]
 Source: "{#MyDistDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\Splitch AI Orchestrator"; Filename: "{app}\splitch.exe"; Parameters: "up"; WorkingDir: "{localappdata}\splitch"
-Name: "{group}\Splitch Doctor"; Filename: "cmd.exe"; Parameters: "/k ""{localappdata}\splitch\bin\splitch.cmd"" doctor --check-updates"; WorkingDir: "{localappdata}\splitch"
+Name: "{group}\Splitch AI Orchestrator"; Filename: "{app}\splitchw.exe"; Parameters: "launch"; WorkingDir: "{localappdata}\splitch"; IconFilename: "{app}\_internal\splitch.ico"
+Name: "{group}\Splitch System Tray"; Filename: "{app}\splitchw.exe"; Parameters: "tray"; WorkingDir: "{localappdata}\splitch"; IconFilename: "{app}\_internal\splitch.ico"
+Name: "{group}\Splitch Doctor"; Filename: "cmd.exe"; Parameters: "/k ""{localappdata}\splitch\bin\splitch.cmd"" doctor --check-updates"; WorkingDir: "{localappdata}\splitch"; IconFilename: "{app}\_internal\splitch.ico"
 Name: "{group}\Uninstall Splitch"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\Splitch AI Orchestrator"; Filename: "{app}\splitch.exe"; Parameters: "up"; WorkingDir: "{localappdata}\splitch"; Tasks: desktopicon
+Name: "{autodesktop}\Splitch AI Orchestrator"; Filename: "{app}\splitchw.exe"; Parameters: "launch"; WorkingDir: "{localappdata}\splitch"; IconFilename: "{app}\_internal\splitch.ico"; Tasks: desktopicon
 
 [Run]
 ; Ensure Visual C++ 2015-2022 Redistributable is present on fresh Windows installs (non-fatal)
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""if (-not (Test-Path (Join-Path $env:SystemRoot 'System32\vcruntime140_1.dll')) -and (Get-Command winget -ErrorAction SilentlyContinue)) {{ winget install --id Microsoft.VCRedist.2015+.x64 -e --source winget --accept-source-agreements --accept-package-agreements --silent }"""; StatusMsg: "Checking Visual C++ Redistributable..."; Flags: runhidden waituntilterminated
+; Initialize router API key, Ed25519 agent keys & HTTPS Cluster CA
+Filename: "{app}\splitch.exe"; Parameters: "secret init-keys"; StatusMsg: "Initializing Splitch security keys..."; Flags: runhidden waituntilterminated
+Filename: "{app}\splitch.exe"; Parameters: "tls init"; StatusMsg: "Initializing HTTPS certificates..."; Flags: runhidden waituntilterminated
+Filename: "{app}\splitch.exe"; Parameters: "tls trust"; StatusMsg: "Trusting local Splitch HTTPS certificate..."; Tasks: trustca; Flags: runhidden waituntilterminated
 ; Install hardware-matched llama.cpp inference engine automatically
 Filename: "{app}\splitch.exe"; Parameters: "engine install llama.cpp --backend auto --bin-dir ""{localappdata}\splitch\bin"""; StatusMsg: "Installing hardware-matched llama.cpp inference engine..."; Tasks: installengine; Flags: runhidden waituntilterminated
-; Optional launch at finish
-Filename: "{app}\splitch.exe"; Parameters: "up"; WorkingDir: "{localappdata}\splitch"; Description: "Launch Splitch AI Orchestrator now (http://127.0.0.1:8080)"; Flags: nowait postinstall skipifsilent
+; Configure desktop icons & optional tray autostart
+Filename: "{app}\splitch.exe"; Parameters: "desktop install --no-desktop-icon --autostart"; StatusMsg: "Configuring Splitch tray autostart..."; Tasks: autostart; Flags: runhidden waituntilterminated
+Filename: "{app}\splitch.exe"; Parameters: "desktop install --no-desktop-icon"; StatusMsg: "Configuring Splitch desktop integration..."; Tasks: not autostart; Flags: runhidden waituntilterminated
+; Optional windowless launch at finish (starts background router + agent + tray + app window)
+Filename: "{app}\splitchw.exe"; Parameters: "launch"; WorkingDir: "{localappdata}\splitch"; Description: "Launch Splitch AI Orchestrator now (https://127.0.0.1:8080)"; Flags: nowait postinstall skipifsilent
 
 [Code]
 var
@@ -143,6 +154,7 @@ var
   ResultCode: Integer;
 begin
   Exec('taskkill.exe', '/F /IM splitch.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec('taskkill.exe', '/F /IM splitchw.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec('taskkill.exe', '/F /IM llama-server.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec('taskkill.exe', '/F /IM sd-server.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
 end;

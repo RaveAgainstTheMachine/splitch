@@ -44,33 +44,51 @@ jobs:
           npm ci --no-audit --no-fund
           npm run build
 
+      - name: Generate branded Windows icon (splitch.ico)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path build | Out-Null
+          uv run --no-sync python -c "from pathlib import Path; from backend.desktop.icons import render_ico_bytes; Path('build/splitch.ico').write_bytes(render_ico_bytes())"
+          if (-not (Test-Path "build\splitch.ico")) { throw "Failed to generate build\splitch.ico" }
+
       - name: Build standalone Windows bundle (PyInstaller)
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          uv run --no-sync pyinstaller `
-            --noconfirm `
-            --clean `
-            --onedir `
-            --name splitch `
-            --add-data "dashboard/dist;dashboard/dist" `
-            --add-data "install.sh;." `
-            --add-data "install.ps1;." `
-            --add-data "splitch.example.toml;." `
-            --collect-submodules backend `
-            --collect-data uvicorn `
-            --collect-data fastapi `
-            --collect-data starlette `
-            --collect-data pystray `
-            backend/cli.py
+          uv run --no-sync pyinstaller --noconfirm --clean infra/windows/splitch.spec
+          if (-not (Test-Path "dist\splitch\splitch.exe")) { throw "Missing dist\splitch\splitch.exe" }
+          if (-not (Test-Path "dist\splitch\splitchw.exe")) { throw "Missing dist\splitch\splitchw.exe" }
 
-      - name: Smoke-test splitch.exe
+      - name: Smoke-test splitch.exe (CLI + frozen agent telemetry)
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           $ver = & ".\dist\splitch\splitch.exe" version
           Write-Host "Built: $ver"
           if (-not $ver) { throw "splitch.exe version returned empty output" }
+          $proc = Start-Process -FilePath ".\dist\splitch\splitch.exe" -ArgumentList "up --http --port 18080 --agent-port 18090" -PassThru -WindowStyle Hidden
+          try {
+            $healthy = $false
+            for ($i = 0; $i -lt 30; $i++) {
+              try {
+                $r = Invoke-WebRequest -Uri "http://127.0.0.1:18080/health" -UseBasicParsing -TimeoutSec 2
+                $a = Invoke-WebRequest -Uri "http://127.0.0.1:18090/health" -UseBasicParsing -TimeoutSec 2
+                if ($r.StatusCode -eq 200 -and $a.StatusCode -eq 200) {
+                  $healthy = $true
+                  break
+                }
+              } catch {}
+              Start-Sleep -Milliseconds 500
+            }
+            if (-not $healthy) { throw "Frozen splitch.exe up failed to start both router and local agent" }
+            Write-Host "Frozen router + local agent health verified!"
+          } finally {
+            if ($proc -and -not $proc.HasExited) {
+              Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+            }
+            Get-Process -Name "splitch" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          }
 
       - name: Build Windows Setup Installer (.exe via Inno Setup)
         id: inno

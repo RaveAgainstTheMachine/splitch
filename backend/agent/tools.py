@@ -474,7 +474,8 @@ def _find_seatbelt_bin() -> str | None:
 def detect_effective_sandbox(mode: str = "required", *, allow_net: bool = False) -> str:
     """
     Report the active OS command sandbox label for `mode` without executing a command:
-    `bwrap`, `bwrap+net`, `seatbelt`, `seatbelt+net`, `host`, or `unavailable`.
+    `bwrap`, `bwrap+net`, `seatbelt`, `seatbelt+net`, `appcontainer`, `appcontainer+net`,
+    `wsl-bwrap`, `wsl-bwrap+net`, `host`, or `unavailable`.
     """
     cleaned = (mode or "required").strip().lower()
     suffix = "+net" if allow_net else ""
@@ -490,7 +491,19 @@ def detect_effective_sandbox(mode: str = "required", *, allow_net: bool = False)
             return f"seatbelt{suffix}"
         if cleaned in ("seatbelt", "required", "strict"):
             return "unavailable"
-    if cleaned in ("required", "strict", "bwrap", "seatbelt"):
+    if sys.platform == "win32":
+        from backend.agent.win_sandbox import probe_appcontainer_works, probe_wsl_bwrap_works
+
+        if cleaned == "wsl-bwrap":
+            return f"wsl-bwrap{suffix}" if probe_wsl_bwrap_works() else "unavailable"
+        if cleaned in ("appcontainer", "required", "strict", "auto"):
+            if probe_appcontainer_works():
+                return f"appcontainer{suffix}"
+            if cleaned != "appcontainer" and probe_wsl_bwrap_works():
+                return f"wsl-bwrap{suffix}"
+            if cleaned in ("appcontainer", "required", "strict"):
+                return "unavailable"
+    if cleaned in ("required", "strict", "bwrap", "seatbelt", "appcontainer", "wsl-bwrap"):
         return "unavailable"
     return "host"
 
@@ -672,7 +685,46 @@ def build_sandboxed_command(
                 "Explicitly opt out with SPLITCH_CMD_SANDBOX=none."
             )
 
-    if cleaned_mode in ("required", "strict"):
+    if sys.platform == "win32" and cleaned_mode in (
+        "appcontainer",
+        "wsl-bwrap",
+        "required",
+        "strict",
+        "auto",
+    ):
+        from backend.agent.win_sandbox import (
+            build_wsl_bwrap_argv,
+            probe_appcontainer_works,
+            probe_wsl_bwrap_works,
+        )
+
+        if cleaned_mode == "wsl-bwrap":
+            if probe_wsl_bwrap_works():
+                wsl_bin = shutil.which("wsl") or shutil.which("wsl.exe") or "wsl.exe"
+                return (
+                    build_wsl_bwrap_argv(cmd, ws_root, cwd, allow_net=allow_net, wsl_bin=wsl_bin),
+                    f"wsl-bwrap{suffix}",
+                )
+            raise RuntimeError(
+                "OS command sandbox required (SPLITCH_CMD_SANDBOX=wsl-bwrap) "
+                "but WSL2 with `bwrap` is unavailable."
+            )
+        if probe_appcontainer_works():
+            return None, f"appcontainer{suffix}"
+        if cleaned_mode != "appcontainer" and probe_wsl_bwrap_works():
+            wsl_bin = shutil.which("wsl") or shutil.which("wsl.exe") or "wsl.exe"
+            return (
+                build_wsl_bwrap_argv(cmd, ws_root, cwd, allow_net=allow_net, wsl_bin=wsl_bin),
+                f"wsl-bwrap{suffix}",
+            )
+        if cleaned_mode in ("appcontainer", "required", "strict"):
+            raise RuntimeError(
+                "OS command sandbox required (SPLITCH_CMD_SANDBOX="
+                f"{cleaned_mode}) but neither Win32 AppContainer nor WSL2 bwrap is available. "
+                "Explicitly opt out with SPLITCH_CMD_SANDBOX=none."
+            )
+
+    if cleaned_mode in ("required", "strict", "appcontainer", "wsl-bwrap"):
         raise RuntimeError(
             "OS command sandbox required (SPLITCH_CMD_SANDBOX="
             f"{cleaned_mode}) but no OS sandbox is available on platform '{sys.platform}'. "
@@ -708,6 +760,18 @@ async def run_sandboxed_shell_command(
         )
     except RuntimeError as exc:
         return ToolExecResponse(ok=False, output=str(exc), exit_code=1, sandbox="error")
+
+    if sandbox_label in ("appcontainer", "appcontainer+net"):
+        from backend.agent.win_sandbox import run_in_appcontainer
+
+        return await asyncio.to_thread(
+            run_in_appcontainer,
+            cmd,
+            ws_root,
+            cwd,
+            timeout_s=timeout_s,
+            allow_net=allow_net,
+        )
 
     proc: asyncio.subprocess.Process | None = None
     buf = bytearray()

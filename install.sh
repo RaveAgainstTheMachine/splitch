@@ -54,7 +54,7 @@ Options:
   --agent-only             Install node agent only (skip Node.js and dashboard UI build)
   --no-ui-build            Skip building the dashboard bundle
   --engine <target>        Inference engine to install/update: auto | llama.cpp | ollama | none (default: auto)
-  --backend <accel>        Engine accelerator: auto | cuda | rocm | vulkan | metal | cpu (default: auto)
+  --backend <accel>        Engine accelerator: auto | cuda | rocm | vulkan | sycl | metal | cpu (default: auto)
   --with-media             Also install/update managed stable-diffusion.cpp (`sd-server`) for image/video gen
   --dir <path>             Target installation directory (default: ~/.local/share/splitch/app)
   --bin-dir <path>         Directory for global `splitch` & `llama-server` shims (default: ~/.local/bin)
@@ -174,7 +174,7 @@ while [ "$#" -gt 0 ]; do
     --agent-only) SPLITCH_AGENT_ONLY=1; shift ;;
     --no-ui-build) SPLITCH_NO_UI_BUILD=1; shift ;;
     --engine) [ "$#" -ge 2 ] || die "--engine requires a target (auto|llama.cpp|ollama|none)"; SPLITCH_ENGINE="$2"; shift 2 ;;
-    --backend) [ "$#" -ge 2 ] || die "--backend requires a value (auto|cuda|rocm|vulkan|metal|cpu)"; SPLITCH_ENGINE_BACKEND="$2"; shift 2 ;;
+    --backend) [ "$#" -ge 2 ] || die "--backend requires a value (auto|cuda|rocm|vulkan|sycl|metal|cpu)"; SPLITCH_ENGINE_BACKEND="$2"; shift 2 ;;
     --with-media) SPLITCH_WITH_MEDIA=1; shift ;;
     --dir) [ "$#" -ge 2 ] || die "--dir requires a path"; SPLITCH_HOME="$2"; shift 2 ;;
     --bin-dir) [ "$#" -ge 2 ] || die "--bin-dir requires a path"; SPLITCH_BIN_DIR="$2"; shift 2 ;;

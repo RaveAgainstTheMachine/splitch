@@ -3,6 +3,24 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.65.0] - 2026-12-21
+
+### Windows-to-Linux Full Parity, Full Intel GPU Support & Native Win32 AppContainer Sandbox
+- **Frozen `.exe` Agent Fix, Windowless `splitchw.exe`, Branded Icons & System Tray (`backend/cli.py`, `backend/desktop/shortcuts.py`, `infra/windows/splitch.spec`, `infra/windows/splitch.iss`, `.github/workflows/release-windows.yml`):**
+  - Fixed `_cmd_up()` in frozen PyInstaller `splitch.exe` spawning `sys.executable -m uvicorn ...` (which crashed the local agent immediately and left the dashboard with zero CPU/RAM/VRAM telemetry); frozen builds now invoke `[sys.executable, "agent", ...]` with `CREATE_NO_WINDOW`.
+  - Added `_ensure_std_streams()` for windowless GUI launchers and multi-target `infra/windows/splitch.spec` producing both CLI `splitch.exe` and windowless `--noconsole` `splitchw.exe` sharing `_internal/` with a branded `splitch.ico` generated from `render_ico_bytes()`.
+  - Updated `splitch.iss` to embed `splitch.ico`, run `secret init-keys`, `tls init`, optional `tls trust`, and `desktop install`, and launch via windowless `splitchw.exe launch` (`https://127.0.0.1:8080`, starting background router + agent + `pystray` tray + chromeless app window).
+  - Added native Windows WinRT toast notifications in `send_desktop_notification()` and a live frozen `splitch.exe up` router+agent health smoke test in `release-windows.yml`.
+- **Full Intel GPU Support & Live Windows Telemetry (`backend/shared/gpu_probe.py`, `backend/shared/engines.py`, `backend/shared/models/`, `dashboard/src/components/settings/NodesProvisionPane.tsx`, `install.ps1`, `install.sh`):**
+  - Wired Windows CIM into `detect_gpus_sync()` so Windows Intel/AMD hosts auto-select `vulkan` instead of falling back to `cpu` during install.
+  - Added 64-bit `HardwareInformation.qwMemorySize` registry lookup (eliminating WMI's 4 GB `AdapterRAM` cap on Intel Arc A770/B580 & AMD cards), WDDM/DRM 50% shared-RAM unified VRAM budgeting for Intel iGPUs (UHD/Iris/Xe/Core Ultra), live `xpu-smi stats` polling, and optional `sycl` (Intel oneAPI) backend support across `llama.cpp` and `sd.cpp`.
+- **Windows CA Trust & Bundle Update Checks (`backend/cli.py`, `backend/shared/updater.py`):**
+  - Added `splitch tls trust` (installs `cluster-ca.pem` into Windows `CurrentUser\Root` via `certutil -user` or macOS login keychain with zero admin prompt).
+  - Updated `check_update()` for frozen `.exe` bundles to check GitHub Releases cleanly instead of returning a git-checkout error.
+- **Native Windows OS Command Sandboxing (`backend/agent/win_sandbox.py`, `backend/agent/tools.py`, `backend/router/chat_context.py`):**
+  - Implemented zero-prereq Win32 AppContainer + Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) sandboxing (`appcontainer` / `appcontainer+net`) as the default on Windows 10/11 Home & Pro (kernel-enforced workspace-only ACLs + blocked outbound network unless `allow_net=True`).
+  - Added WSL2 + `bwrap` (`wsl-bwrap` / `wsl-bwrap+net`) as automatic fallback and explicit opt-in for systems with WSL2 installed.
+
 ## [0.64.4] - 2026-12-21
 
 ### Harden Windows Installer Partial-Install Recovery

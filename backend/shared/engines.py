@@ -41,7 +41,7 @@ from backend.shared.runtime_manifest import (
     is_semver_older,
 )
 
-EngineBackend = Literal["auto", "cuda", "rocm", "vulkan", "metal", "cpu"]
+EngineBackend = Literal["auto", "cuda", "rocm", "vulkan", "sycl", "metal", "cpu"]
 EngineTarget = Literal["llama.cpp", "ollama", "sd.cpp", "mlx-lm", "strata"]
 
 LLAMA_RELEASES_API = "https://api.github.com/repos/ggml-org/llama.cpp/releases"
@@ -504,6 +504,9 @@ def select_llama_assets(
     if backend == "rocm":
         return _pick_token("-rocm-") or _pick_token("-vulkan-") or _pick_cpu(), None
 
+    if backend == "sycl":
+        return _pick_token("-sycl-") or _pick_token("-vulkan-") or _pick_cpu(), None
+
     if backend == "vulkan":
         return _pick_token("-vulkan-") or _pick_cpu(), None
 
@@ -950,6 +953,8 @@ def select_sd_assets(
         return _pick_token("-vulkan") or _pick_cpu() or mains[0], None
     if backend == "rocm":
         return _pick_token("-rocm") or _pick_token("-vulkan") or _pick_cpu(), None
+    if backend == "sycl":
+        return _pick_token("-sycl") or _pick_token("-vulkan") or _pick_cpu(), None
     if backend == "vulkan":
         return _pick_token("-vulkan") or _pick_cpu(), None
     return _pick_cpu() or mains[0], None

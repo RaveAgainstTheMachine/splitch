@@ -648,13 +648,34 @@ def check_update(
     git_bin = shutil.which("git")
     is_git = bool(git_bin and (resolved / ".git").exists())
 
+    is_bundle = bool(getattr(sys, "frozen", False)) or str(meta.get("mode") or "") == "bundle"
     status = UpdateStatus(
         version=VERSION,
         app_dir=str(resolved),
-        install_mode=str(meta.get("mode") or "source"),
+        install_mode="bundle" if is_bundle else str(meta.get("mode") or "source"),
         is_git_repo=is_git,
     )
     if not is_git or not git_bin:
+        if is_bundle:
+            if fetch_remote:
+                import httpx
+
+                with contextlib.suppress(httpx.HTTPError, ValueError, OSError):
+                    r = httpx.get(
+                        "https://api.github.com/repos/RaveAgainstTheMachine/splitch/releases/latest",
+                        headers={"Accept": "application/vnd.github+json", "User-Agent": "splitch-updater"},
+                        timeout=6.0,
+                    )
+                    if r.status_code == 200:
+                        tag = str(r.json().get("tag_name") or "").strip().lstrip("v")
+                        if tag:
+                            status.remote_version = tag
+                            cur_t = tuple(int(p) for p in VERSION.split("-", 1)[0].split(".") if p.isdigit())
+                            rem_t = tuple(int(p) for p in tag.split("-", 1)[0].split(".") if p.isdigit())
+                            if rem_t > cur_t:
+                                status.update_available = True
+                                status.behind_count = 1
+            return status
         status.error = "Not a git checkout; update by re-running install.sh or install.ps1"
         return status
 

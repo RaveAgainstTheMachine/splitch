@@ -432,7 +432,7 @@ class JoinTokenCreateRequest(BaseModel):
     role: NodeRole = "gpu"
     yield_on_gaming: bool = True
     engine: Literal["auto", "llama.cpp", "ollama", "mlx-lm", "strata", "none"] = "auto"
-    backend: Literal["auto", "cuda", "rocm", "vulkan", "metal", "cpu"] = "auto"
+    backend: Literal["auto", "cuda", "rocm", "vulkan", "sycl", "metal", "cpu"] = "auto"
     with_media: bool = False
     enable_tools: bool = False
     router_url: str = ""
@@ -479,7 +479,7 @@ class NodeSshProvisionRequest(BaseModel):
     yield_on_gaming: bool = True
     yield_gpu_indices: list[int] = Field(default_factory=list)
     engine: Literal["auto", "llama.cpp", "ollama", "mlx-lm", "strata", "none"] = "auto"
-    backend: Literal["auto", "cuda", "rocm", "vulkan", "metal", "cpu"] = "auto"
+    backend: Literal["auto", "cuda", "rocm", "vulkan", "sycl", "metal", "cpu"] = "auto"
     with_media: bool = False
     enable_tools: bool = False
     install_service: bool = True

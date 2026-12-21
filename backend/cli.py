@@ -21,12 +21,14 @@ import json
 import os
 import platform
 import re
+import shutil
 import socket
 import subprocess
 import sys
 import tempfile
 import time
 from pathlib import Path
+from typing import Any
 
 import httpx
 import uvicorn
@@ -452,6 +454,62 @@ def _cmd_agent(args: argparse.Namespace) -> int:
     return 0
 
 
+def _ensure_std_streams() -> None:
+    """Guard windowless GUI processes (`splitchw.exe` / `pythonw.exe`) where stdout/stderr are None."""
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115
+
+
+def _build_local_agent_cmd(
+    args: argparse.Namespace,
+    engine_url: str,
+    extra: dict[str, Any],
+) -> list[str]:
+    """Build the local agent subprocess argv for both normal Python and PyInstaller frozen `.exe`."""
+    if getattr(sys, "frozen", False):
+        cmd = [
+            sys.executable,
+            "agent",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(args.agent_port),
+            "--engine-url",
+            engine_url,
+        ]
+        if "ssl_certfile" in extra and "ssl_keyfile" in extra:
+            cmd.extend(
+                ["--ssl-certfile", extra["ssl_certfile"], "--ssl-keyfile", extra["ssl_keyfile"]]
+            )
+        elif getattr(args, "behind_proxy", False):
+            cmd.append("--behind-proxy")
+        if getattr(args, "enable_tools", False):
+            cmd.append("--enable-tools")
+        if getattr(args, "workspace", None):
+            cmd.extend(["--workspace", str(args.workspace)])
+        return cmd
+
+    cmd = [
+        sys.executable,
+        "-m",
+        "uvicorn",
+        "backend.agent.main:app",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        str(args.agent_port),
+        "--log-level",
+        "warning",
+    ]
+    if "ssl_certfile" in extra and "ssl_keyfile" in extra:
+        cmd.extend(
+            ["--ssl-certfile", extra["ssl_certfile"], "--ssl-keyfile", extra["ssl_keyfile"]]
+        )
+    return cmd
+
+
 def _cmd_up(args: argparse.Namespace) -> int:
     """Zero-config single-machine startup: launches local agent + router + dashboard together."""
     engine_url = args.engine_url or _detect_local_engine()
@@ -504,26 +562,14 @@ def _cmd_up(args: argparse.Namespace) -> int:
         env["SPLITCH_ROUTER_PRIVATE_KEY"] = str(ep_priv)
         agent_env["SPLITCH_ROUTER_PUBLIC_KEY"] = pub_compact
 
-    agent_cmd = [
-        sys.executable,
-        "-m",
-        "uvicorn",
-        "backend.agent.main:app",
-        "--host",
-        "127.0.0.1",
-        "--port",
-        str(args.agent_port),
-        "--log-level",
-        "warning",
-    ]
-    if "ssl_certfile" in extra and "ssl_keyfile" in extra:
-        agent_cmd.extend(
-            ["--ssl-certfile", extra["ssl_certfile"], "--ssl-keyfile", extra["ssl_keyfile"]]
-        )
+    agent_cmd = _build_local_agent_cmd(args, engine_url, extra)
     print(f"[splitch] Starting local agent (:{args.agent_port}) -> engine {engine_url}")
+    popen_kwargs: dict[str, Any] = {"env": agent_env}
+    if sys.platform == "win32":
+        popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
     agent_proc = subprocess.Popen(
         agent_cmd,
-        env=agent_env,
+        **popen_kwargs,
     )
     time.sleep(0.8)
     print(f"[splitch] Dashboard + API ready at {scheme}://127.0.0.1:{args.port}")
@@ -569,6 +615,48 @@ def _cmd_tls(args: argparse.Namespace) -> int:
         if info.get("not_after"):
             print(f"  [ok] Valid Until:        {info['not_after']}")
         print(f"\nStart HTTPS directly:\n  splitch router --ssl-certfile {cert} --ssl-keyfile {key}")
+        return 0
+
+    if args.tls_cmd == "trust":
+        out_dir = Path(args.out_dir).expanduser() if getattr(args, "out_dir", None) else default_certs_dir()
+        ca_cert = out_dir / "cluster-ca.pem"
+        if not ca_cert.is_file():
+            try:
+                ensure_router_cert(certs_dir=out_dir)
+            except (OSError, RuntimeError, ValueError) as exc:
+                print(f"[splitch] Failed to initialize Cluster CA: {exc}", file=sys.stderr)
+                return 1
+        if sys.platform == "win32":
+            certutil = shutil.which("certutil") or "certutil.exe"
+            proc = subprocess.run(
+                [certutil, "-user", "-addstore", "Root", str(ca_cert)],
+                capture_output=True,
+                text=True,
+                timeout=15.0,
+                check=False,
+            )
+            if proc.returncode != 0:
+                print(f"[splitch] certutil failed: {proc.stderr or proc.stdout}", file=sys.stderr)
+                return 1
+            print(f"  [ok] Trusted Cluster Root CA in Windows CurrentUser\\Root store: {ca_cert}")
+            return 0
+        if sys.platform == "darwin":
+            keychain = str(Path.home() / "Library" / "Keychains" / "login.keychain-db")
+            proc = subprocess.run(
+                ["security", "add-trusted-cert", "-r", "trustRoot", "-k", keychain, str(ca_cert)],
+                capture_output=True,
+                text=True,
+                timeout=15.0,
+                check=False,
+            )
+            if proc.returncode != 0:
+                print(f"[splitch] security add-trusted-cert failed: {proc.stderr or proc.stdout}", file=sys.stderr)
+                return 1
+            print(f"  [ok] Trusted Cluster Root CA in macOS login keychain: {ca_cert}")
+            return 0
+        print(f"  Cluster Root CA: {ca_cert}")
+        print(f"  Linux (Debian/Ubuntu): sudo cp {ca_cert} /usr/local/share/ca-certificates/splitch-ca.crt && sudo update-ca-certificates")
+        print(f"  Linux (Fedora/Arch):   sudo trust anchor {ca_cert}")
         return 0
 
     if args.tls_cmd == "letsencrypt":
@@ -1142,6 +1230,7 @@ def _cmd_rollback(args: argparse.Namespace) -> int:
 
 
 def main() -> None:
+    _ensure_std_streams()
     parser = argparse.ArgumentParser(
         prog="splitch",
         description="Splitch — Hardware-aware multi-node local AI router & control plane",
@@ -1256,6 +1345,13 @@ def main() -> None:
     p_tls_init.add_argument("--force", action="store_true", help="Overwrite existing self-signed cert")
     p_tls_init.set_defaults(func=_cmd_tls)
 
+    p_tls_trust = tls_sub.add_parser(
+        "trust",
+        help="Install Splitch's local Cluster Root CA into your user OS trust store (Windows/macOS)",
+    )
+    p_tls_trust.add_argument("--out-dir", default=None, help="Directory containing cluster-ca.pem")
+    p_tls_trust.set_defaults(func=_cmd_tls)
+
     p_tls_le = tls_sub.add_parser("letsencrypt", help="Issue a Let's Encrypt certificate via certbot")
     p_tls_le.add_argument("domain", help="Public domain name (e.g. ai.example.com)")
     p_tls_le.add_argument("--email", required=True, help="Contact email for Let's Encrypt ACME")
@@ -1360,7 +1456,7 @@ def main() -> None:
         help="With --fix, also install or update the managed sd.cpp image/video engine",
     )
     p_doc.add_argument(
-        "--backend", choices=["auto", "cuda", "rocm", "vulkan", "metal", "cpu"], default="auto"
+        "--backend", choices=["auto", "cuda", "rocm", "vulkan", "sycl", "metal", "cpu"], default="auto"
     )
     p_doc.set_defaults(func=_cmd_doctor)
 
@@ -1374,7 +1470,7 @@ def main() -> None:
     p_eng_st.add_argument("--json", action="store_true")
     p_eng_st.add_argument("--check-remote", action="store_true", help="Check latest llama.cpp release")
     p_eng_st.add_argument(
-        "--backend", choices=["auto", "cuda", "rocm", "vulkan", "metal", "cpu"], default="auto"
+        "--backend", choices=["auto", "cuda", "rocm", "vulkan", "sycl", "metal", "cpu"], default="auto"
     )
     p_eng_st.set_defaults(func=_cmd_engine)
 
@@ -1385,7 +1481,7 @@ def main() -> None:
         "target", nargs="?", choices=["llama.cpp", "ollama", "sd.cpp", "mlx-lm", "strata"], default="llama.cpp"
     )
     p_eng_in.add_argument(
-        "--backend", choices=["auto", "cuda", "rocm", "vulkan", "metal", "cpu"], default="auto"
+        "--backend", choices=["auto", "cuda", "rocm", "vulkan", "sycl", "metal", "cpu"], default="auto"
     )
     p_eng_in.add_argument("--version", default="latest", help="Release tag (e.g. latest or b12627)")
     p_eng_in.add_argument("--bin-dir", default=None, help="Directory for engine shims")
@@ -1400,7 +1496,7 @@ def main() -> None:
         "target", nargs="?", choices=["llama.cpp", "ollama", "sd.cpp", "mlx-lm", "strata"], default="llama.cpp"
     )
     p_eng_up.add_argument(
-        "--backend", choices=["auto", "cuda", "rocm", "vulkan", "metal", "cpu"], default="auto"
+        "--backend", choices=["auto", "cuda", "rocm", "vulkan", "sycl", "metal", "cpu"], default="auto"
     )
     p_eng_up.add_argument("--bin-dir", default=None, help="Directory for llama-server shim")
     p_eng_up.add_argument("--force", action="store_true", help="Force reinstall even if up to date")
@@ -1422,7 +1518,7 @@ def main() -> None:
     )
     p_upd.add_argument(
         "--engine-backend",
-        choices=["auto", "cuda", "rocm", "vulkan", "metal", "cpu"],
+        choices=["auto", "cuda", "rocm", "vulkan", "sycl", "metal", "cpu"],
         default="auto",
     )
     p_upd.add_argument("--no-restart", action="store_true", help="Do not restart active OS services")

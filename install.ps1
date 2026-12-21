@@ -435,6 +435,15 @@ $HwSummary = "CPU"
 if (Get-Command nvidia-smi -ErrorAction SilentlyContinue) {
     $Gpu = (& nvidia-smi --query-gpu=name --format=csv,noheader 2>$null | Select-Object -First 1)
     if ($Gpu) { $HwSummary = "NVIDIA CUDA ($($Gpu.Trim()))" }
+} else {
+    try {
+        $WinGpu = Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -and $_.Name -notmatch "Microsoft Basic|Virtual" } |
+            Select-Object -First 1
+        if ($WinGpu -and $WinGpu.Name) {
+            $HwSummary = "Vulkan ($($WinGpu.Name.Trim()))"
+        }
+    } catch {}
 }
 Write-Step "Installing / Updating Splitch on Windows ($OsArch) - $HwSummary"
 

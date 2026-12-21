@@ -83,7 +83,14 @@ def classify_vendor(raw_vendor: str | None, name: str = "") -> GpuVendor:
         return "nvidia"
     if "amd" in combo or "radeon" in combo or "instinct" in combo or "ati " in combo:
         return "amd"
-    if "intel" in combo or "arc " in combo or "iris" in combo or "uhd graphics" in combo:
+    if (
+        "intel" in combo
+        or "arc " in combo
+        or "arc(" in combo
+        or "iris" in combo
+        or "uhd graphics" in combo
+        or "xe graphics" in combo
+    ):
         return "intel"
     if "apple" in combo:
         return "apple"
@@ -294,6 +301,119 @@ def parse_rocm_json(raw_json: str) -> list[GpuDevice]:
     return gpus
 
 
+def _is_intel_igpu(name: str, dedicated_vram_mb: float = 0.0) -> bool:
+    """Return True if an Intel GPU name/VRAM signature indicates an integrated GPU (shared RAM)."""
+    low = name.lower()
+    if any(tok in low for tok in ("uhd", "iris", "hd graphics", "xe graphics")):
+        return True
+    # Discrete Intel Arc (A380/A750/A770/B580) has >= 4 GB dedicated VRAM; Core Ultra Arc iGPU does not
+    if ("intel(r) graphics" in low or "arc(tm) graphics" in low) and dedicated_vram_mb < 2048.0:
+        return True
+    return dedicated_vram_mb == 0.0 and "arc" not in low
+
+
+def _shared_igpu_vram_budget_mb() -> tuple[float, float, float]:
+    """Return `(total_mb, used_mb, free_mb)` using WDDM/DRM 50% shared system RAM budget."""
+    mem = psutil.virtual_memory()
+    total_mb = round((mem.total / (1024 * 1024)) * 0.5, 1)
+    avail_mb = round(mem.available / (1024 * 1024), 1)
+    free_mb = round(min(avail_mb, total_mb), 1)
+    used_mb = round(max(0.0, total_mb - free_mb), 1)
+    return total_mb, used_mb, free_mb
+
+
+def parse_xpu_smi_stats_json(raw_json: str) -> dict[str, float | None]:
+    """Parse live util %, VRAM used MB, and GPU temp C from `xpu-smi stats -d <id> -j`."""
+    if not raw_json:
+        return {}
+    try:
+        data = json.loads(raw_json)
+    except ValueError:
+        return {}
+    metrics = data.get("device_level") if isinstance(data, dict) else None
+    if not isinstance(metrics, list):
+        return {}
+    out: dict[str, float | None] = {}
+    for entry in metrics:
+        if not isinstance(entry, dict):
+            continue
+        mtype = str(entry.get("metrics_type") or "").upper()
+        val = entry.get("value")
+        if not isinstance(val, (int, float)):
+            continue
+        if "GPU_UTILIZATION" in mtype:
+            out["util_percent"] = round(float(val), 1)
+        elif "GPU_MEMORY_USED" in mtype:
+            # xpu-smi reports memory_used in MiB
+            out["vram_used_mb"] = round(float(val), 1)
+        elif "GPU_CORE_TEMPERATURE" in mtype or "GPU_TEMP" in mtype:
+            out["temp_c"] = round(float(val), 1)
+    return out
+
+
+def parse_windows_cim_json(raw_json: str, reg_vram_json: str = "") -> list[GpuDevice]:
+    """
+    Parse Windows `Win32_VideoController` JSON combined with optional 64-bit registry
+    `HardwareInformation.qwMemorySize` JSON (which fixes WMI's 4 GB uint32 AdapterRAM cap)
+    and WDDM 50% shared RAM budgeting for Intel integrated GPUs.
+    """
+    if not raw_json:
+        return []
+    try:
+        parsed = json.loads(raw_json)
+        items = parsed if isinstance(parsed, list) else [parsed]
+    except ValueError:
+        return []
+
+    reg_vram_by_name: dict[str, float] = {}
+    if reg_vram_json:
+        try:
+            reg_parsed = json.loads(reg_vram_json)
+            reg_items = reg_parsed if isinstance(reg_parsed, list) else [reg_parsed]
+            for rit in reg_items:
+                if not isinstance(rit, dict):
+                    continue
+                rname = str(rit.get("DriverDesc") or "").strip().lower()
+                qmem = rit.get("qwMemorySize")
+                if rname and isinstance(qmem, (int, float)) and qmem > 0:
+                    reg_vram_by_name[rname] = round(float(qmem) / (1024 * 1024), 1)
+        except ValueError:
+            pass
+
+    gpus: list[GpuDevice] = []
+    for item in items:
+        if not isinstance(item, dict) or not item.get("Name"):
+            continue
+        name = str(item["Name"]).strip()
+        if "microsoft basic" in name.lower() or "virtual" in name.lower():
+            continue
+        pnp = str(item.get("PNPDeviceID") or "")
+        vend_m = re.search(r"VEN_([0-9A-Fa-f]{4})", pnp)
+        vendor = classify_vendor(f"0x{vend_m.group(1)}" if vend_m else None, name)
+        ram_b = item.get("AdapterRAM") or 0
+        wmi_mb = round(float(ram_b) / (1024 * 1024), 1) if isinstance(ram_b, (int, float)) and ram_b > 0 else 0.0
+        vram_mb = max(wmi_mb, reg_vram_by_name.get(name.lower(), 0.0))
+        vram_used = 0.0
+        vram_free = vram_mb
+        is_unified = False
+        if vendor == "intel" and _is_intel_igpu(name, vram_mb):
+            is_unified = True
+            vram_mb, vram_used, vram_free = _shared_igpu_vram_budget_mb()
+        gpus.append(
+            GpuDevice(
+                index=len(gpus),
+                vendor=vendor,
+                name=name,
+                vram_total_mb=vram_mb,
+                vram_used_mb=vram_used,
+                vram_free_mb=vram_free,
+                is_unified=is_unified,
+                backend_hint="cuda" if vendor == "nvidia" else "vulkan",
+            )
+        )
+    return gpus
+
+
 def parse_xpu_smi_json(raw_json: str) -> list[GpuDevice]:
     """Parse Intel Arc / Data Center GPUs from `xpu-smi discovery -j`."""
     if not raw_json:
@@ -429,6 +549,11 @@ def probe_linux_drm_sysfs(drm_root: Path | None = None) -> list[GpuDevice]:
             "other": "vulkan",
         }[vendor]
 
+        is_unified = False
+        if vendor == "intel" and total_mb == 0.0:
+            is_unified = True
+            total_mb, used_mb, free_mb = _shared_igpu_vram_budget_mb()
+
         gpus.append(
             GpuDevice(
                 index=len(gpus),
@@ -441,7 +566,7 @@ def probe_linux_drm_sysfs(drm_root: Path | None = None) -> list[GpuDevice]:
                 util_percent=round(util, 1),
                 temp_c=temp_c,
                 non_llm_vram_mb=0.0,
-                is_unified=False,
+                is_unified=is_unified,
                 backend_hint=backend_hint,
             )
         )
@@ -698,11 +823,64 @@ async def _collect_intel_xpu_async() -> list[GpuDevice]:
     return parse_xpu_smi_json(out) if rc == 0 else []
 
 
+async def _poll_intel_xpu_stats_async(xpu_gpus: list[GpuDevice]) -> list[GpuDevice]:
+    """Refresh live utilization, VRAM used, and temp for Intel Arc/DC GPUs via `xpu-smi stats`."""
+    if not xpu_gpus or not shutil.which("xpu-smi"):
+        return xpu_gpus
+    updated: list[GpuDevice] = []
+    for idx, g in enumerate(xpu_gpus):
+        rc, out = await _run_async(["xpu-smi", "stats", "-d", str(idx), "-j"], timeout=2.5)
+        stats = parse_xpu_smi_stats_json(out) if rc == 0 else {}
+        if stats:
+            used_mb = stats.get("vram_used_mb")
+            eff_used = float(used_mb) if used_mb is not None else g.vram_used_mb
+            eff_free = round(max(0.0, g.vram_total_mb - eff_used), 1) if g.vram_total_mb > 0 else g.vram_free_mb
+            updated.append(
+                g.model_copy(
+                    update={
+                        "util_percent": float(stats["util_percent"])
+                        if stats.get("util_percent") is not None
+                        else g.util_percent,
+                        "vram_used_mb": eff_used,
+                        "vram_free_mb": eff_free,
+                        "temp_c": stats["temp_c"] if stats.get("temp_c") is not None else g.temp_c,
+                    }
+                )
+            )
+        else:
+            updated.append(g)
+    return updated
+
+
 async def _collect_vulkan_async() -> list[GpuDevice]:
     if not shutil.which("vulkaninfo"):
         return []
     rc, out = await _run_async(["vulkaninfo", "--summary"], timeout=4.0)
     return parse_vulkaninfo_summary(out) if rc == 0 else []
+
+
+_WIN_CIM_PS_SCRIPT = (
+    "$vc = @(Get-CimInstance Win32_VideoController | Select-Object Name,AdapterRAM,PNPDeviceID); "
+    "$reg = @(Get-ItemProperty -Path 'HKLM:\\SYSTEM\\ControlSet001\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}\\0*' "
+    "-Name 'DriverDesc','HardwareInformation.qwMemorySize' -ErrorAction SilentlyContinue | "
+    "ForEach-Object { @{ DriverDesc = $_.DriverDesc; qwMemorySize = $_.'HardwareInformation.qwMemorySize' } }); "
+    "@{ vc = $vc; reg = $reg } | ConvertTo-Json -Depth 4 -Compress"
+)
+
+
+def _parse_win_combined_json(out: str) -> list[GpuDevice]:
+    if not out:
+        return []
+    try:
+        blob = json.loads(out)
+    except ValueError:
+        return []
+    if isinstance(blob, dict) and "vc" in blob:
+        return parse_windows_cim_json(
+            json.dumps(blob.get("vc") or []),
+            json.dumps(blob.get("reg") or []),
+        )
+    return parse_windows_cim_json(out)
 
 
 async def _collect_windows_cim_async() -> list[GpuDevice]:
@@ -712,44 +890,37 @@ async def _collect_windows_cim_async() -> list[GpuDevice]:
     if not ps_bin:
         return []
     rc, out = await _run_async(
-        [
-            ps_bin,
-            "-NoProfile",
-            "-Command",
-            "Get-CimInstance Win32_VideoController | Select-Object Name,AdapterRAM,PNPDeviceID | ConvertTo-Json -Compress",
-        ],
-        timeout=4.0,
+        [ps_bin, "-NoProfile", "-Command", _WIN_CIM_PS_SCRIPT],
+        timeout=5.0,
     )
-    if rc != 0 or not out:
+    return _parse_win_combined_json(out) if rc == 0 else []
+
+
+def _collect_windows_cim_sync() -> list[GpuDevice]:
+    if sys.platform != "win32":
         return []
-    try:
-        parsed = json.loads(out)
-        items = parsed if isinstance(parsed, list) else [parsed]
-    except ValueError:
+    ps_bin = shutil.which("powershell") or shutil.which("pwsh")
+    if not ps_bin:
         return []
-    gpus: list[GpuDevice] = []
-    for item in items:
-        if not isinstance(item, dict) or not item.get("Name"):
-            continue
-        name = str(item["Name"]).strip()
-        if "microsoft basic" in name.lower() or "virtual" in name.lower():
-            continue
-        pnp = str(item.get("PNPDeviceID") or "")
-        vend_m = re.search(r"VEN_([0-9A-Fa-f]{4})", pnp)
-        vendor = classify_vendor(f"0x{vend_m.group(1)}" if vend_m else None, name)
-        ram_b = item.get("AdapterRAM") or 0
-        vram_mb = round(float(ram_b) / (1024 * 1024), 1) if isinstance(ram_b, (int, float)) and ram_b > 0 else 0.0
-        gpus.append(
-            GpuDevice(
-                index=len(gpus),
-                vendor=vendor,
-                name=name,
-                vram_total_mb=vram_mb,
-                vram_free_mb=vram_mb,
-                backend_hint="cuda" if vendor == "nvidia" else "vulkan",
-            )
-        )
-    return gpus
+    rc, out = _run_sync(
+        [ps_bin, "-NoProfile", "-Command", _WIN_CIM_PS_SCRIPT],
+        timeout=5.0,
+    )
+    return _parse_win_combined_json(out) if rc == 0 else []
+
+
+def _refresh_windows_unified_vram(win_gpus: list[GpuDevice]) -> list[GpuDevice]:
+    """Refresh live unified/shared VRAM free/used for Windows iGPUs without spawning subprocesses."""
+    if not win_gpus:
+        return win_gpus
+    out: list[GpuDevice] = []
+    for g in win_gpus:
+        if g.is_unified:
+            tot, used, free = _shared_igpu_vram_budget_mb()
+            out.append(g.model_copy(update={"vram_total_mb": tot, "vram_used_mb": used, "vram_free_mb": free}))
+        else:
+            out.append(g)
+    return out
 
 
 # Static topology caches — never spawn expensive GPU-context probes (vulkaninfo, xpu-smi
@@ -813,8 +984,11 @@ async def collect_all_gpus(
     if _STATIC_WIN_CACHE is None:
         _STATIC_WIN_CACHE = await _collect_windows_cim_async()
 
+    live_xpu = await _poll_intel_xpu_stats_async(_STATIC_XPU_CACHE) if _STATIC_XPU_CACHE else []
+    live_win = _refresh_windows_unified_vram(_STATIC_WIN_CACHE) if _STATIC_WIN_CACHE else []
+
     base_merged = merge_gpu_lists(
-        nv_gpus, rocm_gpus, _STATIC_XPU_CACHE, drm_gpus, _STATIC_WIN_CACHE
+        nv_gpus, rocm_gpus, live_xpu, drm_gpus, live_win
     )
 
     if _STATIC_VULKAN_CACHE is None:
@@ -883,7 +1057,8 @@ def detect_gpus_sync() -> tuple[list[GpuDevice], str | None]:
             xpu_gpus = parse_xpu_smi_json(out_x)
 
     drm_gpus = probe_linux_drm_sysfs() if sys.platform.startswith("linux") else []
-    base_merged = merge_gpu_lists(nv_gpus, rocm_gpus, xpu_gpus, drm_gpus)
+    win_gpus = _collect_windows_cim_sync() if sys.platform == "win32" else []
+    base_merged = merge_gpu_lists(nv_gpus, rocm_gpus, xpu_gpus, drm_gpus, win_gpus)
 
     vk_gpus: list[GpuDevice] = []
     if _needs_vulkan_name_enrichment(base_merged) and shutil.which("vulkaninfo"):
