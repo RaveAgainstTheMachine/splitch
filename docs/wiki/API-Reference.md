@@ -39,7 +39,7 @@ curl http://localhost:8080/v1/models
 | `GET` | `/api/system/doctor?check_updates=false` | Structured environment diagnostics (Python, `uv`, Node, GPU, engine binary, local engines, SQLite, auth). |
 | `GET` | `/api/security/audit?refresh=false` | Return the cached or fresh offline supply-chain, MCP, Skill, and binary integrity audit report. |
 | `POST` | `/api/security/audit` | Run an on-demand supply-chain, OSV.dev CVE (`include_cve=true`), MCP, Skill, and binary integrity audit. |
-| `GET` | `/api/system/engine?check_remote=false` | Hardware accelerator detection, installed engine binaries/build tags, and matched upstream `llama.cpp` release asset. |
+| `GET` | `/api/system/engine?check_remote=false&channel=tested` | Hardware accelerator detection, installed engines & managed runtimes (`uv`, `Node.js`), and version status against `tested` (CI-verified ceiling) or `latest` channel. |
 | `GET` | `/api/system/update-status?fetch=false` | Current version, git branch/SHA, dirty status, and upstream commit diff (`fetch=true` runs `git fetch`). |
 | `POST` | `/api/control` | Update `gaming_mode` (`bool`) and/or `force_node` (`"auto"` or node ID). |
 | `POST` | `/api/nodes` | Dynamically register or update a compute node (`NodeRegisterRequest`). |
@@ -332,7 +332,7 @@ Authenticated with `SPLITCH_AGENT_TOKEN` when configured:
 | `POST` | `/api/system/tls/sign-csr` | Sign a worker node's PKCS#10 CSR with the router's Cluster Root CA (`agent_cert_pem` + `ca_bundle_pem`). |
 | `GET` | `/api/system/tls/ca-bundle` | Download the router's public Cluster Root CA / cert PEM for node enrollment (never private keys). |
 | `PATCH` | `/api/nodes/{node_id}` | Live-edit node display name, role, GPU yield settings, or URLs (persists across restarts). |
-| `GET` / `POST` | `/api/nodes/{node_id}/engine-config` | Read or update managed `llama-server` runtime flags via systemd drop-in / launchd plist. |
+| `GET` / `POST` | `/api/nodes/{node_id}/engine-config` | Read or update managed `llama-server` runtime flags (including `slot_save_path` for KV-prefix paging, persisted in `engine_runtime.json` across Linux/macOS/Windows and applied to systemd drop-in / launchd plist when present). |
 | `GET` | `/api/nodes/{node_id}/storage/usage` | Inspect node model, cache, partial download, and free disk usage. |
 | `POST` | `/api/nodes/{node_id}/storage/clean-cache` | Safely delete incomplete `.part` pulls and HF/llama cache blobs without touching completed models. |
 | `GET` / `PUT` | `/api/chat/rules` | Read or save `global_rules` (injected into all chat turns) and reusable `PromptPersona` presets. |

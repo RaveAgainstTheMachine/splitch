@@ -146,14 +146,16 @@ splitch engine install llama.cpp --dry-run
 splitch engine install sd.cpp --dry-run
 
 # Atomically install or upgrade managed llama.cpp, stable-diffusion.cpp (`sd-server`), Apple Silicon MLX (`mlx-lm`), or Strata (`Niko1221/Strata`)
-splitch engine install llama.cpp --backend auto
-splitch engine install sd.cpp --backend auto
+# Default `--channel tested` caps updates at CI-verified releases; pass `--channel latest` for bleeding edge.
+# All swaps run post-swap binary/flag smoke checks and auto-rollback to the previous version on failure.
+splitch engine install llama.cpp --backend auto [--channel tested|latest]
+splitch engine install sd.cpp --backend auto [--channel tested|latest]
 splitch engine install mlx-lm          # macOS arm64 only: isolated uv venv + splitch-mlx-server
 splitch engine install strata          # SHA-256-verified Strata CLI for Linux/macOS arm64/Windows x64
-splitch engine update llama.cpp
-splitch engine update sd.cpp
-splitch engine update mlx-lm
-splitch engine update strata
+splitch engine update llama.cpp [--channel tested|latest]
+splitch engine update sd.cpp [--channel tested|latest]
+splitch engine update mlx-lm [--channel tested|latest]
+splitch engine update strata [--channel tested|latest]
 
 # Install or update Ollama via official installer / Homebrew / winget
 splitch engine install ollama
@@ -178,16 +180,17 @@ flowchart LR
 ```
 
 ```bash
-splitch update --check                   # dry-run: show Splitch & engine updates without modifying files
+splitch update --check                   # dry-run: show Splitch, engine & managed runtime updates without modifying files
 splitch update                           # pull + uv sync + conditional UI rebuild + service restart
-splitch update --with-engine             # update Splitch AND managed inference engine together
+splitch update --with-engine             # also update managed runtimes (uv, Node.js via SHA-256) + installed engines (tested channel)
+splitch update --with-engine --engine-channel latest  # opt into bleeding-edge upstream engine releases (with smoke-check auto-rollback)
 splitch update --agent-only              # skip UI rebuild on headless worker nodes
 splitch update --rebuild-ui              # force dashboard rebuild even if unchanged
 splitch update --no-restart              # skip automatic systemd / launchd restart
 splitch update --branch main --force     # override branch or bypass dirty-tree guard
 ```
 
-> **UI Cluster Update & Rollback:** `splitch-router` also checks upstream every 6 hours (`SPLITCH_UPDATE_CHECK_INTERVAL_S=21600`, `0` to disable), surfaces an **Update** pill in the topbar & system tray, and lets authenticated/localhost users run **Update All Nodes** (updating worker nodes first, rolling back siblings on partial failure, then updating the router) or **Rollback Cluster** from **Settings → Security & System**.
+> **UI Cluster Update, Engine Channel & Rollback:** `splitch-router` checks upstream every 6 hours (`SPLITCH_UPDATE_CHECK_INTERVAL_S=21600`, `0` to disable), surfaces an **Update** pill in the topbar & system tray, and lets authenticated/localhost users choose the **Engine channel** (`Tested` default vs `Latest` bleeding edge, also configurable via `SPLITCH_ENGINE_CHANNEL`), toggle **Include installed engines & runtimes (llama.cpp, sd.cpp, strata, mlx-lm, uv, Node.js)**, and run **Update All Nodes** or **Rollback Cluster** from **Settings → Security & System**.
 
 ### `splitch launch`, `splitch tray`, `splitch stop` & `splitch desktop` — Desktop Launcher & Universal System Tray
 
