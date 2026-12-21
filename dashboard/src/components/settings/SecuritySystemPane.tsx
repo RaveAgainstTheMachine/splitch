@@ -41,6 +41,30 @@ function stepLabel(status: NodeUpdateStepStatus): string {
   }
 }
 
+export function buildReportBugUrl(version: string, platform: string, engine: string): string {
+  const cleanVer = version.trim() ? (version.trim().startsWith("v") ? version.trim() : `v${version.trim()}`) : "";
+  const lowPlat = (platform || "").toLowerCase();
+  let normOs = "Other";
+  if (lowPlat.includes("linux")) normOs = "Linux";
+  else if (lowPlat.includes("darwin") || lowPlat.includes("mac")) normOs = "macOS (Apple Silicon)";
+  else if (lowPlat.includes("win")) normOs = "Windows 11";
+  const lowEng = (engine || "").trim().toLowerCase();
+  let normEngine = "Other";
+  if (lowEng.includes("ollama")) normEngine = "Ollama";
+  else if (lowEng.includes("llama")) normEngine = "llama.cpp";
+  else if (lowEng.includes("mlx")) normEngine = "mlx-lm";
+  else if (lowEng.includes("strata")) normEngine = "Strata";
+  else if (lowEng.includes("sd")) normEngine = "sd.cpp";
+  else if (lowEng.includes("comfy")) normEngine = "ComfyUI";
+  const params = new URLSearchParams({
+    template: "bug_report.yml",
+    ...(cleanVer ? { version: cleanVer } : {}),
+    os: normOs,
+    engine: normEngine
+  });
+  return `https://github.com/RaveAgainstTheMachine/splitch/issues/new?${params.toString()}`;
+}
+
 export function SecuritySystemPane({
   settings,
   setSettings,
@@ -566,15 +590,38 @@ export function SecuritySystemPane({
           <strong>
             <Download size={13} aria-hidden="true" /> Software &amp; Engine Updates
           </strong>
-          <button
-            type="button"
-            className="btn btn--sm"
-            disabled={checkingUpdates}
-            onClick={() => void loadSystemDiagnostics(true)}
-          >
-            <RefreshCw size={12} aria-hidden="true" />
-            {checkingUpdates ? "Checking GitHub…" : "Check for Updates"}
-          </button>
+          <div className="row-actions">
+            <a
+              href={buildReportBugUrl(
+                routerVersion,
+                engineStatus?.platform || "",
+                snapshot?.nodes?.find((n) => n.online && n.telemetry?.engine)?.telemetry?.engine || ""
+              )}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="btn btn--sm"
+              title="Open pre-filled GitHub bug report (version, OS, and engine only)"
+            >
+              Report Bug <ExternalLink size={11} aria-hidden="true" />
+            </a>
+            <a
+              href="https://github.com/RaveAgainstTheMachine/splitch/discussions"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="btn btn--sm"
+            >
+              Discussions <ExternalLink size={11} aria-hidden="true" />
+            </a>
+            <button
+              type="button"
+              className="btn btn--sm"
+              disabled={checkingUpdates}
+              onClick={() => void loadSystemDiagnostics(true)}
+            >
+              <RefreshCw size={12} aria-hidden="true" />
+              {checkingUpdates ? "Checking GitHub…" : "Check for Updates"}
+            </button>
+          </div>
         </div>
         {updateStatus && (
           <div className="probe-list">

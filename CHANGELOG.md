@@ -3,6 +3,14 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.64.0] - 2026-12-20
+
+### Live `v0.63.0` Benchmarks, Human-Voice README & Community Prep
+- **Live Cluster Benchmarks (`docs/wiki/Benchmarks.md`):** Replaced stale `v0.38.0` baseline with live `v0.63.0` numbers over CA-verified HTTPS (`heavy` 49.13 tok/s, Gaming-Mode yield `40.4 ms` / recover `27.9 ms`, cold prefill 8k/32k, plus transparent `--slot-save-path` note for disk KV restore).
+- **README De-Densification (`README.md`):** Rewrote from ~291 dense lines to ~145 scannable lines with a plain 2-sentence positioning opener, Gaming-Mode + KV lifecycle focus, honest Core/Beta table, and HTTPS-first Quickstart.
+- **GitHub Issue Templates & Discussions (`.github/ISSUE_TEMPLATE/`):** Added YAML issue forms for `bug_report.yml` and `feature_request.yml`, plus `config.yml` linking to GitHub Discussions (enabled on repository).
+- **In-App Report Bug & Discussions Links (`dashboard/src/components/settings/SecuritySystemPane.tsx`):** Added `buildReportBugUrl()` pre-filling only Splitch version, OS, and active engine (zero hostnames, IPs, or local paths) alongside external **Discussions** link.
+
 ## [0.63.0] - 2026-12-20
 
 ### Cross-Platform Multi-Engine Updater, Service/Tray Self-Restart & Clean Update UI

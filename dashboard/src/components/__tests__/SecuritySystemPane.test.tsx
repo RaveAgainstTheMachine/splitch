@@ -1,8 +1,8 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { SecuritySystemPane } from "../settings/SecuritySystemPane";
-import type { EngineStatus, RuntimeSettings, UpdateStatus } from "../../types";
+import { SecuritySystemPane, buildReportBugUrl } from "../settings/SecuritySystemPane";
+import type { DashboardSnapshot, EngineStatus, RuntimeSettings, UpdateStatus } from "../../types";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -191,7 +191,7 @@ function mockFetchEndpoints() {
   });
 }
 
-async function mountPane(): Promise<HTMLDivElement> {
+async function mountPane(snapshot: DashboardSnapshot | null = null): Promise<HTMLDivElement> {
   mockFetchEndpoints();
   container = document.createElement("div");
   document.body.appendChild(container);
@@ -205,7 +205,7 @@ async function mountPane(): Promise<HTMLDivElement> {
         setOriginsText={vi.fn()}
         saving={false}
         saveSettings={vi.fn(async () => {})}
-        snapshot={null}
+        snapshot={snapshot}
       />
     );
   });
@@ -295,5 +295,176 @@ describe("SecuritySystemPane v0.63.0 update UI", () => {
     expect(nodeRow).toBeDefined();
     expect(nodeRow!.textContent).toContain("22.14.0");
     expect(nodeRow!.querySelector(".pill--ok")?.textContent).toBe("Current");
+  });
+});
+
+describe("SecuritySystemPane v0.64.0 community & bug report links", () => {
+  const ALLOWED_QUERY_KEYS = new Set(["template", "version", "os", "engine"]);
+
+  it("buildReportBugUrl normalizes OS, version prefix, engine truncation, and enforces privacy keys", () => {
+    const cases: Array<{
+      args: [string, string, string];
+      expectedOs: string;
+      expectedVersion: string | null;
+      expectedEngine: string;
+    }> = [
+      {
+        args: ["0.64.0", "Linux x86_64", "llama.cpp"],
+        expectedOs: "Linux",
+        expectedVersion: "v0.64.0",
+        expectedEngine: "llama.cpp"
+      },
+      {
+        args: ["v0.64.0", "Darwin", "mlx-lm"],
+        expectedOs: "macOS (Apple Silicon)",
+        expectedVersion: "v0.64.0",
+        expectedEngine: "mlx-lm"
+      },
+      {
+        args: [" 0.64.0 ", "macOS", "Strata"],
+        expectedOs: "macOS (Apple Silicon)",
+        expectedVersion: "v0.64.0",
+        expectedEngine: "Strata"
+      },
+      {
+        args: ["v0.64.0", "win32", "Ollama"],
+        expectedOs: "Windows 11",
+        expectedVersion: "v0.64.0",
+        expectedEngine: "Ollama"
+      },
+      {
+        args: ["", "FreeBSD", ""],
+        expectedOs: "Other",
+        expectedVersion: null,
+        expectedEngine: "Other"
+      },
+      {
+        args: ["0.64.0", "Linux x86_64", "llama-server"],
+        expectedOs: "Linux",
+        expectedVersion: "v0.64.0",
+        expectedEngine: "llama.cpp"
+      },
+      {
+        args: ["0.64.0", "UnknownOS", "very-long-custom-engine-identifier-beyond-32-chars"],
+        expectedOs: "Other",
+        expectedVersion: "v0.64.0",
+        expectedEngine: "Other"
+      }
+    ];
+
+    for (const tc of cases) {
+      const parsed = new URL(buildReportBugUrl(...tc.args));
+      expect(`${parsed.origin}${parsed.pathname}`).toBe(
+        "https://github.com/RaveAgainstTheMachine/splitch/issues/new"
+      );
+      expect(parsed.searchParams.get("template")).toBe("bug_report.yml");
+      expect(parsed.searchParams.get("os")).toBe(tc.expectedOs);
+      expect(parsed.searchParams.get("version")).toBe(tc.expectedVersion);
+      expect(parsed.searchParams.get("engine")).toBe(tc.expectedEngine);
+      expect(parsed.searchParams.get("engine")!.length).toBeLessThanOrEqual(32);
+
+      for (const key of parsed.searchParams.keys()) {
+        expect(ALLOWED_QUERY_KEYS.has(key)).toBe(true);
+      }
+    }
+  });
+
+  it("renders Report Bug and Discussions links with target=_blank, rel=noopener noreferrer, and zero private node leaks", async () => {
+    const snapshotWithSensitiveNode: DashboardSnapshot = {
+      version: "0.64.0",
+      uptime_s: 120,
+      control: {
+        gaming_mode: false,
+        force_node: ""
+      },
+      nodes: [
+        {
+          node_id: "private-node-id-01",
+          display_name: "workstation.internal.lan",
+          role: "gpu",
+          yield_on_gaming: true,
+          agent_url: "https://192.168.50.10:8090",
+          engine_url: "http://192.168.50.10:8081",
+          online: true,
+          latency_ms: 4.2,
+          in_flight: 0,
+          busy_reason: null,
+          telemetry: {
+            node_id: "private-node-id-01",
+            role: "gpu",
+            platform: "Darwin",
+            timestamp: 1700000000,
+            online: true,
+            version: "0.64.0",
+            cpu_percent: 12,
+            ram_total_mb: 32768,
+            ram_used_mb: 8192,
+            ram_available_mb: 24576,
+            gpu_name: "Apple M4",
+            vram_total_mb: 24576,
+            vram_used_mb: 4096,
+            vram_free_mb: 20480,
+            gpu_util_percent: 10,
+            gpu_temp_c: 45,
+            gpu_processes: [],
+            non_llm_vram_mb: 0,
+            storage_path: "/Users/privateuser/splitch-models",
+            storage_mounted: true,
+            storage_total_gb: 1000,
+            storage_free_gb: 500,
+            engine: "mlx-lm",
+            engine_healthy: true,
+            engine_url: "http://192.168.50.10:8081",
+            context_length: 8192,
+            tools_enabled: false,
+            workspace_root: "/Users/privateuser/workspace",
+            models: []
+          }
+        }
+      ],
+      aliases: [],
+      traces: []
+    };
+
+    const el = await mountPane(snapshotWithSensitiveNode);
+    const links = Array.from(el.querySelectorAll("a"));
+
+    const reportLink = links.find((a) => a.textContent?.includes("Report Bug"));
+    expect(reportLink).toBeDefined();
+    expect(reportLink!.getAttribute("target")).toBe("_blank");
+    expect(reportLink!.getAttribute("rel")).toBe("noopener noreferrer");
+
+    const reportHref = reportLink!.getAttribute("href") ?? "";
+    const parsedReport = new URL(reportHref);
+    expect(`${parsedReport.origin}${parsedReport.pathname}`).toBe(
+      "https://github.com/RaveAgainstTheMachine/splitch/issues/new"
+    );
+    expect(parsedReport.searchParams.get("template")).toBe("bug_report.yml");
+    expect(parsedReport.searchParams.get("version")).toBe("v0.64.0");
+    expect(parsedReport.searchParams.get("os")).toBe("macOS (Apple Silicon)");
+    expect(parsedReport.searchParams.get("engine")).toBe("mlx-lm");
+    for (const key of parsedReport.searchParams.keys()) {
+      expect(ALLOWED_QUERY_KEYS.has(key)).toBe(true);
+    }
+
+    for (const leaked of [
+      "private-node-id-01",
+      "workstation.internal.lan",
+      "192.168.50.10",
+      "/Users/privateuser/splitch-models",
+      "/Users/privateuser/workspace",
+      "8090",
+      "8081"
+    ]) {
+      expect(reportHref).not.toContain(leaked);
+    }
+
+    const discussionsLink = links.find((a) => a.textContent?.includes("Discussions"));
+    expect(discussionsLink).toBeDefined();
+    expect(discussionsLink!.getAttribute("href")).toBe(
+      "https://github.com/RaveAgainstTheMachine/splitch/discussions"
+    );
+    expect(discussionsLink!.getAttribute("target")).toBe("_blank");
+    expect(discussionsLink!.getAttribute("rel")).toBe("noopener noreferrer");
   });
 });

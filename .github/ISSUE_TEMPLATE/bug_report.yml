@@ -1,0 +1,65 @@
+name: Bug Report
+description: Report a bug or regression in Splitch
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Splitch Version
+      placeholder: v0.64.0
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System
+      options:
+        - Linux
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Windows 11
+        - Windows 10
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: hardware
+    attributes:
+      label: GPU / Memory
+      placeholder: e.g. RTX 4090 24GB, Apple M4 16GB, CPU-only
+  - type: dropdown
+    id: engine
+    attributes:
+      label: Active Engine
+      options:
+        - llama.cpp
+        - mlx-lm
+        - Strata
+        - Ollama
+        - sd.cpp
+        - ComfyUI
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: summary
+    attributes:
+      label: What Happened?
+      description: Clear description of the bug and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction Steps
+      placeholder: |
+        1. Start Splitch with ...
+        2. Run ...
+        3. Observe ...
+  - type: textarea
+    id: logs
+    attributes:
+      label: Sanitized Logs
+      description: Remove any private IPs, hostnames, API keys, or local paths before posting.
+      render: text

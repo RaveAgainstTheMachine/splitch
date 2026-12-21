@@ -1,0 +1,32 @@
+name: Feature Request
+description: Suggest an improvement or new capability for Splitch
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Routing / Gaming Mode
+        - KV Cache & Context Lifecycle
+        - Engines / Models
+        - Agent Chat / IDE
+        - Media Studio
+        - Installer / Updater
+        - Security / TLS
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Use Case
+      description: What problem does this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe how you'd like this to work.
