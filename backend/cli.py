@@ -1062,7 +1062,8 @@ def _cmd_engine(args: argparse.Namespace) -> int:
     res = install_or_update_engine(
         args.target,
         backend=args.backend,
-        version=getattr(args, "version", "latest"),
+        version=getattr(args, "version", "auto"),
+        channel=getattr(args, "channel", None),
         bin_dir=Path(args.bin_dir).expanduser() if getattr(args, "bin_dir", None) else None,
         force=bool(args.force),
         dry_run=bool(getattr(args, "dry_run", False)),
@@ -1090,6 +1091,7 @@ def _cmd_update(args: argparse.Namespace) -> int:
         check_only=bool(args.check),
         with_engine=bool(args.with_engine),
         engine_backend=args.engine_backend,
+        engine_channel=args.engine_channel,
         progress=progress,
     )
     for step in res.steps:
@@ -1483,7 +1485,12 @@ def main() -> None:
     p_eng_in.add_argument(
         "--backend", choices=["auto", "cuda", "rocm", "vulkan", "sycl", "metal", "cpu"], default="auto"
     )
-    p_eng_in.add_argument("--version", default="latest", help="Release tag (e.g. latest or b12627)")
+    p_eng_in.add_argument(
+        "--version", default="auto", help="Release tag (auto=channel default, latest, or e.g. b13581)"
+    )
+    p_eng_in.add_argument(
+        "--channel", choices=["tested", "latest"], default=None, help="Engine update channel (default: tested)"
+    )
     p_eng_in.add_argument("--bin-dir", default=None, help="Directory for engine shims")
     p_eng_in.add_argument("--force", action="store_true", help="Reinstall even if already at tag")
     p_eng_in.add_argument("--dry-run", action="store_true", help="Show resolved asset without downloading")
@@ -1497,6 +1504,9 @@ def main() -> None:
     )
     p_eng_up.add_argument(
         "--backend", choices=["auto", "cuda", "rocm", "vulkan", "sycl", "metal", "cpu"], default="auto"
+    )
+    p_eng_up.add_argument(
+        "--channel", choices=["tested", "latest"], default=None, help="Engine update channel (default: tested)"
     )
     p_eng_up.add_argument("--bin-dir", default=None, help="Directory for llama-server shim")
     p_eng_up.add_argument("--force", action="store_true", help="Force reinstall even if up to date")
@@ -1520,6 +1530,12 @@ def main() -> None:
         "--engine-backend",
         choices=["auto", "cuda", "rocm", "vulkan", "sycl", "metal", "cpu"],
         default="auto",
+    )
+    p_upd.add_argument(
+        "--engine-channel",
+        choices=["tested", "latest"],
+        default=None,
+        help="Engine update channel: tested (CI-verified ceiling, default) or latest (bleeding edge)",
     )
     p_upd.add_argument("--no-restart", action="store_true", help="Do not restart active OS services")
     p_upd.add_argument("--force", action="store_true", help="Proceed even if working tree is dirty")

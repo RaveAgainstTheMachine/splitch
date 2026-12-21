@@ -864,8 +864,13 @@ async def post_security_audit(req: _SecurityAuditRequest | None = None) -> Secur
 
 
 @app.get("/api/system/engine", response_model=EngineStatus)
-async def get_system_engine(check_remote: bool = False) -> EngineStatus:
-    return await asyncio.to_thread(get_engine_status, check_remote=check_remote)
+async def get_system_engine(
+    check_remote: bool = False,
+    channel: Literal["tested", "latest"] | None = None,
+) -> EngineStatus:
+    return await asyncio.to_thread(
+        get_engine_status, check_remote=check_remote, channel=channel
+    )
 
 
 @app.get("/api/system/update-status", response_model=UpdateStatus)
@@ -874,6 +879,9 @@ async def get_system_update_status(fetch: bool = False) -> UpdateStatus:
     if fetch and not res.error:
         prev_eng_avail = bool(
             cluster.update_summary and cluster.update_summary.engine_update_available
+        )
+        prev_rt_avail = bool(
+            cluster.update_summary and cluster.update_summary.runtime_update_available
         )
         prev_llama_tag = (
             cluster.update_summary.latest_llama_tag if cluster.update_summary else ""
@@ -886,6 +894,7 @@ async def get_system_update_status(fetch: bool = False) -> UpdateStatus:
             remote_version=res.remote_version,
             checked_at=time.time(),
             engine_update_available=prev_eng_avail,
+            runtime_update_available=prev_rt_avail,
             latest_llama_tag=prev_llama_tag,
         )
         await cluster.broadcast_snapshot()
@@ -973,7 +982,10 @@ async def _run_cluster_update_job(job: ClusterUpdateJob, req: ClusterUpdateReque
                     client,
                     node,
                     "/system/update",
-                    {"with_engine": req.with_engine},
+                    {
+                        "with_engine": req.with_engine,
+                        "engine_channel": req.engine_channel,
+                    },
                 )
                 entry.ok = bool(data.get("ok"))
                 entry.updated = bool(data.get("updated"))
@@ -1042,6 +1054,7 @@ async def _run_cluster_update_job(job: ClusterUpdateJob, req: ClusterUpdateReque
                 perform_update,
                 restart_services=False,
                 with_engine=req.with_engine,
+                engine_channel=req.engine_channel,
             )
             router_entry.ok = res.ok
             router_entry.updated = res.updated or res.ui_rebuilt

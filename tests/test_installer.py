@@ -813,11 +813,19 @@ def test_mlx_engine_install_platform_gate_and_dry_run(
     assert res_linux.ok is False
     assert "Apple Silicon" in (res_linux.error or "")
 
-    # macOS arm64 dry-run resolves PyPI version and plans isolated venv + shim
+    # macOS arm64 dry-run resolves tested ceiling by default, and PyPI version on latest channel
     monkeypatch.setattr(eng_mod, "_norm_os", lambda *_a: "macos")
     monkeypatch.setattr(eng_mod, "_norm_arch", lambda *_a: "arm64")
     monkeypatch.setattr(eng_mod, "fetch_latest_mlx_version", lambda: "0.24.1")
-    res_mac = eng_mod.install_or_update_engine("mlx-lm", dry_run=True, bin_dir=tmp_path / "bin")
+    res_tested = eng_mod.install_or_update_engine("mlx-lm", dry_run=True, bin_dir=tmp_path / "bin")
+    assert res_tested.ok is True
+    assert res_tested.action == "dry-run"
+    assert res_tested.backend == "metal"
+    assert res_tested.current_tag == eng_mod.TESTED_ENGINE_VERSIONS["mlx-lm"]
+
+    res_mac = eng_mod.install_or_update_engine(
+        "mlx-lm", channel="latest", dry_run=True, bin_dir=tmp_path / "bin"
+    )
     assert res_mac.ok is True
     assert res_mac.action == "dry-run"
     assert res_mac.backend == "metal"

@@ -15,9 +15,8 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 
-from backend.agent.kv_routes import kv_cache_dir
 from backend.router.config import default_data_root
 from backend.shared.models import (
     EngineRuntimeConfig,
@@ -102,13 +101,11 @@ def apply_engine_runtime_config(
 ) -> EngineRuntimeConfig:
     kind, name, target_path = resolve_llama_service_target()
     state_file = engine_runtime_state_file()
-    state_file.parent.mkdir(parents=True, exist_ok=True)
     saved = cfg.model_dump()
     saved["apply_restart"] = False
     saved["supported"] = kind != "none"
     saved["unit_name"] = name
     saved["override_path"] = str(target_path) if target_path else ""
-    state_file.write_text(json.dumps(saved, indent=2) + "\n", encoding="utf-8")
 
     managed_flags = [
         "--ctx-size",
@@ -128,16 +125,35 @@ def apply_engine_runtime_config(
         "--cache-ram",
         str(cfg.cache_ram_mib),
     ]
-    if cfg.kv_paging_enabled:
-        kv_dir = (
-            Path(cfg.slot_save_path).expanduser()
-            if cfg.slot_save_path.strip()
-            else kv_cache_dir(Path(storage_path))
+    raw_slot_path = cfg.slot_save_path.strip()
+    if "\x00" in raw_slot_path:
+        raise HTTPException(
+            status_code=400, detail="Invalid KV cache save path: contains null byte"
         )
-        kv_dir.mkdir(parents=True, exist_ok=True)
+    if cfg.kv_paging_enabled:
+        if raw_slot_path:
+            kv_dir = Path(raw_slot_path).expanduser()
+        else:
+            env_override = os.getenv("SPLITCH_KV_CACHE_DIR", "").strip()
+            kv_dir = (
+                Path(env_override).expanduser()
+                if env_override
+                else Path(storage_path) / ".splitch_kv_cache"
+            )
+        try:
+            kv_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Cannot create KV cache save path '{kv_dir}': {exc}",
+            ) from exc
         managed_flags.extend(["--slot-save-path", str(kv_dir)])
         saved["slot_save_path"] = str(kv_dir)
-        state_file.write_text(json.dumps(saved, indent=2) + "\n", encoding="utf-8")
+    else:
+        saved["slot_save_path"] = raw_slot_path
+
+    state_file.parent.mkdir(parents=True, exist_ok=True)
+    state_file.write_text(json.dumps(saved, indent=2) + "\n", encoding="utf-8")
 
     if kind == "systemd" and target_path is not None:
         unit_file = target_path.parent.parent / name

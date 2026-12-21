@@ -487,8 +487,78 @@ def _refresh_linux_icon_caches(app_dir: Path | None = None) -> None:
                 )
 
 
+def _windows_desktop_dirs() -> list[Path]:
+    """Return deduplicated existing Windows Desktop directories (including Known Folder / OneDrive)."""
+    raw_cands: list[Path] = []
+    if sys.platform == "win32":
+        with contextlib.suppress(AttributeError, OSError):
+            buf = ctypes.create_unicode_buffer(260)
+            # CSIDL_DESKTOPDIRECTORY = 0x0010, SHGFP_TYPE_CURRENT = 0
+            if ctypes.windll.shell32.SHGetFolderPathW(0, 0x0010, 0, 0, buf) == 0 and buf.value:  # type: ignore[attr-defined]
+                raw_cands.append(Path(buf.value))
+    raw_cands.append(Path.home() / "Desktop")
+    for env_key in ("OneDrive", "OneDriveCommercial", "OneDriveConsumer"):
+        od = os.getenv(env_key, "").strip()
+        if od:
+            raw_cands.append(Path(od) / "Desktop")
+    seen: set[str] = set()
+    out: list[Path] = []
+    for d in raw_cands:
+        if not d.is_dir():
+            continue
+        key = str(d.resolve()).lower()
+        if key not in seen:
+            seen.add(key)
+            out.append(d)
+    return out
+
+
+def _windows_splitch_shortcuts() -> list[Path]:
+    """Discover all existing Splitch `.lnk` shortcuts (CLI, Inno Setup, OneDrive Desktop, Taskbar)."""
+    cands: list[Path] = []
+    for desk_dir in _windows_desktop_dirs():
+        cands.append(desk_dir / "Splitch.lnk")
+        cands.append(desk_dir / "Splitch AI Orchestrator.lnk")
+    appdata = os.getenv("APPDATA", "").strip()
+    if appdata:
+        programs = Path(appdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs"
+        cands.extend(
+            [
+                programs / "Splitch.lnk",
+                programs / "Splitch AI Orchestrator" / "Splitch AI Orchestrator.lnk",
+                programs / "Splitch AI Orchestrator" / "Splitch System Tray.lnk",
+                programs / "Splitch AI Orchestrator" / "Splitch Doctor.lnk",
+                programs / "Startup" / "Splitch Tray.lnk",
+                Path(appdata)
+                / "Microsoft"
+                / "Internet Explorer"
+                / "Quick Launch"
+                / "User Pinned"
+                / "TaskBar"
+                / "Splitch.lnk",
+                Path(appdata)
+                / "Microsoft"
+                / "Internet Explorer"
+                / "Quick Launch"
+                / "User Pinned"
+                / "TaskBar"
+                / "Splitch AI Orchestrator.lnk",
+            ]
+        )
+    seen: set[str] = set()
+    existing: list[Path] = []
+    for p in cands:
+        if not p.is_file():
+            continue
+        key = str(p.resolve()).lower()
+        if key not in seen:
+            seen.add(key)
+            existing.append(p)
+    return existing
+
+
 def _notify_windows_shell_icons(updated_lnks: list[Path] | None = None) -> None:
-    """Ask Windows Explorer to refresh desktop & Start Menu shortcut icon caches immediately."""
+    """Ask Windows Explorer to refresh desktop, Start Menu & Taskbar shortcut icon caches."""
     if sys.platform != "win32":
         return
     with contextlib.suppress(AttributeError, OSError):
@@ -497,8 +567,7 @@ def _notify_windows_shell_icons(updated_lnks: list[Path] | None = None) -> None:
         for lnk in updated_lnks or []:
             shell32.SHChangeNotify(0x00002000, 0x0005, ctypes.c_wchar_p(str(lnk)), None)
         # SHCNE_UPDATEDIR = 0x00001000
-        desk_dir = Path.home() / "Desktop"
-        if desk_dir.is_dir():
+        for desk_dir in _windows_desktop_dirs():
             shell32.SHChangeNotify(0x00001000, 0x0005, ctypes.c_wchar_p(str(desk_dir)), None)
         # SHCNE_ASSOCCHANGED = 0x08000000, SHCNF_IDLIST = 0x0000
         shell32.SHChangeNotify(0x08000000, 0x0000, None, None)
@@ -623,26 +692,43 @@ def _sync_macos_app_bundle_icon(
     return updated
 
 
-def _update_windows_shortcut_icon(lnk_path: Path, icon_path: Path) -> bool:
-    if sys.platform != "win32" or not lnk_path.is_file():
-        return False
+def _update_windows_shortcuts_icons(lnk_paths: list[Path], icon_path: Path) -> list[Path]:
+    """Batch-update `IconLocation` on existing Windows `.lnk` shortcuts in a single PowerShell call."""
+    targets = [p for p in lnk_paths if p.is_file()]
+    if sys.platform != "win32" or not targets:
+        return []
     ps_bin = shutil.which("powershell") or shutil.which("pwsh")
     if not ps_bin:
-        return False
+        return []
 
     def esc(s: str) -> str:
         return s.replace("'", "''")
 
-    script = (
-        "$ws = New-Object -ComObject WScript.Shell; "
-        f"$sc = $ws.CreateShortcut('{esc(str(lnk_path))}'); "
-        f"$sc.IconLocation = '{esc(str(icon_path))},0'; "
-        "$sc.Save()"
-    )
+    icon_esc = esc(str(icon_path))
+    lines = ["$ws = New-Object -ComObject WScript.Shell"]
+    for lnk in targets:
+        lnk_esc = esc(str(lnk))
+        lines.append(
+            f"try {{ $sc = $ws.CreateShortcut('{lnk_esc}'); "
+            f"$sc.IconLocation = '{icon_esc},0'; $sc.Save(); Write-Output '{lnk_esc}' }} catch {{}}"
+        )
+    script = "; ".join(lines)
     with contextlib.suppress(OSError, subprocess.TimeoutExpired):
-        proc = subprocess.run([ps_bin, "-NoProfile", "-Command", script], timeout=8.0, check=False)
-        return proc.returncode == 0
-    return False
+        proc = subprocess.run(
+            [ps_bin, "-NoProfile", "-Command", script],
+            capture_output=True,
+            text=True,
+            timeout=15.0,
+            check=False,
+        )
+        if proc.returncode == 0:
+            saved = {line.strip().lower() for line in proc.stdout.splitlines() if line.strip()}
+            return [p for p in targets if str(p).lower() in saved]
+    return []
+
+
+def _update_windows_shortcut_icon(lnk_path: Path, icon_path: Path) -> bool:
+    return bool(_update_windows_shortcuts_icons([lnk_path], icon_path))
 
 
 def desktop_shortcuts_installed() -> bool:
@@ -659,11 +745,7 @@ def desktop_shortcuts_installed() -> bool:
     if sys.platform == "darwin":
         return (Path.home() / "Applications" / "Splitch.app").is_dir()
     if sys.platform == "win32":
-        appdata = os.getenv("APPDATA", "")
-        cands = [Path.home() / "Desktop" / "Splitch.lnk"]
-        if appdata:
-            cands.append(Path(appdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Splitch.lnk")
-        return any(p.is_file() for p in cands)
+        return bool(_windows_splitch_shortcuts())
     return False
 
 
@@ -777,18 +859,9 @@ def sync_desktop_icons(
     elif sys.platform == "win32":
         hashed_ico = _write_windows_themed_ico(icons_root, theme=eff_theme, prune=False)
         updated_paths.append(str(hashed_ico))
-        appdata = os.getenv("APPDATA", "")
-        lnks: list[Path] = [Path.home() / "Desktop" / "Splitch.lnk"]
-        if appdata:
-            lnks.append(Path(appdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Splitch.lnk")
-            lnks.append(
-                Path(appdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup" / "Splitch Tray.lnk"
-            )
-        updated_lnks: list[Path] = []
-        for lnk in lnks:
-            if _update_windows_shortcut_icon(lnk, hashed_ico):
-                updated_paths.append(str(lnk))
-                updated_lnks.append(lnk)
+        lnks = _windows_splitch_shortcuts()
+        updated_lnks = _update_windows_shortcuts_icons(lnks, hashed_ico)
+        updated_paths.extend(str(lnk) for lnk in updated_lnks)
         if refresh_caches:
             _notify_windows_shell_icons(updated_lnks)
         prune_stale_icons(icons_root, keep_tag=tag)

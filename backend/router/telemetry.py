@@ -545,6 +545,7 @@ class ClusterState:
             remote_version=(up_status.remote_version if up_status else "") or "",
             checked_at=time.time(),
             engine_update_available=bool(eng_status and eng_status.update_available),
+            runtime_update_available=bool(eng_status and eng_status.runtime_update_available),
             latest_llama_tag=(eng_status.latest_llama_tag if eng_status else "") or "",
         )
         self.update_summary = summary

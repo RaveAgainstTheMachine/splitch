@@ -7,19 +7,60 @@ truth without overwriting system-managed runtimes (Homebrew, pacman, apt, winget
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import os
+import platform
 import re
+import shutil
+import stat
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel
+import httpx
+from pydantic import BaseModel, Field
 
 from backend.router.config import default_data_root
+from backend.shared.archive import safe_extract_archive
 
 PINNED_UV_VERSION = "0.13.5"
 PINNED_NODE_VERSION = "22.14.0"
+
+EngineChannel = Literal["tested", "latest"]
+
+# CI-verified known-good upstream engine versions (default "tested" channel ceiling).
+# Users opting into the "latest" channel pull upstream latest with post-swap smoke checks.
+TESTED_ENGINE_VERSIONS: dict[str, str] = {
+    "llama.cpp": "b13581",
+    "sd.cpp": "master-1281-b76a6c3",
+    "strata": "0.1.89",
+    "mlx-lm": "0.32.2",
+}
+
+
+def resolve_engine_channel(explicit: str | None = None) -> EngineChannel:
+    """Return effective engine update channel (`tested` default, or `latest`)."""
+    raw = (explicit or os.getenv("SPLITCH_ENGINE_CHANNEL", "")).strip().lower()
+    return "latest" if raw == "latest" else "tested"
+
+
+def resolve_target_engine_version(
+    engine: str,
+    *,
+    channel: EngineChannel | None = None,
+    explicit_version: str = "auto",
+) -> str:
+    """Resolve target tag/version for an engine given explicit version or update channel."""
+    ver = (explicit_version or "").strip()
+    if ver and ver != "auto":
+        return ver
+    eff_channel = resolve_engine_channel(channel)
+    if eff_channel == "tested" and engine in TESTED_ENGINE_VERSIONS:
+        return TESTED_ENGINE_VERSIONS[engine]
+    return "latest"
 
 UV_RELEASES_URL = f"https://github.com/astral-sh/uv/releases/tag/{PINNED_UV_VERSION}"
 NODE_RELEASES_URL = f"https://nodejs.org/en/blog/release/v{PINNED_NODE_VERSION}"
@@ -146,3 +187,283 @@ def detect_managed_runtimes() -> list[ComponentUpdateInfo]:
         )
 
     return out
+
+
+class RuntimeUpdateResult(BaseModel):
+    id: Literal["uv", "node"]
+    name: str
+    ok: bool = True
+    action: Literal["skip", "update", "error"] = "skip"
+    updated: bool = False
+    previous_version: str = ""
+    current_version: str = ""
+    target_version: str = ""
+    install_path: str = ""
+    steps: list[str] = Field(default_factory=list)
+    error: str | None = None
+
+
+def _runtime_os_arch() -> tuple[str, str]:
+    if sys.platform == "win32":
+        os_key = "windows"
+    elif sys.platform == "darwin":
+        os_key = "darwin"
+    elif sys.platform.startswith("linux"):
+        os_key = "linux"
+    else:
+        os_key = sys.platform
+
+    raw_arch = platform.machine().lower()
+    if raw_arch in ("arm64", "aarch64"):
+        arch_key = "arm64"
+    elif raw_arch in ("x86_64", "amd64", "x64"):
+        arch_key = "x64"
+    else:
+        arch_key = raw_arch
+    return os_key, arch_key
+
+
+def select_uv_archive(os_key: str | None = None, arch_key: str | None = None) -> tuple[str, str, str]:
+    """Return ``(archive_name, download_url, expected_sha256)`` for pinned ``uv``."""
+    cur_os, cur_arch = _runtime_os_arch()
+    os_name = os_key or cur_os
+    arch = arch_key or cur_arch
+    table: dict[tuple[str, str], str] = {
+        ("linux", "x64"): "uv-x86_64-unknown-linux-gnu.tar.gz",
+        ("linux", "arm64"): "uv-aarch64-unknown-linux-gnu.tar.gz",
+        ("darwin", "x64"): "uv-x86_64-apple-darwin.tar.gz",
+        ("darwin", "arm64"): "uv-aarch64-apple-darwin.tar.gz",
+        ("windows", "x64"): "uv-x86_64-pc-windows-msvc.zip",
+        ("windows", "arm64"): "uv-aarch64-pc-windows-msvc.zip",
+    }
+    archive = table.get((os_name, arch))
+    if not archive:
+        raise ValueError(f"Unsupported platform for managed uv update: {os_name}/{arch}")
+    expected_sha = PINNED_UV_SHA256.get(archive, "")
+    if not expected_sha:
+        raise ValueError(f"No pinned SHA-256 digest found for {archive}")
+    url = f"https://github.com/astral-sh/uv/releases/download/{PINNED_UV_VERSION}/{archive}"
+    return archive, url, expected_sha
+
+
+def select_node_archive(os_key: str | None = None, arch_key: str | None = None) -> tuple[str, str, str]:
+    """Return ``(archive_name, download_url, expected_sha256)`` for pinned ``Node.js``."""
+    cur_os, cur_arch = _runtime_os_arch()
+    os_name = os_key or cur_os
+    arch = arch_key or cur_arch
+    table: dict[tuple[str, str], str] = {
+        ("linux", "x64"): f"node-v{PINNED_NODE_VERSION}-linux-x64.tar.xz",
+        ("linux", "arm64"): f"node-v{PINNED_NODE_VERSION}-linux-arm64.tar.xz",
+        ("darwin", "x64"): f"node-v{PINNED_NODE_VERSION}-darwin-x64.tar.gz",
+        ("darwin", "arm64"): f"node-v{PINNED_NODE_VERSION}-darwin-arm64.tar.gz",
+        ("windows", "x64"): f"node-v{PINNED_NODE_VERSION}-win-x64.zip",
+        ("windows", "arm64"): f"node-v{PINNED_NODE_VERSION}-win-arm64.zip",
+    }
+    archive = table.get((os_name, arch))
+    if not archive:
+        raise ValueError(f"Unsupported platform for managed Node.js update: {os_name}/{arch}")
+    expected_sha = PINNED_NODE_SHA256.get(archive, "")
+    if not expected_sha:
+        raise ValueError(f"No pinned SHA-256 digest found for {archive}")
+    url = f"https://nodejs.org/dist/v{PINNED_NODE_VERSION}/{archive}"
+    return archive, url, expected_sha
+
+
+def _download_verified_archive(url: str, dest: Path, expected_sha256: str) -> None:
+    hasher = hashlib.sha256()
+    with (
+        httpx.stream(
+            "GET",
+            url,
+            follow_redirects=True,
+            timeout=httpx.Timeout(120.0, connect=15.0),
+            headers={"User-Agent": "splitch-updater"},
+        ) as resp,
+        dest.open("wb") as fh,
+    ):
+        resp.raise_for_status()
+        for chunk in resp.iter_bytes(chunk_size=65536):
+            if chunk:
+                hasher.update(chunk)
+                fh.write(chunk)
+    actual = hasher.hexdigest().lower()
+    if actual != expected_sha256.lower():
+        with contextlib.suppress(OSError):
+            dest.unlink(missing_ok=True)
+        raise ValueError(
+            f"SHA-256 mismatch for {dest.name}: expected {expected_sha256}, got {actual}"
+        )
+
+
+def _atomic_replace_binary(src: Path, dest: Path) -> None:
+    """Replace ``dest`` with ``src`` safely on Linux, macOS, and Windows (even if locked)."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    staged = dest.parent / f".{dest.name}.new"
+    backup = dest.parent / f".{dest.name}.old"
+    with contextlib.suppress(OSError):
+        staged.unlink(missing_ok=True)
+    shutil.copy2(src, staged)
+    if sys.platform != "win32":
+        staged.chmod(staged.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        os.replace(staged, dest)
+        return
+
+    with contextlib.suppress(OSError):
+        backup.unlink(missing_ok=True)
+    moved_old = False
+    try:
+        if dest.exists():
+            os.replace(dest, backup)
+            moved_old = True
+        os.replace(staged, dest)
+    except OSError:
+        if moved_old and backup.exists() and not dest.exists():
+            with contextlib.suppress(OSError):
+                os.replace(backup, dest)
+        with contextlib.suppress(OSError):
+            staged.unlink(missing_ok=True)
+        raise
+    with contextlib.suppress(OSError):
+        backup.unlink(missing_ok=True)
+
+
+def _find_extracted_file(root: Path, filename: str) -> Path | None:
+    target_lower = filename.lower()
+    for p in root.rglob("*"):
+        if p.is_file() and p.name.lower() == target_lower:
+            return p
+    return None
+
+
+def update_managed_runtime(
+    target: Literal["uv", "node"],
+    *,
+    force: bool = False,
+) -> RuntimeUpdateResult:
+    """Update a Splitch-managed ``uv`` or ``Node.js`` runtime in-place with SHA-256 verification.
+
+    Never modifies system-managed installations (Homebrew, apt, pacman, winget).
+    """
+    if target == "uv":
+        name = "uv"
+        pinned_ver = PINNED_UV_VERSION
+        existing = next((p for p in _managed_uv_candidates() if p.is_file()), None)
+    else:
+        name = "Node.js"
+        pinned_ver = PINNED_NODE_VERSION
+        existing = next((p for p in _managed_node_candidates() if p.is_file()), None)
+
+    if existing is None:
+        return RuntimeUpdateResult(
+            id=target,
+            name=name,
+            ok=True,
+            action="skip",
+            target_version=pinned_ver,
+            steps=[f"Skipped {name} update (no Splitch-managed {name} installation found)"],
+        )
+
+    current_ver = _probe_binary_version(existing)
+    if not force and not is_semver_older(current_ver, pinned_ver):
+        return RuntimeUpdateResult(
+            id=target,
+            name=name,
+            ok=True,
+            action="skip",
+            previous_version=current_ver,
+            current_version=current_ver,
+            target_version=pinned_ver,
+            install_path=str(existing),
+            steps=[f"Managed {name} already up to date ({current_ver or pinned_ver})"],
+        )
+
+    try:
+        if target == "uv":
+            archive_name, url, expected_sha = select_uv_archive()
+        else:
+            archive_name, url, expected_sha = select_node_archive()
+
+        with tempfile.TemporaryDirectory(prefix=f"splitch-{target}-upd-") as td:
+            td_path = Path(td)
+            archive_path = td_path / archive_name
+            extract_dir = td_path / "extract"
+            extract_dir.mkdir(parents=True, exist_ok=True)
+
+            _download_verified_archive(url, archive_path, expected_sha)
+            safe_extract_archive(archive_path, extract_dir)
+
+            if target == "uv":
+                uv_exe = "uv.exe" if sys.platform == "win32" else "uv"
+                uvx_exe = "uvx.exe" if sys.platform == "win32" else "uvx"
+                extracted_uv = _find_extracted_file(extract_dir, uv_exe)
+                if extracted_uv is None:
+                    raise RuntimeError(f"Archive {archive_name} did not contain {uv_exe}")
+                _atomic_replace_binary(extracted_uv, existing)
+                extracted_uvx = _find_extracted_file(extract_dir, uvx_exe)
+                if extracted_uvx is not None:
+                    _atomic_replace_binary(extracted_uvx, existing.parent / uvx_exe)
+            else:
+                node_root = existing.parent if sys.platform == "win32" else existing.parent.parent
+                top_entries = [p for p in extract_dir.iterdir() if p.is_dir()]
+                src_root = top_entries[0] if len(top_entries) == 1 else extract_dir
+                expected_rel = Path("node.exe") if sys.platform == "win32" else Path("bin") / "node"
+                if not (src_root / expected_rel).is_file():
+                    raise RuntimeError(f"Archive {archive_name} did not contain {expected_rel}")
+                staging_dir = node_root.parent / ".node.new"
+                backup_dir = node_root.parent / ".node.old"
+                if staging_dir.exists():
+                    shutil.rmtree(staging_dir, ignore_errors=True)
+                if backup_dir.exists():
+                    shutil.rmtree(backup_dir, ignore_errors=True)
+                shutil.copytree(src_root, staging_dir, symlinks=True)
+                moved_old = False
+                try:
+                    if node_root.exists():
+                        os.replace(node_root, backup_dir)
+                        moved_old = True
+                    os.replace(staging_dir, node_root)
+                except OSError:
+                    if moved_old and backup_dir.exists() and not node_root.exists():
+                        with contextlib.suppress(OSError):
+                            os.replace(backup_dir, node_root)
+                    shutil.rmtree(staging_dir, ignore_errors=True)
+                    raise
+                shutil.rmtree(backup_dir, ignore_errors=True)
+
+        new_ver = _probe_binary_version(existing) or pinned_ver
+        return RuntimeUpdateResult(
+            id=target,
+            name=name,
+            ok=True,
+            action="update",
+            updated=True,
+            previous_version=current_ver,
+            current_version=new_ver,
+            target_version=pinned_ver,
+            install_path=str(existing),
+            steps=[
+                f"Updated managed {name}: {current_ver or 'unknown'} -> {new_ver} ({existing})"
+            ],
+        )
+    except (httpx.HTTPError, OSError, RuntimeError, ValueError) as exc:
+        return RuntimeUpdateResult(
+            id=target,
+            name=name,
+            ok=False,
+            action="error",
+            updated=False,
+            previous_version=current_ver,
+            current_version=current_ver,
+            target_version=pinned_ver,
+            install_path=str(existing),
+            steps=[f"Failed to update managed {name}: {exc}"],
+            error=str(exc),
+        )
+
+
+def update_managed_runtimes(*, force: bool = False) -> list[RuntimeUpdateResult]:
+    """Update all detected Splitch-managed runtimes (``uv``, ``Node.js``) to their pinned versions."""
+    return [
+        update_managed_runtime("uv", force=force),
+        update_managed_runtime("node", force=force),
+    ]

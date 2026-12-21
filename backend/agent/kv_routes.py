@@ -23,6 +23,7 @@ from typing import Any
 import httpx
 from fastapi import APIRouter, HTTPException
 
+from backend.router.config import default_data_root
 from backend.shared.models import (
     KvCacheEntry,
     KvSlotActionResponse,
@@ -44,10 +45,25 @@ def kv_budget_bytes() -> int:
     return DEFAULT_KV_BUDGET_BYTES
 
 
+def _configured_slot_save_path() -> str:
+    cfg_file = default_data_root() / "engine_runtime.json"
+    if not cfg_file.is_file():
+        return ""
+    with contextlib.suppress(OSError, ValueError):
+        raw = json.loads(cfg_file.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            val = str(raw.get("slot_save_path") or "").strip()
+            return "" if "\x00" in val else val
+    return ""
+
+
 def kv_cache_dir(storage_root: Path) -> Path:
     override = os.getenv("SPLITCH_KV_CACHE_DIR", "").strip()
     if override:
         return Path(override).expanduser()
+    configured = _configured_slot_save_path()
+    if configured:
+        return Path(configured).expanduser()
     return storage_root / ".splitch_kv_cache"
 
 
@@ -200,7 +216,7 @@ async def save_slot_kv(
             model=model,
             detail="Primary llama-server is not healthy",
         )
-    cdir = kv_cache_dir(Path(m.STORAGE_PATH))
+    cdir = await asyncio.to_thread(kv_cache_dir, Path(m.STORAGE_PATH))
     await asyncio.to_thread(cdir.mkdir, parents=True, exist_ok=True)
     filename = f"{clean_key}.kv"
     params: dict[str, str] = {"action": "save"}
@@ -269,7 +285,7 @@ async def restore_slot_kv(
 ) -> KvSlotActionResponse:
     clean_key = validate_kv_key(key)
     st = m.state
-    cdir = kv_cache_dir(Path(m.STORAGE_PATH))
+    cdir = await asyncio.to_thread(kv_cache_dir, Path(m.STORAGE_PATH))
     filename = f"{clean_key}.kv"
     kv_file = cdir / filename
     if not await asyncio.to_thread(kv_file.is_file):
@@ -398,7 +414,7 @@ def build_kv_agent_router(main_getter: Callable[[], Any]) -> APIRouter:
     async def kv_delete_entry(key: str) -> KvSlotActionResponse:
         m = main_getter()
         clean_key = validate_kv_key(key)
-        cdir = kv_cache_dir(Path(m.STORAGE_PATH))
+        cdir = await asyncio.to_thread(kv_cache_dir, Path(m.STORAGE_PATH))
 
         def _delete_sync() -> tuple[bool, int]:
             kv_file = cdir / f"{clean_key}.kv"
@@ -427,7 +443,7 @@ def build_kv_agent_router(main_getter: Callable[[], Any]) -> APIRouter:
     @router.post("/kv/clear", response_model=KvSlotActionResponse)
     async def kv_clear() -> KvSlotActionResponse:
         m = main_getter()
-        cdir = kv_cache_dir(Path(m.STORAGE_PATH))
+        cdir = await asyncio.to_thread(kv_cache_dir, Path(m.STORAGE_PATH))
 
         def _clear_sync() -> int:
             removed_bytes = 0

@@ -247,6 +247,13 @@ export function NodesProvisionPane({
       const body = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(body.detail || `HTTP ${res.status}`);
       setEngineCfg(body as EngineRuntimeConfig);
+      const kvRes = await fetch("/api/kv/status");
+      if (kvRes.ok) {
+        const list = (await kvRes.json()) as NodeKvCacheStatus[];
+        const next: Record<string, NodeKvCacheStatus> = {};
+        for (const item of list) next[item.node_id] = item;
+        setKvMap((prev) => ({ ...prev, ...next }));
+      }
       onSavedNotice(
         applyRestart ? `Saved & restarted engine on ${nodeId}` : `Saved engine config on ${nodeId}`
       );
@@ -732,6 +739,23 @@ export function NodesProvisionPane({
                           }
                         />
                       </label>
+                      <label className="media-field">
+                        <span>KV Cache Save Path (--slot-save-path)</span>
+                        <input
+                          type="text"
+                          value={engineCfg.slot_save_path ?? ""}
+                          disabled={!(engineCfg.kv_paging_enabled ?? true)}
+                          placeholder={
+                            kvMap[n.node_id]?.cache_dir || "Default: <models_dir>/.splitch_kv_cache"
+                          }
+                          onChange={(e) =>
+                            setEngineCfg({
+                              ...engineCfg,
+                              slot_save_path: e.target.value
+                            })
+                          }
+                        />
+                      </label>
                     </div>
 
                     <div className="row-actions" style={{ flexWrap: "wrap" }}>
@@ -764,7 +788,7 @@ export function NodesProvisionPane({
                         disabled={engineBusy}
                         onClick={() => void saveEngineConfig(n.node_id, false)}
                       >
-                        Save Drop-In
+                        {engineCfg.supported ? "Save Drop-In" : "Save Config"}
                       </button>
                       <button
                         type="button"
@@ -811,6 +835,15 @@ export function NodesProvisionPane({
                           <span className="pill pill--accent">
                             KV Prefixes: {kvMap[n.node_id].total_files}
                           </span>
+                          {kvMap[n.node_id].cache_dir && (
+                            <span
+                              className="pill code-truncate"
+                              title={kvMap[n.node_id].cache_dir}
+                            >
+                              <HardDrive size={11} aria-hidden="true" />{" "}
+                              {kvMap[n.node_id].cache_dir}
+                            </span>
+                          )}
                           <span className="pill">
                             {(kvMap[n.node_id].total_bytes / (1024 * 1024)).toFixed(1)} MB /{" "}
                             {(kvMap[n.node_id].budget_bytes / 1024 ** 3).toFixed(0)} GB

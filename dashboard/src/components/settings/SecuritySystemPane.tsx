@@ -132,13 +132,19 @@ export function SecuritySystemPane({
     return clearTimers;
   }, []);
 
-  const loadSystemDiagnostics = async (checkRemote = false) => {
+  const engineChannel: "tested" | "latest" = settings.engine_channel ?? "tested";
+
+  const loadSystemDiagnostics = async (
+    checkRemote = false,
+    channelOverride?: "tested" | "latest"
+  ) => {
+    const ch = channelOverride ?? engineChannel;
     if (checkRemote) setCheckingUpdates(true);
     else setLoadingSys(true);
     try {
       const [docRes, engRes, updRes, jobRes, deskRes, authRes] = await Promise.all([
         fetch(`/api/system/doctor?check_updates=${checkRemote ? "true" : "false"}`),
-        fetch(`/api/system/engine?check_remote=${checkRemote ? "true" : "false"}`),
+        fetch(`/api/system/engine?check_remote=${checkRemote ? "true" : "false"}&channel=${ch}`),
         fetch(`/api/system/update-status?fetch=${checkRemote ? "true" : "false"}`),
         fetch("/api/system/update-cluster/status"),
         fetch("/api/desktop/config"),
@@ -239,7 +245,9 @@ export function SecuritySystemPane({
       const endpoint =
         action === "update" ? "/api/system/update-cluster" : "/api/system/rollback-cluster";
       const payload =
-        action === "update" ? { with_engine: withEngine, rollback_on_failure: true } : {};
+        action === "update"
+          ? { with_engine: withEngine, engine_channel: engineChannel, rollback_on_failure: true }
+          : {};
       const res = await fetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -756,15 +764,45 @@ export function SecuritySystemPane({
         </div>
 
         <div className="settings-stack" style={{ marginTop: "0.75rem", gap: "0.5rem" }}>
-          <label className="gaming-toggle">
-            <input
-              type="checkbox"
-              checked={withEngine}
-              disabled={isJobRunning}
-              onChange={(e) => setWithEngine(e.target.checked)}
-            />
-            <span>Also update installed engines (llama.cpp, sd.cpp, strata, mlx-lm)</span>
-          </label>
+          <div className="row-actions" style={{ flexWrap: "wrap", alignItems: "center", gap: "0.6rem" }}>
+            <label className="gaming-toggle">
+              <input
+                type="checkbox"
+                checked={withEngine}
+                disabled={isJobRunning}
+                onChange={(e) => setWithEngine(e.target.checked)}
+              />
+              <span>
+                Include installed engines &amp; runtimes (llama.cpp, sd.cpp, strata, mlx-lm, uv,
+                Node.js)
+              </span>
+            </label>
+            <label
+              className="row-actions"
+              style={{ gap: "0.35rem", alignItems: "center", fontSize: "0.78rem" }}
+              title="Tested pins updates to CI-verified engine releases; Latest tracks upstream releases with post-swap smoke checks and auto-rollback"
+            >
+              <span className="muted">Engine channel</span>
+              <select
+                aria-label="Engine channel"
+                value={engineChannel}
+                disabled={isJobRunning}
+                onChange={(e) => {
+                  const next = e.target.value === "latest" ? "latest" : "tested";
+                  setSettings({ ...settings, engine_channel: next });
+                  void fetch("/api/settings", {
+                    method: "PATCH",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ engine_channel: next })
+                  }).catch(() => {});
+                  void loadSystemDiagnostics(true, next);
+                }}
+              >
+                <option value="tested">Tested (recommended)</option>
+                <option value="latest">Latest (bleeding edge)</option>
+              </select>
+            </label>
+          </div>
 
           <div className="row-actions" style={{ flexWrap: "wrap" }}>
             <button
@@ -796,7 +834,7 @@ export function SecuritySystemPane({
               <div className="probe-row">
                 <span>
                   {confirmAction === "update"
-                    ? `Update all online worker nodes first, then the router${withEngine ? " (including inference engines)" : ""}? Services will briefly restart.`
+                    ? `Update all online worker nodes first, then the router${withEngine ? ` (including installed engines on ${engineChannel} channel & managed runtimes)` : ""}? Services will briefly restart.`
                     : "Roll back all online worker nodes and the router to their previous git revision? Services will briefly restart."}
                 </span>
               </div>

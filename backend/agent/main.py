@@ -1563,6 +1563,7 @@ async def agent_system_update(req: AgentUpdateRequest | None = None) -> UpdateRe
         agent_only=True,
         restart_services=False,
         with_engine=body.with_engine,
+        engine_channel=body.engine_channel,
         force=body.force,
     )
     if res.ok and (res.updated or res.ui_rebuilt):

@@ -36,6 +36,12 @@ from backend.shared.engines import (
     read_sd_engine_meta,
 )
 from backend.shared.progress import TerminalProgress, null_step
+from backend.shared.runtime_manifest import (
+    EngineChannel,
+    detect_managed_runtimes,
+    resolve_engine_channel,
+    update_managed_runtimes,
+)
 from backend.version import __version__ as VERSION
 
 CheckStatus = Literal["ok", "warn", "error", "info"]
@@ -1001,6 +1007,7 @@ def perform_update(
     sync_deps: bool = True,
     with_engine: bool = False,
     engine_backend: EngineBackend = "auto",
+    engine_channel: EngineChannel | None = None,
     progress: TerminalProgress | None = None,
 ) -> UpdateResult:
     step_ctx = progress.step if progress is not None else null_step
@@ -1028,8 +1035,11 @@ def perform_update(
             else f"{status.behind_count} update commit(s) available: {status.local_sha} -> {status.remote_sha}"
         )
         if with_engine or read_engine_meta():
-            with step_ctx("Checking upstream engine releases"):
-                eng = get_engine_status(check_remote=True, backend_override=engine_backend)
+            eff_ch = resolve_engine_channel(engine_channel)
+            with step_ctx(f"Checking upstream engine releases ({eff_ch} channel)"):
+                eng = get_engine_status(
+                    check_remote=True, backend_override=engine_backend, channel=eff_ch
+                )
             if eng.latest_llama_tag:
                 if eng.update_available:
                     result.steps.append(
@@ -1038,6 +1048,12 @@ def perform_update(
                     )
                 else:
                     result.steps.append(f"Engine up to date (llama.cpp {eng.latest_llama_tag})")
+            for rt in detect_managed_runtimes():
+                if rt.update_available:
+                    result.steps.append(
+                        f"Managed runtime update available: {rt.name} "
+                        f"{rt.current_version or 'unknown'} -> {rt.latest_version}"
+                    )
         return result
 
     if status.dirty and not force:
@@ -1129,6 +1145,19 @@ def perform_update(
     else:
         result.steps.append(f"Git already up to date at {status.branch}@{old_sha}")
 
+    if with_engine:
+        with step_ctx("Checking managed runtimes (uv, Node.js)"):
+            rt_results = update_managed_runtimes(force=force)
+        for rt_res in rt_results:
+            if rt_res.install_path or not rt_res.ok:
+                result.steps.extend(rt_res.steps)
+            if not rt_res.ok:
+                result.ok = False
+                result.error = f"Managed runtime update failed ({rt_res.name}): {rt_res.error}"
+                return result
+            if rt_res.updated:
+                result.updated = True
+
     if sync_deps and (result.updated or force):
         uv_bin = shutil.which("uv")
         if uv_bin:
@@ -1161,6 +1190,7 @@ def perform_update(
         result.steps.append("Rebuilt dashboard bundle (tsc -b && vite build)")
 
     if with_engine:
+        eff_ch = resolve_engine_channel(engine_channel)
         eng_meta = read_engine_meta()
         eng_target: EngineTarget = (
             "ollama" if str(eng_meta.get("engine") or "") == "ollama" else "llama.cpp"
@@ -1168,6 +1198,7 @@ def perform_update(
         eng_res = install_or_update_engine(
             eng_target,
             backend=engine_backend,
+            channel=eff_ch,
             force=force,
             progress=progress,
         )
@@ -1180,26 +1211,32 @@ def perform_update(
             result.updated = True
         if read_sd_engine_meta():
             sd_res = install_or_update_engine(
-                "sd.cpp", backend=engine_backend, force=force, progress=progress
+                "sd.cpp", backend=engine_backend, channel=eff_ch, force=force, progress=progress
             )
             result.steps.extend(sd_res.steps)
-            if sd_res.ok and sd_res.action in ("install", "update"):
+            if not sd_res.ok and sd_res.error:
+                result.steps.append(f"sd.cpp update warning: {sd_res.error}")
+            elif sd_res.ok and sd_res.action in ("install", "update"):
                 result.updated = True
         if read_mlx_engine_meta():
             mlx_res = install_or_update_engine(
-                "mlx-lm", backend=engine_backend, force=force, progress=progress
+                "mlx-lm", backend=engine_backend, channel=eff_ch, force=force, progress=progress
             )
             result.steps.extend(mlx_res.steps)
-            if mlx_res.ok and mlx_res.action in ("install", "update"):
+            if not mlx_res.ok and mlx_res.error:
+                result.steps.append(f"mlx-lm update warning: {mlx_res.error}")
+            elif mlx_res.ok and mlx_res.action in ("install", "update"):
                 result.updated = True
         from backend.shared.strata_manager import read_strata_engine_meta
 
         if read_strata_engine_meta():
             st_res = install_or_update_engine(
-                "strata", backend=engine_backend, force=force, progress=progress
+                "strata", backend=engine_backend, channel=eff_ch, force=force, progress=progress
             )
             result.steps.extend(st_res.steps)
-            if st_res.ok and st_res.action in ("install", "update"):
+            if not st_res.ok and st_res.error:
+                result.steps.append(f"strata update warning: {st_res.error}")
+            elif st_res.ok and st_res.action in ("install", "update"):
                 result.updated = True
 
     if restart_services and (result.updated or result.ui_rebuilt):

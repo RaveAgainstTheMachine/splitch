@@ -36,9 +36,13 @@ from backend.shared.gpu_probe import detect_gpus_sync, recommend_backend_from_gp
 from backend.shared.models import GpuDevice
 from backend.shared.progress import TerminalProgress, null_download, null_step
 from backend.shared.runtime_manifest import (
+    TESTED_ENGINE_VERSIONS,
     ComponentUpdateInfo,
+    EngineChannel,
     detect_managed_runtimes,
     is_semver_older,
+    resolve_engine_channel,
+    resolve_target_engine_version,
 )
 
 EngineBackend = Literal["auto", "cuda", "rocm", "vulkan", "sycl", "metal", "cpu"]
@@ -70,6 +74,7 @@ class EngineStatus(BaseModel):
     latest_llama_tag: str | None = None
     matched_asset: str | None = None
     matched_cudart_asset: str | None = None
+    channel: EngineChannel = "tested"
     update_available: bool = False
     runtime_update_available: bool = False
     components: list[ComponentUpdateInfo] = Field(default_factory=list)
@@ -553,9 +558,11 @@ def get_engine_status(
     *,
     check_remote: bool = False,
     backend_override: EngineBackend = "auto",
+    channel: EngineChannel | None = None,
 ) -> EngineStatus:
     os_name = _norm_os()
     arch = _norm_arch()
+    eff_channel = resolve_engine_channel(channel)
     detected_gpus, cuda_ver = detect_gpus_sync()
     rec_backend, fallback_cuda = detect_engine_hardware()
     cuda_ver = cuda_ver or fallback_cuda
@@ -572,13 +579,15 @@ def get_engine_status(
         detected_gpus=detected_gpus,
         installed=installed,
         managed_meta=meta,
+        channel=eff_channel,
     )
 
     if check_remote:
         components: list[ComponentUpdateInfo] = []
         llama_inst = next((e for e in installed if e.engine == "llama.cpp"), None)
+        llama_target_ver = resolve_target_engine_version("llama.cpp", channel=eff_channel)
         try:
-            tag, assets = fetch_latest_llama_release("latest")
+            tag, assets = fetch_latest_llama_release(llama_target_ver)
             main_a, rt_a = select_llama_assets(
                 assets,
                 os_name=os_name,
@@ -616,11 +625,15 @@ def get_engine_status(
         if sd_inst is not None:
             sd_latest = ""
             sd_upd = False
-            try:
-                sd_latest, _ = fetch_latest_sd_release("latest")
+            if eff_channel == "tested":
+                sd_latest = TESTED_ENGINE_VERSIONS.get("sd.cpp", "")
                 sd_upd = _compare_build_tags(sd_inst.build_tag, sd_latest)
-            except (httpx.HTTPError, RuntimeError, ValueError):
-                pass
+            else:
+                try:
+                    sd_latest, _ = fetch_latest_sd_release("latest")
+                    sd_upd = _compare_build_tags(sd_inst.build_tag, sd_latest)
+                except (httpx.HTTPError, RuntimeError, ValueError):
+                    pass
             components.append(
                 ComponentUpdateInfo(
                     id="sd.cpp",
@@ -644,11 +657,16 @@ def get_engine_status(
             strata_upd = False
             try:
                 from backend.shared.strata_manager import (
+                    STRATA_RELEASES_BASE,
                     get_latest_strata_version,
                     is_strata_update_available,
                 )
 
-                strata_latest = get_latest_strata_version()
+                strata_latest = (
+                    TESTED_ENGINE_VERSIONS.get("strata", "")
+                    if eff_channel == "tested"
+                    else get_latest_strata_version()
+                )
                 strata_upd = bool(
                     strata_latest
                     and is_strata_update_available(
@@ -656,7 +674,7 @@ def get_engine_status(
                     )
                 )
             except (OSError, ValueError, RuntimeError):
-                pass
+                STRATA_RELEASES_BASE = "https://github.com/Niko1221/Strata/releases"
             components.append(
                 ComponentUpdateInfo(
                     id="strata",
@@ -667,9 +685,9 @@ def get_engine_status(
                     update_available=strata_upd,
                     managed=strata_inst.managed,
                     release_url=(
-                        f"https://github.com/JustVugg/strata/releases/tag/{strata_latest}"
+                        f"{STRATA_RELEASES_BASE}/tag/v{strata_latest.lstrip('v')}"
                         if strata_latest
-                        else "https://github.com/JustVugg/strata/releases"
+                        else STRATA_RELEASES_BASE
                     ),
                 )
             )
@@ -678,13 +696,19 @@ def get_engine_status(
         if mlx_inst is not None:
             mlx_latest = ""
             mlx_upd = False
-            try:
-                mlx_latest = fetch_latest_mlx_version()
+            if eff_channel == "tested":
+                mlx_latest = TESTED_ENGINE_VERSIONS.get("mlx-lm", "")
                 mlx_upd = bool(
                     mlx_latest and is_semver_older(mlx_inst.version or mlx_inst.build_tag, mlx_latest)
                 )
-            except (httpx.HTTPError, RuntimeError, ValueError):
-                pass
+            else:
+                try:
+                    mlx_latest = fetch_latest_mlx_version()
+                    mlx_upd = bool(
+                        mlx_latest and is_semver_older(mlx_inst.version or mlx_inst.build_tag, mlx_latest)
+                    )
+                except (httpx.HTTPError, RuntimeError, ValueError):
+                    pass
             components.append(
                 ComponentUpdateInfo(
                     id="mlx-lm",
@@ -711,6 +735,72 @@ def get_engine_status(
         )
 
     return st
+
+
+LLAMA_REQUIRED_FLAGS: tuple[str, ...] = (
+    "--ctx-size",
+    "--cache-type-k",
+    "--cache-type-v",
+    "--flash-attn",
+    "--models-dir",
+    "--slot-save-path",
+    "--parallel",
+    "--cache-ram",
+)
+
+_LOADER_ERROR_MARKERS = (
+    "error while loading shared libraries",
+    "cannot open shared object",
+    "dyld:",
+    "image not found",
+    "symbol not found",
+)
+
+
+def _engine_lib_env(binary: Path) -> dict[str, str]:
+    env = os.environ.copy()
+    lib_dir = str(binary.parent)
+    if sys.platform == "win32":
+        env["PATH"] = f"{lib_dir}{os.pathsep}{env.get('PATH', '')}"
+    elif sys.platform == "darwin":
+        env["DYLD_LIBRARY_PATH"] = f"{lib_dir}:{env.get('DYLD_LIBRARY_PATH', '')}"
+    else:
+        env["LD_LIBRARY_PATH"] = f"{lib_dir}:{env.get('LD_LIBRARY_PATH', '')}"
+    return env
+
+
+def smoke_check_llama_binary(binary: Path) -> tuple[bool, str]:
+    """Verify swapped ``llama-server`` executes cleanly and retains managed CLI flags."""
+    env = _engine_lib_env(binary)
+    rc_v, out_v, err_v = _run_cmd([str(binary), "--version"], timeout=10.0, env=env)
+    combined_v = f"{out_v}\n{err_v}".strip()
+    if rc_v != 0 or any(m in combined_v.lower() for m in _LOADER_ERROR_MARKERS):
+        return False, f"llama-server --version exited {rc_v}: {combined_v[:240]}"
+
+    rc_h, out_h, err_h = _run_cmd([str(binary), "--help"], timeout=10.0, env=env)
+    combined_h = f"{out_h}\n{err_h}"
+    if rc_h != 0 or any(m in combined_h.lower() for m in _LOADER_ERROR_MARKERS):
+        return False, f"llama-server --help exited {rc_h}: {combined_h.strip()[:240]}"
+
+    # When help output is a real llama-server CLI reference, assert all managed flags still exist.
+    if "--host" in combined_h or "--port" in combined_h or "usage:" in combined_h.lower():
+        missing = [flag for flag in LLAMA_REQUIRED_FLAGS if flag not in combined_h]
+        if missing:
+            return (
+                False,
+                f"Breaking upstream CLI change: llama-server --help missing required flag(s): {', '.join(missing)}",
+            )
+    return True, ""
+
+
+def smoke_check_sd_binary(binary: Path) -> tuple[bool, str]:
+    """Verify swapped ``sd-server``/``sd-cli`` launches cleanly without missing shared libraries."""
+    env = _engine_lib_env(binary)
+    rc, out, err = _run_cmd([str(binary), "--help"], timeout=10.0, env=env)
+    combined = f"{out}\n{err}".strip()
+    if rc != 0 or any(m in combined.lower() for m in _LOADER_ERROR_MARKERS):
+        return False, f"{binary.name} --help exited {rc}: {combined[:240]}"
+    return True, ""
 
 
 def _write_llama_shim(bin_dir: Path, binary_path: Path) -> Path:
@@ -784,10 +874,20 @@ def install_llama_from_archives(
                 shutil.rmtree(backup, ignore_errors=True)
             managed_dir.rename(backup)
         staging.rename(managed_dir)
+
+        final_bin = managed_dir / rel_bin
+        smoke_ok, smoke_err = smoke_check_llama_binary(final_bin)
+        if not smoke_ok:
+            shutil.rmtree(managed_dir, ignore_errors=True)
+            rolled_back_note = ""
+            if backup and backup.exists():
+                backup.rename(managed_dir)
+                rolled_back_note = f" (rolled back to {prev_tag or 'previous build'})"
+            raise RuntimeError(f"Post-swap smoke check failed{rolled_back_note}: {smoke_err}")
+
         if backup and backup.exists():
             shutil.rmtree(backup, ignore_errors=True)
 
-        final_bin = managed_dir / rel_bin
         target_bin_dir = bin_dir or (
             default_data_root() / "bin"
             if sys.platform == "win32"
@@ -1054,6 +1154,20 @@ def install_sd_from_archives(
                 shutil.rmtree(backup, ignore_errors=True)
             managed_dir.rename(backup)
         staging.rename(managed_dir)
+
+        final_srv = (managed_dir / rel_srv) if rel_srv else None
+        final_cli = (managed_dir / rel_cli) if rel_cli else None
+        final_primary = final_srv or final_cli
+        assert final_primary is not None
+        smoke_ok, smoke_err = smoke_check_sd_binary(final_primary)
+        if not smoke_ok:
+            shutil.rmtree(managed_dir, ignore_errors=True)
+            rolled_back_note = ""
+            if backup and backup.exists():
+                backup.rename(managed_dir)
+                rolled_back_note = f" (rolled back to {prev_tag or 'previous build'})"
+            raise RuntimeError(f"Post-swap smoke check failed{rolled_back_note}: {smoke_err}")
+
         if backup and backup.exists():
             shutil.rmtree(backup, ignore_errors=True)
 
@@ -1062,10 +1176,6 @@ def install_sd_from_archives(
             if sys.platform == "win32"
             else Path.home() / ".local" / "bin"
         )
-        final_srv = (managed_dir / rel_srv) if rel_srv else None
-        final_cli = (managed_dir / rel_cli) if rel_cli else None
-        final_primary = final_srv or final_cli
-        assert final_primary is not None
         shims: list[str] = []
         primary_shim = ""
         if final_srv:
@@ -1131,18 +1241,22 @@ def install_or_update_engine(
     engine: EngineTarget = "llama.cpp",
     *,
     backend: EngineBackend = "auto",
-    version: str = "latest",
+    version: str = "auto",
+    channel: EngineChannel | None = None,
     bin_dir: Path | None = None,
     force: bool = False,
     dry_run: bool = False,
     progress: TerminalProgress | None = None,
 ) -> EngineActionResult:
     step_ctx = progress.step if progress is not None else null_step
+    resolved_version = resolve_target_engine_version(
+        engine, channel=channel, explicit_version=version
+    )
     if engine == "ollama":
         return _install_or_update_ollama(dry_run=dry_run, progress=progress)
     if engine == "mlx-lm":
         return _install_or_update_mlx(
-            version=version,
+            version=resolved_version,
             bin_dir=bin_dir,
             force=force,
             dry_run=dry_run,
@@ -1152,7 +1266,7 @@ def install_or_update_engine(
         from backend.shared.strata_manager import install_or_update_strata
 
         return install_or_update_strata(
-            version=version,
+            version=resolved_version,
             bin_dir=bin_dir,
             force=force,
             dry_run=dry_run,
@@ -1167,14 +1281,14 @@ def install_or_update_engine(
         prev_tag = str(prev_meta.get("tag") or "")
         try:
             with step_ctx("Resolving stable-diffusion.cpp release"):
-                tag, assets = fetch_latest_sd_release(version)
+                tag, assets = fetch_latest_sd_release(resolved_version)
         except (httpx.HTTPError, RuntimeError, ValueError) as exc:
             return EngineActionResult(
                 ok=False,
                 engine="sd.cpp",
                 backend=eff_backend,
                 previous_tag=prev_tag,
-                error=f"Failed to resolve stable-diffusion.cpp release '{version}': {exc}",
+                error=f"Failed to resolve stable-diffusion.cpp release '{resolved_version}': {exc}",
             )
         if prev_tag and not force and prev_tag == tag:
             if progress:
@@ -1272,14 +1386,14 @@ def install_or_update_engine(
 
     try:
         with step_ctx("Resolving llama.cpp release"):
-            tag, assets = fetch_latest_llama_release(version)
+            tag, assets = fetch_latest_llama_release(resolved_version)
     except (httpx.HTTPError, RuntimeError, ValueError) as exc:
         return EngineActionResult(
             ok=False,
             engine="llama.cpp",
             backend=eff_backend,
             previous_tag=prev_tag,
-            error=f"Failed to resolve llama.cpp release '{version}': {exc}",
+            error=f"Failed to resolve llama.cpp release '{resolved_version}': {exc}",
         )
 
     if prev_tag and not force and not _compare_build_tags(prev_tag, tag):
@@ -1507,6 +1621,30 @@ def _install_or_update_mlx(
             error=f"Failed to install {pkg_spec}: {err}",
         )
     steps.append(f"Installed {pkg_spec}")
+
+    rc_smoke, _, err_smoke = _run_cmd(
+        [str(venv_py), "-c", "import mlx_lm; import mlx_lm.server"],
+        timeout=15.0,
+    )
+    if rc_smoke != 0:
+        rb_note = ""
+        if prev_ver:
+            rb_spec = f"mlx-lm=={prev_ver}"
+            rb_cmd = (
+                [uv_bin, "pip", "install", "--python", str(venv_py), rb_spec]
+                if uv_bin
+                else [str(venv_py), "-m", "pip", "install", rb_spec]
+            )
+            rc_rb, _, _ = _run_cmd(rb_cmd, timeout=300.0)
+            if rc_rb == 0:
+                rb_note = f" (rolled back to {prev_ver})"
+        return EngineActionResult(
+            ok=False,
+            engine="mlx-lm",
+            backend="metal",
+            previous_tag=prev_ver,
+            error=f"mlx-lm post-install smoke check failed{rb_note}: {err_smoke[:240]}",
+        )
 
     _, installed_ver, _ = _run_cmd(
         [str(venv_py), "-c", "import importlib.metadata as m; print(m.version('mlx-lm'))"],

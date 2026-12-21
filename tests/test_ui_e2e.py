@@ -27,7 +27,7 @@ from backend.router.provision_api import JoinTokenManager, build_provision_route
 from backend.router.settings_api import build_settings_router
 from backend.router.skills_api import build_skills_router
 from backend.router.telemetry import ClusterState
-from backend.shared.models import GpuDevice, NodeStatus, NodeTelemetry
+from backend.shared.models import EngineRuntimeConfig, GpuDevice, NodeStatus, NodeTelemetry
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DIST_DIR = REPO_ROOT / "dashboard" / "dist"
@@ -273,7 +273,33 @@ def _build_test_spa_app(tmp_path: Path) -> tuple[FastAPI, dict]:
     media_state: dict = {
         "jev_running": True,
         "jev_healthy": False,
+        "engine_queries": [],
     }
+
+    @app.get("/api/system/engine")
+    async def system_engine(check_remote: bool = False, channel: str | None = None):
+        media_state["engine_queries"].append(
+            {"check_remote": check_remote, "channel": channel}
+        )
+        eff_ch = "latest" if channel == "latest" else "tested"
+        return {
+            "platform": "Linux",
+            "arch": "x86_64",
+            "recommended_backend": "vulkan",
+            "cuda_version": None,
+            "gpu_vendors": ["amd", "nvidia"],
+            "detected_gpus": [],
+            "installed": [],
+            "managed_meta": {},
+            "latest_llama_tag": "b13581",
+            "matched_asset": None,
+            "matched_cudart_asset": None,
+            "channel": eff_ch,
+            "update_available": False,
+            "runtime_update_available": False,
+            "components": [],
+            "error": None,
+        }
 
     @app.get("/api/media/backends")
     async def media_backends():
@@ -332,6 +358,66 @@ def _build_test_spa_app(tmp_path: Path) -> tuple[FastAPI, dict]:
                 "weights_downloading": False,
                 "active_downloads": [],
                 "error": None,
+            }
+        ]
+
+    default_kv_dir = tmp_path / "models" / ".splitch_kv_cache"
+    default_kv_dir.mkdir(parents=True, exist_ok=True)
+    e2e_engine_cfg: dict[str, EngineRuntimeConfig] = {
+        "dual-rig": EngineRuntimeConfig(
+            supported=False,
+            kv_paging_enabled=True,
+            slot_save_path="",
+        )
+    }
+
+    @app.get("/api/nodes/{node_id}/engine-config")
+    async def get_node_engine_config(node_id: str):
+        return e2e_engine_cfg.get(node_id, EngineRuntimeConfig(supported=False))
+
+    @app.post("/api/nodes/{node_id}/engine-config")
+    async def post_node_engine_config(node_id: str, cfg: EngineRuntimeConfig):
+        raw_path = cfg.slot_save_path.strip()
+        if "\x00" in raw_path:
+            from fastapi import HTTPException
+
+            raise HTTPException(status_code=400, detail="Invalid KV cache save path: contains null byte")
+        target = Path(raw_path).expanduser() if raw_path else default_kv_dir
+        target.mkdir(parents=True, exist_ok=True)
+        updated = cfg.model_copy(update={"slot_save_path": str(target), "apply_restart": False, "supported": False})
+        e2e_engine_cfg[node_id] = updated
+        return updated
+
+    @app.get("/api/nodes/{node_id}/storage/usage")
+    async def get_node_storage_usage(node_id: str):
+        return {
+            "storage_path": str(tmp_path / "models"),
+            "free_gb": 100.0,
+            "models_gb": 12.0,
+            "partial_gb": 0.0,
+            "cache_gb": 0.0,
+            "partial_count": 0,
+            "cache_entries": 0,
+        }
+
+    @app.get("/api/kv/status")
+    async def get_kv_status():
+        cfg = e2e_engine_cfg["dual-rig"]
+        active_dir = cfg.slot_save_path.strip() or str(default_kv_dir)
+        return [
+            {
+                "node_id": "dual-rig",
+                "enabled": True,
+                "cache_dir": active_dir,
+                "budget_bytes": 16 * 1024**3,
+                "total_bytes": 0,
+                "total_files": 0,
+                "hits": 0,
+                "saves": 0,
+                "restores": 0,
+                "last_save_ms": None,
+                "last_restore_ms": None,
+                "entries": [],
             }
         ]
 
@@ -1645,3 +1731,165 @@ async def test_ui_swarm_artifacts_composer_and_rules_e2e(tmp_path: Path) -> None
                     "Boolean(document.querySelector('[data-testid=\"rotated-api-key-banner\"]')) && "
                     "(document.querySelector('[data-testid=\"rotated-api-key-banner\"]')?.textContent || '').includes('sp_')"
                 )
+
+
+@pytest.mark.skipif(
+    not CHROMIUM_BIN or not (DIST_DIR / "index.html").exists(),
+    reason="Chromium or dashboard/dist bundle unavailable",
+)
+@pytest.mark.asyncio
+async def test_ui_runtime_checkbox_and_kv_save_path_e2e(tmp_path: Path) -> None:
+    prev_channel = os.environ.pop("SPLITCH_ENGINE_CHANNEL", None)
+    try:
+        await _run_ui_runtime_checkbox_and_kv_save_path_e2e(tmp_path)
+    finally:
+        if prev_channel is None:
+            os.environ.pop("SPLITCH_ENGINE_CHANNEL", None)
+        else:
+            os.environ["SPLITCH_ENGINE_CHANNEL"] = prev_channel
+
+
+async def _run_ui_runtime_checkbox_and_kv_save_path_e2e(tmp_path: Path) -> None:
+    async with _chromium_session(tmp_path) as (port, client, _cdp, eval_js, wait_until, _app, media_state):
+        # 1. Open Settings -> Security & System and verify updated engines, channel select & runtimes wording
+        await eval_js(
+            "document.querySelector('button[aria-label=\"Settings\"], button[title*=\"Settings\"]').click()"
+        )
+        await wait_until("Boolean(document.querySelector('dialog.settings-dialog[open]'))")
+        await eval_js(
+            "Array.from(document.querySelectorAll('.settings-nav__item'))"
+            ".find(b => (b.textContent || '').includes('Security')).click()"
+        )
+        await wait_until(
+            "(document.querySelector('.settings-pane')?.textContent || '')"
+            ".includes('Include installed engines & runtimes (llama.cpp, sd.cpp, strata, mlx-lm, uv, Node.js)')"
+        )
+        default_channel = await eval_js(
+            "document.querySelector('select[aria-label=\"Engine channel\"]')?.value || ''"
+        )
+        assert default_channel == "tested"
+
+        await eval_js("""(() => {
+            const label = Array.from(document.querySelectorAll('.settings-pane label.gaming-toggle'))
+              .find(l => (l.textContent || '').includes('Include installed engines & runtimes'));
+            const cb = label?.querySelector('input[type="checkbox"]');
+            if (cb && !cb.checked) cb.click();
+        })()""")
+        await eval_js(
+            "Array.from(document.querySelectorAll('.settings-pane button'))"
+            ".find(b => (b.textContent || '').includes('Update All Nodes')).click()"
+        )
+        await wait_until(
+            "(document.querySelector('.settings-pane')?.textContent || '')"
+            ".includes('(including installed engines on tested channel & managed runtimes)')"
+        )
+        await eval_js(
+            "Array.from(document.querySelectorAll('.settings-pane button'))"
+            ".find(b => (b.textContent || '').trim() === 'Cancel').click()"
+        )
+
+        # Switch Engine channel select to 'latest' -> triggers PATCH /api/settings + /api/system/engine?check_remote=true&channel=latest
+        queries_before = len(media_state["engine_queries"])
+        await eval_js("""(() => {
+            const sel = document.querySelector('select[aria-label="Engine channel"]');
+            const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set;
+            setter.call(sel, 'latest');
+            sel.dispatchEvent(new Event('change', { bubbles: true }));
+        })()""")
+        await wait_until(
+            "document.querySelector('select[aria-label=\"Engine channel\"]')?.value === 'latest'"
+        )
+        for _ in range(40):
+            new_queries = media_state["engine_queries"][queries_before:]
+            settings_resp = await client.get(f"http://127.0.0.1:{port}/api/settings")
+            if (
+                any(q.get("check_remote") is True and q.get("channel") == "latest" for q in new_queries)
+                and settings_resp.status_code == 200
+                and settings_resp.json().get("engine_channel") == "latest"
+            ):
+                break
+            await asyncio.sleep(0.05)
+        new_queries = media_state["engine_queries"][queries_before:]
+        assert any(
+            q.get("check_remote") is True and q.get("channel") == "latest" for q in new_queries
+        ), f"Expected check_remote=true&channel=latest query, got {new_queries}"
+        assert (await client.get(f"http://127.0.0.1:{port}/api/settings")).json()["engine_channel"] == "latest"
+
+        await eval_js(
+            "Array.from(document.querySelectorAll('.settings-pane button'))"
+            ".find(b => (b.textContent || '').includes('Update All Nodes')).click()"
+        )
+        await wait_until(
+            "(document.querySelector('.settings-pane')?.textContent || '')"
+            ".includes('(including installed engines on latest channel & managed runtimes)')"
+        )
+        await eval_js(
+            "Array.from(document.querySelectorAll('.settings-pane button'))"
+            ".find(b => (b.textContent || '').trim() === 'Cancel').click()"
+        )
+
+        # 2. Switch to Install Nodes -> Engine & Cache -> verify KV Cache Save Path input & persistence
+        await eval_js(
+            "Array.from(document.querySelectorAll('.settings-nav__item'))"
+            ".find(b => (b.textContent || '').includes('Install Nodes')).click()"
+        )
+        await wait_until(
+            "Boolean(Array.from(document.querySelectorAll('.settings-pane button'))"
+            ".find(b => (b.textContent || '').includes('Engine & Cache')))"
+        )
+        await eval_js(
+            "Array.from(document.querySelectorAll('.settings-pane button'))"
+            ".find(b => (b.textContent || '').includes('Engine & Cache')).click()"
+        )
+        await wait_until(
+            "Boolean(Array.from(document.querySelectorAll('.settings-pane label.media-field'))"
+            ".find(l => (l.textContent || '').includes('KV Cache Save Path (--slot-save-path)')))"
+        )
+
+        # Toggle NVMe KV-Prefix Paging off -> input disables, then back on -> input enables
+        await eval_js("""(() => {
+            const lbl = Array.from(document.querySelectorAll('.settings-pane label.gaming-toggle'))
+              .find(l => (l.textContent || '').includes('NVMe KV-Prefix Paging'));
+            lbl?.querySelector('input[type="checkbox"]')?.click();
+        })()""")
+        await wait_until("""(() => {
+            const field = Array.from(document.querySelectorAll('.settings-pane label.media-field'))
+              .find(l => (l.textContent || '').includes('KV Cache Save Path (--slot-save-path)'));
+            return Boolean(field?.querySelector('input')?.disabled);
+        })()""")
+        await eval_js("""(() => {
+            const lbl = Array.from(document.querySelectorAll('.settings-pane label.gaming-toggle'))
+              .find(l => (l.textContent || '').includes('NVMe KV-Prefix Paging'));
+            lbl?.querySelector('input[type="checkbox"]')?.click();
+        })()""")
+        await wait_until("""(() => {
+            const field = Array.from(document.querySelectorAll('.settings-pane label.media-field'))
+              .find(l => (l.textContent || '').includes('KV Cache Save Path (--slot-save-path)'));
+            const inp = field?.querySelector('input');
+            return Boolean(inp && !inp.disabled);
+        })()""")
+
+        custom_kv_path = str(tmp_path / "e2e_custom_kv_cache")
+        await eval_js(f"""(() => {{
+            const field = Array.from(document.querySelectorAll('.settings-pane label.media-field'))
+              .find(l => (l.textContent || '').includes('KV Cache Save Path (--slot-save-path)'));
+            const inp = field.querySelector('input');
+            const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+            setter.call(inp, {json.dumps(custom_kv_path)});
+            inp.dispatchEvent(new Event('input', {{ bubbles: true }}));
+        }})()""")
+        await eval_js(
+            "Array.from(document.querySelectorAll('.settings-pane button'))"
+            ".find(b => (b.textContent || '').trim() === 'Save Config' || (b.textContent || '').trim() === 'Save Drop-In').click()"
+        )
+        await wait_until(
+            "Array.from(document.querySelectorAll('.settings-pane .pill')).some(p => (p.textContent || '').includes("
+            f"{json.dumps(custom_kv_path)}))"
+        )
+        saved_input_val = await eval_js("""(() => {
+            const field = Array.from(document.querySelectorAll('.settings-pane label.media-field'))
+              .find(l => (l.textContent || '').includes('KV Cache Save Path (--slot-save-path)'));
+            return field?.querySelector('input')?.value || '';
+        })()""")
+        assert saved_input_val == custom_kv_path
+        assert Path(custom_kv_path).is_dir()

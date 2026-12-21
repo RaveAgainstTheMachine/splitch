@@ -674,17 +674,57 @@ def install_or_update_strata(
                 previous_tag=prev_ver,
                 error=f"Failed to promote {dest_ver_dir}: {exc}",
             )
+        entry_bin = _find_extracted_entry(dest_ver_dir)
+        if entry_bin is None:
+            shutil.rmtree(dest_ver_dir, ignore_errors=True)
+            if backup_dir is not None and backup_dir.exists():
+                with contextlib.suppress(OSError):
+                    shutil.move(str(backup_dir), str(dest_ver_dir))
+            return EngineActionResult(
+                ok=False,
+                engine="strata",
+                previous_tag=prev_ver,
+                error=f"Strata entry binary not found inside {dest_ver_dir}",
+            )
+
+        if entry_bin.suffix == ".py":
+            py_cand = entry_bin.parent / ("python.exe" if sys.platform == "win32" else "python3")
+            smoke_cmd = [str(py_cand if py_cand.is_file() else sys.executable), str(entry_bin), "--version"]
+        else:
+            smoke_cmd = [str(entry_bin), "--version"]
+        try:
+            smoke_proc = subprocess.run(
+                smoke_cmd,
+                capture_output=True,
+                text=True,
+                timeout=10.0,
+                check=False,
+                env=strata_env(),
+            )
+            smoke_ok = smoke_proc.returncode == 0
+            smoke_err = (smoke_proc.stderr or smoke_proc.stdout or "").strip()[:240]
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            smoke_ok = False
+            smoke_err = str(exc)
+
+        if not smoke_ok:
+            shutil.rmtree(dest_ver_dir, ignore_errors=True)
+            rb_note = ""
+            if backup_dir is not None and backup_dir.exists():
+                with contextlib.suppress(OSError):
+                    shutil.move(str(backup_dir), str(dest_ver_dir))
+                    rb_note = f" (rolled back to v{prev_ver or target_ver})"
+            elif prev_ver:
+                rb_note = f" (previous v{prev_ver} preserved)"
+            return EngineActionResult(
+                ok=False,
+                engine="strata",
+                previous_tag=prev_ver,
+                error=f"Strata post-swap smoke check failed{rb_note}: {smoke_err}",
+            )
+
         if backup_dir is not None and backup_dir.exists():
             shutil.rmtree(backup_dir, ignore_errors=True)
-
-    entry_bin = _find_extracted_entry(dest_ver_dir)
-    if entry_bin is None:
-        return EngineActionResult(
-            ok=False,
-            engine="strata",
-            previous_tag=prev_ver,
-            error=f"Strata entry binary not found inside {dest_ver_dir}",
-        )
 
     shim_path = _write_strata_shim(entry_bin, resolved_bin_dir)
     steps.append(f"Installed Strata v{target_ver} -> {dest_ver_dir}")

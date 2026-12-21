@@ -189,6 +189,8 @@ def apply_persisted_settings(cluster: ClusterState, data_dir: Path) -> None:
         r.memory_extract_model = raw["memory_extract_model"].strip()
     if isinstance(raw.get("memory_max_recall_tokens"), int):
         r.memory_max_recall_tokens = max(200, min(4000, raw["memory_max_recall_tokens"]))
+    if raw.get("engine_channel") in ("tested", "latest"):
+        os.environ["SPLITCH_ENGINE_CHANNEL"] = str(raw["engine_channel"])
 
 
 def build_settings_router(
@@ -265,6 +267,11 @@ def build_settings_router(
             memory_auto_extract=cluster.config.router.memory_auto_extract,
             memory_extract_model=cluster.config.router.memory_extract_model,
             memory_max_recall_tokens=cluster.config.router.memory_max_recall_tokens,
+            engine_channel=(
+                "latest"
+                if os.getenv("SPLITCH_ENGINE_CHANNEL", "").strip().lower() == "latest"
+                else "tested"
+            ),
         )
 
     def _write_settings(payload: dict) -> None:
@@ -360,6 +367,8 @@ def build_settings_router(
                 r.memory_extract_model = cleaned_model
         if patch.memory_max_recall_tokens is not None:
             r.memory_max_recall_tokens = patch.memory_max_recall_tokens
+        if patch.engine_channel is not None:
+            os.environ["SPLITCH_ENGINE_CHANNEL"] = patch.engine_channel
 
         current = _current_settings()
         persist_dict = {
@@ -390,6 +399,7 @@ def build_settings_router(
             "memory_auto_extract": current.memory_auto_extract,
             "memory_extract_model": current.memory_extract_model,
             "memory_max_recall_tokens": current.memory_max_recall_tokens,
+            "engine_channel": current.engine_channel,
         }
         await asyncio.to_thread(_write_settings, persist_dict)
         await cluster.broadcast_snapshot()

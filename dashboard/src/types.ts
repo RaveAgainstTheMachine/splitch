@@ -972,6 +972,7 @@ export interface RuntimeSettings {
   memory_auto_extract: boolean;
   memory_extract_model: string;
   memory_max_recall_tokens: number;
+  engine_channel?: "tested" | "latest";
 }
 
 export interface DesktopConfigView {
@@ -1112,6 +1113,7 @@ export interface EngineStatus {
   detected_gpus?: GpuDevice[];
   installed: EngineBinaryInfo[];
   latest_llama_tag: string | null;
+  channel?: "tested" | "latest";
   update_available: boolean;
   runtime_update_available?: boolean;
   components?: ComponentUpdateInfo[];

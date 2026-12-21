@@ -342,6 +342,7 @@ class RuntimeSettings(BaseModel):
     memory_auto_extract: bool = True
     memory_extract_model: str = "fast"
     memory_max_recall_tokens: int = 800
+    engine_channel: Literal["tested", "latest"] = "tested"
 
 
 class RuntimeSettingsPatch(BaseModel):
@@ -372,6 +373,7 @@ class RuntimeSettingsPatch(BaseModel):
     memory_auto_extract: bool | None = None
     memory_extract_model: str | None = None
     memory_max_recall_tokens: int | None = Field(default=None, ge=200, le=4000)
+    engine_channel: Literal["tested", "latest"] | None = None
 
 
 SecretKeyName = Literal["brave_api_key", "tavily_api_key", "hf_token"]
@@ -493,6 +495,7 @@ class NodeSshProvisionRequest(BaseModel):
 
 class AgentUpdateRequest(BaseModel):
     with_engine: bool = False
+    engine_channel: Literal["tested", "latest"] | None = None
     force: bool = False
 
 
@@ -518,6 +521,7 @@ class NodeUpdateRunResult(BaseModel):
 
 class ClusterUpdateRequest(BaseModel):
     with_engine: bool = False
+    engine_channel: Literal["tested", "latest"] | None = None
     rollback_on_failure: bool = True
 
 

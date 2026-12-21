@@ -3,6 +3,23 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.66.0] - 2026-12-21
+
+### In-App Managed Runtime Self-Updater (`uv` & `Node.js`), Engine Safety Gates & KV Cache Save Path UI
+- **Post-Swap Binary Smoke Checks & Auto-Rollback (`backend/shared/engines.py`, `backend/shared/strata_manager.py`):**
+  - Added post-swap smoke checks before deleting backups for `llama.cpp` (`--version` + `--help` required managed-flag compatibility check), `sd.cpp` (`--help` loader/exit check), `strata` (`--version` check), and `mlx-lm` (`import mlx_lm; import mlx_lm.server` + auto-rollback to previous wheel version). Failed swaps automatically restore the previous working binary and preserve metadata.
+- **Tested vs. Latest Engine Update Channel (`backend/shared/runtime_manifest.py`, `backend/shared/engines.py`, `backend/shared/updater.py`, `backend/router/settings_api.py`, `backend/router/app.py`, `backend/agent/main.py`, `backend/cli.py`, `dashboard/src/components/settings/SecuritySystemPane.tsx`):**
+  - Added `TESTED_ENGINE_VERSIONS` (`llama.cpp`, `sd.cpp`, `strata`, `mlx-lm`) as the default `"tested"` update channel ceiling, with an opt-in `"latest"` bleeding-edge channel exposed in Settings → Security & System (`Engine channel`), `PATCH /api/settings`, `GET /api/system/engine?channel=...`, `POST /api/system/update-cluster`, and `splitch update --engine-channel` / `splitch engine update --channel`.
+- **Cross-OS Managed Runtime Updater (`backend/shared/runtime_manifest.py`, `backend/shared/updater.py`, `backend/router/telemetry.py`, `backend/router/app.py`):**
+  - Added SHA-256-verified in-place self-updating for Splitch-managed `uv` (`uv`/`uvx`) and `Node.js` runtimes across Linux (x64/arm64), macOS (x64/arm64), and Windows (x64/arm64) with safe atomic replacement (never touching system-managed runtimes from Homebrew, apt, pacman, or winget).
+  - Wired `update_managed_runtimes()` into `perform_update(..., with_engine=True)` prior to `uv sync` and dashboard builds, added managed runtime update reporting to `perform_update(check_only=True)`, logged warnings if secondary engines (`sd.cpp`, `mlx-lm`, `strata`) fail to update, and wired `runtime_update_available` into `ClusterState.update_summary`.
+- **Windows Theme Icon Sync Parity (`backend/desktop/shortcuts.py`):**
+  - Expanded Windows shortcut discovery (`_windows_splitch_shortcuts()`, `_windows_desktop_dirs()`) to cover Inno Setup Start Menu & Desktop shortcuts (`Splitch AI Orchestrator.lnk`, `Splitch System Tray.lnk`, `Splitch Doctor.lnk`), OneDrive-redirected Desktop folders (via Win32 `SHGetFolderPathW` + `OneDrive*` env vars), and pinned Taskbar `.lnk` shortcuts, batch-updating all shortcuts in a single PowerShell call.
+- **Settings UI Wording & KV Cache Save Path (`dashboard/src/components/settings/SecuritySystemPane.tsx`, `dashboard/src/components/settings/NodesProvisionPane.tsx`, `backend/agent/kv_routes.py`, `backend/agent/engine_config_routes.py`):**
+  - Clarified the Settings → Security & System update checkbox and confirmation dialog to `Include installed engines & runtimes (llama.cpp, sd.cpp, strata, mlx-lm, uv, Node.js)`.
+  - Added the `KV Cache Save Path (--slot-save-path)` input and active `cache_dir` pill to Settings → Nodes → Engine & Cache tuning panel across Linux, macOS, and Windows.
+  - Updated `kv_cache_dir()` to honor `slot_save_path` persisted in `engine_runtime.json` (priority: `SPLITCH_KV_CACHE_DIR` env > `engine_runtime.json` > `<storage_root>/.splitch_kv_cache`) and validated paths before writing `engine_runtime.json`.
+
 ## [0.65.0] - 2026-12-21
 
 ### Windows-to-Linux Full Parity, Full Intel GPU Support & Native Win32 AppContainer Sandbox
