@@ -3,6 +3,13 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.64.4] - 2026-12-21
+
+### Harden Windows Installer Partial-Install Recovery
+- **Incremental Component Persistence (`install.ps1`):** Added `Save-PartialInstallMeta` called from `Record-Component` so `installed_components` (`vcredist_winget`, `git_winget`, `uv_managed`, `node_managed`) are flushed to `install_meta.json` (`status = "in_progress"`) immediately instead of being lost if a later step fails; Step 8 finalizes `status = "installed"`.
+- **Fresh-Shell `uv` Reuse (`install.ps1`):** Called `Refresh-SessionPath` at the start of Step 2 so a previous failed run's `$BinDir\uv.exe` is detected and reused in a new terminal without re-downloading.
+- **Corrupted Git Checkout Auto-Recovery (`install.ps1`):** Added `Test-GitRepoHealthy` in Step 3 to detect broken/interrupted `.git` checkouts, wipe `$AppDir`, and re-clone cleanly, plus `$LASTEXITCODE` checks on `git fetch`, `git pull --ff-only`, and `git clone`.
+
 ## [0.64.3] - 2026-12-21
 
 ### Fix Windows Installer ExecutionPolicy Failure During Dashboard Build

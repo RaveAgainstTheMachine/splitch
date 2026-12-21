@@ -1285,5 +1285,103 @@ def test_find_node_bin_windows_npm_cmd_and_managed_node(
     assert ver == "22.14.0"
 
 
+def test_install_ps1_partial_install_recovery_and_git_health() -> None:
+    """Verify install.ps1 handles partial-install recovery, PATH refresh, and corrupted .git repos."""
+    import re
+
+    raw = (REPO_ROOT / "install.ps1").read_bytes()
+    assert not raw.startswith(b"\xef\xbb\xbf"), "install.ps1 must not have a UTF-8 BOM"
+    assert all(b < 128 for b in raw), "install.ps1 must remain pure ASCII"
+    ps1 = raw.decode("ascii")
+
+    # 1. Incremental component tracking (Save-PartialInstallMeta & Record-Component)
+    assert '$MetaPath = Join-Path $DataRoot "install_meta.json"' in ps1
+    partial_fn_match = re.search(
+        r"function Save-PartialInstallMeta\s*\{(.*?)\r?\n\}",
+        ps1,
+        flags=re.DOTALL,
+    )
+    assert partial_fn_match is not None, "Save-PartialInstallMeta function missing"
+    partial_fn = partial_fn_match.group(1)
+    assert '"in_progress"' in partial_fn
+    assert '$Partial["installed_components"] = @($InstalledComponents)' in partial_fn
+    assert "WriteAllText($MetaPath" in partial_fn
+
+    record_fn_match = re.search(
+        r"function Record-Component\(\[string\]\$Name\)\s*\{(.*?)\r?\n\}",
+        ps1,
+        flags=re.DOTALL,
+    )
+    assert record_fn_match is not None, "Record-Component function missing"
+    record_fn = record_fn_match.group(1)
+    assert "$InstalledComponents.Add($Name)" in record_fn
+    assert "Save-PartialInstallMeta" in record_fn
+
+    for prereq in ("vcredist_winget", "git_winget", "uv_managed", "node_managed"):
+        assert f'Record-Component "{prereq}"' in ps1
+
+    step8_match = re.search(
+        r"Show-StepBar 8 \$TotalSteps.*?\[System\.IO\.File\]::WriteAllText\(\$MetaPath",
+        ps1,
+        flags=re.DOTALL,
+    )
+    assert step8_match is not None, "Step 8 final metadata write block missing"
+    step8 = step8_match.group(0)
+    assert re.search(r'status\s*=\s*"installed"', step8) is not None
+    assert re.search(r"installed_components\s*=\s*@\s*\(\$InstalledComponents\)", step8) is not None
+
+    # 2. Session PATH refresh before Step 2 (uv)
+    refresh_fn_match = re.search(
+        r"function Refresh-SessionPath\s*\{(.*?)\r?\n\}",
+        ps1,
+        flags=re.DOTALL,
+    )
+    assert refresh_fn_match is not None, "Refresh-SessionPath function missing"
+    assert "$BinDir" in refresh_fn_match.group(1)
+
+    step2_match = re.search(r"# Step 2:.*?# Step 3:", ps1, flags=re.DOTALL)
+    assert step2_match is not None, "Step 2 block missing"
+    step2 = step2_match.group(0)
+    assert "Refresh-SessionPath" in step2, "Step 2 must call Refresh-SessionPath"
+    assert "Get-Command uv" in step2
+    assert step2.index("Refresh-SessionPath") < step2.index("Get-Command uv")
+
+    # 3. Corrupted .git health check & auto-reclone (Test-GitRepoHealthy)
+    git_health_match = re.search(
+        r"function Test-GitRepoHealthy\(\[string\]\$RepoPath\)\s*\{(.*?)\r?\n\}",
+        ps1,
+        flags=re.DOTALL,
+    )
+    assert git_health_match is not None, "Test-GitRepoHealthy function missing"
+    git_health_fn = git_health_match.group(1)
+    for token in (
+        '".git"',
+        '"pyproject.toml"',
+        "rev-parse --is-inside-work-tree",
+        "rev-parse --verify HEAD",
+        "$LASTEXITCODE -ne 0",
+    ):
+        assert token in git_health_fn, f"Test-GitRepoHealthy missing check: {token}"
+
+    step3_match = re.search(r"# Step 3:.*?# Step 4:", ps1, flags=re.DOTALL)
+    assert step3_match is not None, "Step 3 block missing"
+    step3 = step3_match.group(0)
+    assert "$RepoHealthy = Test-GitRepoHealthy $AppDir" in step3
+    assert re.search(
+        r'if\s*\(\(Test-Path \(Join-Path \$AppDir "\.git"\)\)\s*-and\s*\(-not \$RepoHealthy\)\).*?Write-Warn.*?Remove-Item -Recurse -Force \$AppDir',
+        step3,
+        flags=re.DOTALL,
+    ) is not None, "Step 3 must warn and remove $AppDir when .git exists but repo is unhealthy"
+    assert "if ($RepoHealthy)" in step3
+
+    fetch_pos = step3.index("& git -C $AppDir fetch")
+    pull_pos = step3.index("& git -C $AppDir pull --ff-only")
+    clone_pos = step3.index("& git clone")
+    assert step3.index("if ($LASTEXITCODE -ne 0) { throw", fetch_pos) < pull_pos
+    assert step3.index("if ($LASTEXITCODE -ne 0) { throw", pull_pos) < clone_pos
+    assert "if ($LASTEXITCODE -ne 0) { throw" in step3[clone_pos:]
+
+
+
 
 

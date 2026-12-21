@@ -388,15 +388,43 @@ if ($Uninstall) {
 }
 
 $TotalSteps = 8
-$ExistingMeta = Read-InstallMeta (Join-Path $DataRoot "install_meta.json")
+$MetaPath = Join-Path $DataRoot "install_meta.json"
+$ExistingMeta = Read-InstallMeta $MetaPath
 $InstalledComponents = New-Object System.Collections.Generic.List[string]
 if ($ExistingMeta.ContainsKey("installed_components") -and $ExistingMeta["installed_components"]) {
     foreach ($C in @($ExistingMeta["installed_components"])) {
         if ($C -and -not $InstalledComponents.Contains([string]$C)) { $InstalledComponents.Add([string]$C) }
     }
 }
+function Save-PartialInstallMeta {
+    try {
+        New-Item -ItemType Directory -Force -Path $DataRoot | Out-Null
+        $NowTs = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+        $Partial = @{}
+        foreach ($K in $ExistingMeta.Keys) { $Partial[$K] = $ExistingMeta[$K] }
+        $Partial["install_dir"] = $AppDir
+        $Partial["status"] = "in_progress"
+        $Partial["updated_at"] = $NowTs
+        $Partial["installed_components"] = @($InstalledComponents)
+        if ($StoragePath) { $Partial["storage_path"] = $StoragePath }
+        $Json = ($Partial | ConvertTo-Json -Depth 4) + "`r`n"
+        [System.IO.File]::WriteAllText($MetaPath, $Json, [System.Text.UTF8Encoding]::new($false))
+    } catch {}
+}
 function Record-Component([string]$Name) {
-    if (-not $InstalledComponents.Contains($Name)) { $InstalledComponents.Add($Name) }
+    if (-not $InstalledComponents.Contains($Name)) {
+        $InstalledComponents.Add($Name)
+        Save-PartialInstallMeta
+    }
+}
+function Test-GitRepoHealthy([string]$RepoPath) {
+    if (-not (Test-Path (Join-Path $RepoPath ".git"))) { return $false }
+    if (-not (Test-Path (Join-Path $RepoPath "pyproject.toml"))) { return $false }
+    $Inside = (& git -C $RepoPath rev-parse --is-inside-work-tree 2>$null)
+    if ($LASTEXITCODE -ne 0 -or "$Inside".Trim() -ne "true") { return $false }
+    $HeadSha = (& git -C $RepoPath rev-parse --verify HEAD 2>$null)
+    if ($LASTEXITCODE -ne 0 -or -not "$HeadSha".Trim()) { return $false }
+    return $true
 }
 
 try {
@@ -483,6 +511,7 @@ if (-not $Local -and -not $HasGit -and (Get-Command winget -ErrorAction Silently
 
 # Step 2: Bootstrap pinned uv with SHA-256 verification (no piped remote script)
 Show-StepBar 2 $TotalSteps "Checking uv runtime"
+Refresh-SessionPath
 if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
     Write-Step "Downloading pinned uv v$UvVersion with SHA-256 verification..."
     $UvArch = if ($OsArch -eq "Arm64") { "aarch64" } elseif ([Environment]::Is64BitOperatingSystem) { "x86_64" } else { "i686" }
@@ -526,7 +555,12 @@ if ($Local) {
     Write-Ok "Using local checkout: $AppDir"
 } elseif ($HasGit) {
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $AppDir) | Out-Null
-    if (Test-Path (Join-Path $AppDir ".git")) {
+    $RepoHealthy = Test-GitRepoHealthy $AppDir
+    if ((Test-Path (Join-Path $AppDir ".git")) -and (-not $RepoHealthy)) {
+        Write-Warn "Incomplete or corrupted git checkout detected in $AppDir - removing and re-cloning cleanly..."
+        Remove-Item -Recurse -Force $AppDir
+    }
+    if ($RepoHealthy) {
         Write-Step "Existing installation found - updating ($TargetBranch)..."
         $CurOrigin = (& git -C $AppDir remote get-url origin 2>$null)
         if (-not $CurOrigin) {
@@ -536,7 +570,9 @@ if ($Local) {
         }
         $OldSha = (& git -C $AppDir rev-parse --short HEAD)
         & git -C $AppDir fetch --quiet origin $TargetBranch
+        if ($LASTEXITCODE -ne 0) { throw "git fetch failed for $TargetBranch (exit code $LASTEXITCODE)" }
         & git -C $AppDir pull --ff-only origin $TargetBranch
+        if ($LASTEXITCODE -ne 0) { throw "git pull --ff-only failed for $TargetBranch (exit code $LASTEXITCODE)" }
         $NewSha = (& git -C $AppDir rev-parse --short HEAD)
         if ($OldSha -eq $NewSha) {
             Write-Ok "Already up to date at $TargetBranch@$NewSha"
@@ -547,6 +583,7 @@ if ($Local) {
         if (Test-Path $AppDir) { Remove-Item -Recurse -Force $AppDir }
         Write-Step "Cloning Splitch ($TargetBranch) into $AppDir..."
         & git clone --depth 1 --branch $TargetBranch $RepoUrl $AppDir
+        if ($LASTEXITCODE -ne 0) { throw "git clone failed for $RepoUrl ($TargetBranch) (exit code $LASTEXITCODE)" }
         Write-Ok "Cloned into $AppDir"
     }
 } else {
@@ -782,13 +819,13 @@ if (-not $AgentOnly -and -not $NoDesktop) {
 }
 
 # Persist install_meta.json with tracked installed_components for clean uninstallation
-$MetaPath = Join-Path $DataRoot "install_meta.json"
 $NowTs = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
 $InstalledAt = if ($ExistingMeta.ContainsKey("installed_at") -and $ExistingMeta["installed_at"]) { $ExistingMeta["installed_at"] } else { $NowTs }
 $Meta = @{
     install_dir          = $AppDir
     bin_path             = $ShimPath
     mode                 = $InstallMode
+    status               = "installed"
     repo_url             = $RepoUrl
     branch               = $TargetBranch
     python               = $Python
