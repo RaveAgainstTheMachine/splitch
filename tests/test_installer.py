@@ -1131,4 +1131,159 @@ def test_windows_inno_setup_script_and_release_workflow() -> None:
     assert '"release-out\\$exeName"' in wf
 
 
+def test_install_ps1_execution_policy_mitigation_and_npm_cmd_resolution() -> None:
+    """Verify install.ps1 mitigates restricted ExecutionPolicy and avoids bare npm (.ps1)."""
+    import re
+
+    raw = (REPO_ROOT / "install.ps1").read_bytes()
+    assert not raw.startswith(b"\xef\xbb\xbf")
+    assert all(b < 128 for b in raw), "install.ps1 must remain pure ASCII"
+    ps1 = raw.decode("ascii")
+
+    # ExecutionPolicy detection and process-scoped mitigation with GPO/system-lock fallback
+    assert "function Test-AndMitigateExecutionPolicy" in ps1
+    for policy in ('"Restricted"', '"AllSigned"', '"Undefined"'):
+        assert policy in ps1
+    assert "Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force -ErrorAction Stop" in ps1
+    assert "Test-AndMitigateExecutionPolicy | Out-Null" in ps1
+
+    # Explicit npm.cmd resolver avoiding .ps1 shims under restricted policies
+    assert "function Resolve-NpmCommand" in ps1
+    assert 'Get-Command npm.cmd -ErrorAction SilentlyContinue' in ps1
+    assert '.EndsWith(".ps1")' in ps1
+    assert '$NpmCmd = Resolve-NpmCommand' in ps1
+
+    # Never invoke bare `& npm` (which resolves to npm.ps1 before npm.cmd in PowerShell)
+    bare_npm_calls = re.findall(r"&\s+npm(?:\s|$)", ps1)
+    assert not bare_npm_calls, f"Found bare '& npm' invocation(s): {bare_npm_calls}"
+
+    # Step 5 must check $LASTEXITCODE -ne 0 after both npm ci/install and npm run build
+    step5_match = re.search(
+        r"# Step 5:.*?# Step 6:", ps1, flags=re.DOTALL
+    )
+    assert step5_match is not None, "Step 5 block not found in install.ps1"
+    step5 = step5_match.group(0)
+    assert "& $NpmCmd ci --no-audit --no-fund" in step5
+    assert "& $NpmCmd install --no-audit --no-fund" in step5
+    assert "& $NpmCmd run build" in step5
+    assert step5.count("$LASTEXITCODE -ne 0") >= 2
+    assert step5.index("& $NpmCmd run build") > step5.index("$LASTEXITCODE -ne 0")
+    assert step5.rindex("$LASTEXITCODE -ne 0") > step5.index("& $NpmCmd run build")
+
+    # Uninstaller hint must bypass ExecutionPolicy
+    assert 'powershell -ExecutionPolicy Bypass -File `"$UninstWrapper`"' in ps1
+
+
+def test_find_node_bin_windows_npm_cmd_and_managed_node(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify _find_node_bin prefers npm.cmd and discovers managed Windows node.exe."""
+    from backend.shared import updater as upd_mod
+
+    def _make_fake_node(path: Path, output: str = "v22.14.0", exit_code: int = 0) -> Path:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            f"#!/bin/sh\necho '{output}'\nexit {exit_code}\n",
+            encoding="utf-8",
+        )
+        path.chmod(0o755)
+        fake_nodes[str(path)] = (output, exit_code)
+        return path
+
+    fake_nodes: dict[str, tuple[str, int]] = {}
+    if os.name == "nt":
+        real_subproc_run = subprocess.run
+
+        def _win_fake_run(cmd, *args, **kwargs):
+            if isinstance(cmd, list) and cmd and str(cmd[0]) in fake_nodes:
+                out, rc = fake_nodes[str(cmd[0])]
+                return subprocess.CompletedProcess(cmd, rc, stdout=f"{out}\n" if out else "", stderr="")
+            return real_subproc_run(cmd, *args, **kwargs)
+
+        monkeypatch.setattr(subprocess, "run", _win_fake_run)
+
+    data_root = tmp_path / "data_root"
+    monkeypatch.setenv("SPLITCH_DATA_ROOT", str(data_root))
+
+    # 1) On win32, PATH npm.cmd must win over PATH npm (e.g., npm.ps1 shim)
+    path_bin = tmp_path / "path_bin"
+    node_exe = _make_fake_node(path_bin / "node.exe", "v22.14.0")
+    npm_ps1 = path_bin / "npm.ps1"
+    npm_ps1.write_text("# ps1 shim", encoding="utf-8")
+    npm_cmd = path_bin / "npm.cmd"
+    npm_cmd.write_text("@echo off\r\n", encoding="utf-8")
+
+    monkeypatch.setattr(upd_mod.sys, "platform", "win32")
+    monkeypatch.setattr(
+        upd_mod.shutil,
+        "which",
+        lambda name: {
+            "node": str(node_exe),
+            "npm.cmd": str(npm_cmd),
+            "npm": str(npm_ps1),
+        }.get(name),
+    )
+    node_p, npm_p, ver = upd_mod._find_node_bin()
+    assert node_p == str(node_exe)
+    assert npm_p == str(npm_cmd)
+    assert ver == "22.14.0"
+
+    # 2) On win32, when npm.cmd is absent from PATH, fallback to shutil.which("npm")
+    monkeypatch.setattr(
+        upd_mod.shutil,
+        "which",
+        lambda name: {
+            "node": str(node_exe),
+            "npm": str(npm_ps1),
+        }.get(name),
+    )
+    node_p, npm_p, ver = upd_mod._find_node_bin()
+    assert node_p == str(node_exe)
+    assert npm_p == str(npm_ps1)
+    assert ver == "22.14.0"
+
+    # 3) On win32, when PATH has no node, discover managed <SPLITCH_DATA_ROOT>/node/node.exe + npm.cmd
+    managed_root = data_root / "node"
+    managed_node = _make_fake_node(managed_root / "node.exe", "v22.14.0")
+    managed_npm_cmd = managed_root / "npm.cmd"
+    managed_npm_cmd.write_text("@echo off\r\n", encoding="utf-8")
+
+    monkeypatch.setattr(upd_mod.shutil, "which", lambda _name: None)
+    node_p, npm_p, ver = upd_mod._find_node_bin()
+    assert node_p == str(managed_node)
+    assert npm_p == str(managed_npm_cmd)
+    assert ver == "22.14.0"
+
+    # 4) Managed node.exe without npm.cmd returns npm_path=None rather than crashing
+    managed_npm_cmd.unlink()
+    node_p, npm_p, ver = upd_mod._find_node_bin()
+    assert node_p == str(managed_node)
+    assert npm_p is None
+    assert ver == "22.14.0"
+
+    # 5) Non-zero node.exe exit is ignored cleanly
+    _make_fake_node(managed_root / "node.exe", "", exit_code=1)
+    assert upd_mod._find_node_bin() == (None, None, "")
+
+    # 6) On Linux, Windows-only managed node/node.exe is not selected and npm.cmd is not preferred
+    _make_fake_node(managed_root / "node.exe", "v22.14.0", exit_code=0)
+    monkeypatch.setattr(upd_mod.sys, "platform", "linux")
+    assert upd_mod._find_node_bin() == (None, None, "")
+
+    monkeypatch.setattr(
+        upd_mod.shutil,
+        "which",
+        lambda name: {
+            "node": str(node_exe),
+            "npm.cmd": str(npm_cmd),
+            "npm": str(path_bin / "npm"),
+        }.get(name),
+    )
+    node_p, npm_p, ver = upd_mod._find_node_bin()
+    assert node_p == str(node_exe)
+    assert npm_p == str(path_bin / "npm")
+    assert ver == "22.14.0"
+
+
+
 

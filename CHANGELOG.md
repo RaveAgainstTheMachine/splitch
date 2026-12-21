@@ -3,6 +3,12 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.64.3] - 2026-12-21
+
+### Fix Windows Installer ExecutionPolicy Failure During Dashboard Build
+- **PowerShell ExecutionPolicy Detection & `npm.cmd` Resolution (`install.ps1`):** Added `Test-AndMitigateExecutionPolicy` (detects `Restricted`/`AllSigned`/`Undefined`, applies temporary process-scoped `Bypass` with GPO-lock fallback) and `Resolve-NpmCommand` (explicitly resolves `npm.cmd` instead of bare `npm`, which PowerShell resolves to blocked `npm.ps1` shims at 62% Dashboard build). Added `$LASTEXITCODE` checks after `npm ci`/`install` and `npm run build`, and updated the uninstaller hint to include `-ExecutionPolicy Bypass`.
+- **Windows Managed Node Discovery (`backend/shared/updater.py`):** Updated `_find_node_bin()` on Windows to prefer `npm.cmd` over `npm` on `PATH` and discover Splitch-managed `<SPLITCH_DATA_ROOT>/node/node.exe` + `npm.cmd`.
+
 ## [0.64.2] - 2026-12-21
 
 ### Fix Model Inventory Cache Invalidation Race After Download Completion

@@ -130,6 +130,44 @@ function Write-Step($Msg) { Write-Host "[splitch] $Msg" -ForegroundColor Magenta
 function Write-Ok($Msg)   { Write-Host "  [ok] $Msg" -ForegroundColor Green }
 function Write-Warn($Msg) { Write-Host "  [!] $Msg" -ForegroundColor Yellow }
 
+function Test-AndMitigateExecutionPolicy {
+    $Policy = try { (Get-ExecutionPolicy).ToString() } catch { "Unknown" }
+    if ($Policy -in @("Restricted", "AllSigned", "Undefined")) {
+        Write-Warn "PowerShell ExecutionPolicy is '$Policy' (blocks .ps1 shims like npm.ps1) - using npm.cmd & process-scoped bypass"
+        try {
+            Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force -ErrorAction Stop
+            Write-Ok "Applied temporary process-scoped ExecutionPolicy Bypass (system policy unchanged)"
+        } catch {
+            Write-Warn "Process ExecutionPolicy locked by system/Group Policy - continuing with npm.cmd directly"
+        }
+        return $true
+    }
+    return $false
+}
+
+function Resolve-NpmCommand {
+    $NodeCmd = Get-Command node -ErrorAction SilentlyContinue
+    if ($NodeCmd -and $NodeCmd.Source) {
+        $SiblingNpmCmd = Join-Path (Split-Path -Parent $NodeCmd.Source) "npm.cmd"
+        if (Test-Path $SiblingNpmCmd) { return $SiblingNpmCmd }
+    }
+    $NpmCmdObj = Get-Command npm.cmd -ErrorAction SilentlyContinue
+    if ($NpmCmdObj -and $NpmCmdObj.Source) { return $NpmCmdObj.Source }
+    $ManagedNpmCmd = Join-Path (Join-Path $DataRoot "node") "npm.cmd"
+    if (Test-Path $ManagedNpmCmd) { return $ManagedNpmCmd }
+    $NpmFallback = Get-Command npm -ErrorAction SilentlyContinue
+    if ($NpmFallback -and $NpmFallback.Source) {
+        if (-not $NpmFallback.Source.ToLowerInvariant().EndsWith(".ps1")) {
+            return $NpmFallback.Source
+        }
+        $EffPolicy = try { (Get-ExecutionPolicy).ToString() } catch { "Restricted" }
+        if ($EffPolicy -notin @("Restricted", "AllSigned", "Undefined")) {
+            return $NpmFallback.Source
+        }
+    }
+    throw "npm.cmd not found on PATH alongside Node.js. Reinstall Node.js or re-run with -NoUiBuild."
+}
+
 function Refresh-SessionPath {
     $MachPath = [Environment]::GetEnvironmentVariable("Path", "Machine")
     $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
@@ -394,8 +432,9 @@ $PinnedNodeSha256 = @{
     "22.14.0:node-v22.14.0-win-arm64.zip" = "2d71f5f9b2fffa33baa108c07d74b0d24e0c3dd8f441d567772ae0e3dd4b1a22"
 }
 
-# Step 1: Ensure System Prerequisites (VC++ Redistributable + Git)
-Show-StepBar 1 $TotalSteps "Checking Windows prerequisites (VC++ runtime & Git)"
+# Step 1: Ensure System Prerequisites (ExecutionPolicy, VC++ Redistributable + Git)
+Show-StepBar 1 $TotalSteps "Checking Windows prerequisites (policy, VC++ runtime & Git)"
+Test-AndMitigateExecutionPolicy | Out-Null
 $VcDll1 = Join-Path $env:SystemRoot "System32\vcruntime140_1.dll"
 $VcDll2 = Join-Path $env:SystemRoot "System32\msvcp140.dll"
 if (-not (Test-Path $VcDll1) -or -not (Test-Path $VcDll2)) {
@@ -597,15 +636,22 @@ if ($AgentOnly) {
     Write-Ok "Skipped dashboard UI build (-NoUiBuild)"
 } elseif (Test-Path (Join-Path $DashDir "package.json")) {
     Ensure-Node
-    Write-Step "Building Splitch dashboard UI..."
+    $NpmCmd = Resolve-NpmCommand
+    Write-Step "Building Splitch dashboard UI (using $(Split-Path -Leaf $NpmCmd))..."
     Push-Location $DashDir
     try {
         if (Test-Path "package-lock.json") {
-            & npm ci --no-audit --no-fund
+            & $NpmCmd ci --no-audit --no-fund
         } else {
-            & npm install --no-audit --no-fund
+            & $NpmCmd install --no-audit --no-fund
         }
-        & npm run build
+        if ($LASTEXITCODE -ne 0) {
+            throw "Dashboard npm dependency install failed (exit code $LASTEXITCODE)"
+        }
+        & $NpmCmd run build
+        if ($LASTEXITCODE -ne 0) {
+            throw "Dashboard UI build failed (exit code $LASTEXITCODE)"
+        }
     } finally {
         Pop-Location
     }
@@ -781,7 +827,7 @@ if ($AgentOnly) {
     Write-Host "    splitch doctor --check-updates   # verify GPU, engines, and upstream updates"
     Write-Host "    splitch up                       # start local agent + router + UI on https://127.0.0.1:8080"
     Write-Host "    splitch update --with-engine     # update Splitch + inference engine anytime"
-    Write-Host "    $UninstWrapper                   # interactive uninstaller (keep models/data or purge)"
+    Write-Host "    powershell -ExecutionPolicy Bypass -File `"$UninstWrapper`"  # interactive uninstaller (keep models/data or purge)"
 }
 } finally {
     Set-OscProgress 0 0

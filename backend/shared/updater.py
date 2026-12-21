@@ -157,14 +157,24 @@ def _run(
 
 def _find_node_bin() -> tuple[str | None, str | None, str]:
     """Return (node_bin, npm_bin, version_str), checking PATH and Splitch's managed Node."""
-    managed_bin = default_data_root() / "node" / "bin"
-    candidates = [
-        (shutil.which("node"), shutil.which("npm")),
+    managed_root = default_data_root() / "node"
+    managed_bin = managed_root / "bin"
+    is_win = sys.platform == "win32"
+    path_npm = (shutil.which("npm.cmd") or shutil.which("npm")) if is_win else shutil.which("npm")
+    candidates: list[tuple[str | None, str | None]] = [
+        (shutil.which("node"), path_npm),
         (
             str(managed_bin / "node") if (managed_bin / "node").exists() else None,
             str(managed_bin / "npm") if (managed_bin / "npm").exists() else None,
         ),
     ]
+    if is_win:
+        candidates.append(
+            (
+                str(managed_root / "node.exe") if (managed_root / "node.exe").exists() else None,
+                str(managed_root / "npm.cmd") if (managed_root / "npm.cmd").exists() else None,
+            )
+        )
     for node_path, npm_path in candidates:
         if not node_path:
             continue
