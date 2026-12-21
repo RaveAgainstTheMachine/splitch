@@ -507,6 +507,7 @@ def test_perform_update_check_only_and_with_engine_managed_runtimes(
             base_url,
             {
                 "https://api.github.com/repos/ggml-org/llama.cpp/releases/latest": "/llama-latest",
+                f"https://api.github.com/repos/ggml-org/llama.cpp/releases/tags/{TESTED_ENGINE_VERSIONS['llama.cpp']}": "/llama-latest",
                 uv_url: f"/{uv_archive}",
                 node_url: f"/{node_archive}",
             },
