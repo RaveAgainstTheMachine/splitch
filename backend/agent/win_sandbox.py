@@ -286,6 +286,8 @@ def _get_or_create_appcontainer_sid() -> tuple[ctypes.c_void_p, str]:
 
     advapi32.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(wt.LPWSTR)]
     advapi32.ConvertSidToStringSidW.restype = wt.BOOL
+    advapi32.FreeSid.argtypes = [ctypes.c_void_p]
+    advapi32.FreeSid.restype = ctypes.c_void_p
     kernel32.LocalFree.argtypes = [ctypes.c_void_p]
 
     str_ptr = wt.LPWSTR()
@@ -309,6 +311,8 @@ def probe_appcontainer_works() -> bool:
         return False
     try:
         advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+        advapi32.FreeSid.argtypes = [ctypes.c_void_p]
+        advapi32.FreeSid.restype = ctypes.c_void_p
         sid_ptr, sid_str = _get_or_create_appcontainer_sid()
         if sid_ptr.value:
             advapi32.FreeSid(sid_ptr)
@@ -366,6 +370,84 @@ def run_in_appcontainer(
 
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+
+    # Explicit 64-bit-safe argtypes/restype so HANDLEs are never truncated to 32-bit c_int
+    kernel32.CreatePipe.argtypes = [
+        ctypes.POINTER(wt.HANDLE),
+        ctypes.POINTER(wt.HANDLE),
+        ctypes.POINTER(_SECURITY_ATTRIBUTES),
+        wt.DWORD,
+    ]
+    kernel32.CreatePipe.restype = wt.BOOL
+    kernel32.SetHandleInformation.argtypes = [wt.HANDLE, wt.DWORD, wt.DWORD]
+    kernel32.SetHandleInformation.restype = wt.BOOL
+    kernel32.InitializeProcThreadAttributeList.argtypes = [
+        ctypes.c_void_p,
+        wt.DWORD,
+        wt.DWORD,
+        ctypes.POINTER(ctypes.c_size_t),
+    ]
+    kernel32.InitializeProcThreadAttributeList.restype = wt.BOOL
+    kernel32.UpdateProcThreadAttribute.argtypes = [
+        ctypes.c_void_p,
+        wt.DWORD,
+        ctypes.c_size_t,
+        ctypes.c_void_p,
+        ctypes.c_size_t,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+    ]
+    kernel32.UpdateProcThreadAttribute.restype = wt.BOOL
+    kernel32.DeleteProcThreadAttributeList.argtypes = [ctypes.c_void_p]
+    kernel32.DeleteProcThreadAttributeList.restype = None
+    kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wt.LPCWSTR]
+    kernel32.CreateJobObjectW.restype = wt.HANDLE
+    kernel32.SetInformationJobObject.argtypes = [wt.HANDLE, wt.INT, ctypes.c_void_p, wt.DWORD]
+    kernel32.SetInformationJobObject.restype = wt.BOOL
+    kernel32.CreateProcessW.argtypes = [
+        wt.LPCWSTR,
+        wt.LPWSTR,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        wt.BOOL,
+        wt.DWORD,
+        ctypes.c_void_p,
+        wt.LPCWSTR,
+        ctypes.c_void_p,
+        ctypes.POINTER(_PROCESS_INFORMATION),
+    ]
+    kernel32.CreateProcessW.restype = wt.BOOL
+    kernel32.AssignProcessToJobObject.argtypes = [wt.HANDLE, wt.HANDLE]
+    kernel32.AssignProcessToJobObject.restype = wt.BOOL
+    kernel32.ResumeThread.argtypes = [wt.HANDLE]
+    kernel32.ResumeThread.restype = wt.DWORD
+    kernel32.PeekNamedPipe.argtypes = [
+        wt.HANDLE,
+        ctypes.c_void_p,
+        wt.DWORD,
+        ctypes.c_void_p,
+        ctypes.POINTER(wt.DWORD),
+        ctypes.c_void_p,
+    ]
+    kernel32.PeekNamedPipe.restype = wt.BOOL
+    kernel32.ReadFile.argtypes = [
+        wt.HANDLE,
+        ctypes.c_void_p,
+        wt.DWORD,
+        ctypes.POINTER(wt.DWORD),
+        ctypes.c_void_p,
+    ]
+    kernel32.ReadFile.restype = wt.BOOL
+    kernel32.WaitForSingleObject.argtypes = [wt.HANDLE, wt.DWORD]
+    kernel32.WaitForSingleObject.restype = wt.DWORD
+    kernel32.TerminateJobObject.argtypes = [wt.HANDLE, wt.UINT]
+    kernel32.TerminateJobObject.restype = wt.BOOL
+    kernel32.GetExitCodeProcess.argtypes = [wt.HANDLE, ctypes.POINTER(wt.DWORD)]
+    kernel32.GetExitCodeProcess.restype = wt.BOOL
+    kernel32.CloseHandle.argtypes = [wt.HANDLE]
+    kernel32.CloseHandle.restype = wt.BOOL
+    advapi32.FreeSid.argtypes = [ctypes.c_void_p]
+    advapi32.FreeSid.restype = ctypes.c_void_p
 
     sid_ptr: ctypes.c_void_p | None = None
     inet_sid_buf: ctypes.Array[ctypes.c_byte] | None = None
@@ -556,9 +638,10 @@ def run_in_appcontainer(
             with contextlib.suppress(Exception):
                 kernel32.DeleteProcThreadAttributeList(attr_buf)
         for h in (h_write, h_read, pi.hThread, pi.hProcess, h_job):
-            if h and h.value:
+            hv = h.value if hasattr(h, "value") else h
+            if hv:
                 with contextlib.suppress(Exception):
-                    kernel32.CloseHandle(h)
+                    kernel32.CloseHandle(hv)
         if sid_ptr is not None and sid_ptr.value:
             with contextlib.suppress(Exception):
                 advapi32.FreeSid(sid_ptr)

@@ -727,7 +727,8 @@ def test_command_sandbox_required_fail_closed_auto_fallback_and_seatbelt_profile
 
     from backend.agent import tools as agent_tools
 
-    # 1. Fail-closed when required sandbox is unavailable (covers CI / restricted containers / Windows)
+    # 1. Fail-closed when required sandbox is unavailable (covers CI / restricted containers)
+    monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(shutil, "which", lambda _name: None)
     monkeypatch.setattr(agent_tools, "_BWRAP_PROBE_CACHE", False)
     monkeypatch.setattr(agent_tools, "_find_seatbelt_bin", lambda: None)
