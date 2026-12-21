@@ -16,7 +16,7 @@ from typing import Any
 
 import httpx
 
-from backend.router.chat_context import is_turn_tainted
+from backend.router.chat_context import compute_static_prefix_hash, is_turn_tainted
 from backend.router.chat_store import (
     APPROVAL_REQUIRED_TOOLS,
     WORKSPACE_TOOLS_SCHEMA,
@@ -903,6 +903,10 @@ class SwarmManager:
         sem = self._get_semaphore()
         final_text = ""
         tps: float | None = None
+        sys_text = ""
+        if openai_msgs and openai_msgs[0].get("role") == "system":
+            sys_text = str(openai_msgs[0].get("content") or "")
+        worker_pfx_hash, _ = compute_static_prefix_hash(sys_text, tools_payload)
         for rnd in range(agent.max_rounds):
                 nodes_pool = (
                     {agent.node_id: self.cluster.nodes[agent.node_id]}
@@ -917,6 +921,18 @@ class SwarmManager:
                 if tools_payload:
                     req_body["tools"] = tools_payload
 
+                pfx_affinity: list[str] = []
+                if worker_pfx_hash:
+                    for n in nodes_pool.values():
+                        if n.telemetry and n.telemetry.kv_cache_keys:
+                            for k in n.telemetry.kv_cache_keys:
+                                if (
+                                    k.startswith("pfx_")
+                                    and k.endswith(f"_{worker_pfx_hash}")
+                                    and k not in pfx_affinity
+                                ):
+                                    pfx_affinity.append(k)
+
                 decision, skip_reasons = resolve_route(
                     endpoint="/v1/chat/completions",
                     requested_model=agent.model,
@@ -928,11 +944,40 @@ class SwarmManager:
                     heavy_char_threshold=self.cluster.config.router.auto_heavy_char_threshold,
                     reserved_vram_mb=self.cluster.reserved_vram_mb,
                     active_model_slots=self.cluster.active_model_slots,
+                    kv_affinity_keys=tuple(pfx_affinity),
                 )
                 if decision is None:
                     raise RuntimeError(f"No eligible node for worker '{agent.role}': {skip_reasons}")
 
                 req_body["model"] = decision.target_model
+                if (
+                    rnd == 0
+                    and worker_pfx_hash
+                    and decision.node.telemetry is not None
+                    and decision.node.telemetry.engine == "llama-server"
+                    and not decision.use_strata_proxy
+                ):
+                    req_body["cache_prompt"] = True
+                    safe_slug = (
+                        "".join(
+                            c if c.isalnum() or c in "._-" else "_"
+                            for c in decision.target_model
+                        ).strip("._")[:64]
+                        or "default"
+                    )
+                    pfx_key = f"pfx_{safe_slug}_{worker_pfx_hash}"
+                    if pfx_key in set(decision.node.telemetry.kv_cache_keys or ()):
+                        with contextlib.suppress(httpx.HTTPError, OSError):
+                            await self.cluster.proxy_client.post(
+                                f"{decision.node.agent_url}/kv/restore",
+                                json={
+                                    "key": pfx_key,
+                                    "model": decision.target_model,
+                                    "slot_id": 0,
+                                },
+                                auth=self.cluster.agent_auth(),
+                                timeout=8.0,
+                            )
                 await self._update_and_emit(
                     agent.id,
                     run_id,

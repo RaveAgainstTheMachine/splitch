@@ -9,6 +9,7 @@ import {
   Brain,
   Check,
   Copy,
+  GitFork,
   Minimize2,
   Pencil,
   RotateCcw,
@@ -16,7 +17,8 @@ import {
   ShieldCheck,
   Terminal,
   User,
-  X
+  X,
+  Zap
 } from "lucide-react";
 import {
   inferArtifactTitle,
@@ -56,6 +58,7 @@ export interface ChatMessageListProps {
   openArtifactInPane: (art: InspectedArtifact) => void;
   resolveApproval: (approval: PendingApproval, approved: boolean) => Promise<void>;
   editAndBranch: (msg: ChatMessageRecord) => Promise<void>;
+  onForkFromMessage?: (msg: ChatMessageRecord) => Promise<void>;
   copyMessage: (msg: ChatMessageRecord) => Promise<void>;
   regenerateFromAssistant: (idx: number) => Promise<void>;
   clearCompaction: () => Promise<void>;
@@ -137,6 +140,7 @@ interface ChatMessageRowProps {
   openArtifactInPane: (art: InspectedArtifact) => void;
   resolveApproval: (approval: PendingApproval, approved: boolean) => Promise<void>;
   editAndBranch: (msg: ChatMessageRecord) => Promise<void>;
+  onForkFromMessage?: (msg: ChatMessageRecord) => Promise<void>;
   copyMessage: (msg: ChatMessageRecord) => Promise<void>;
   regenerateFromAssistant: (idx: number) => Promise<void>;
   clearCompaction: () => Promise<void>;
@@ -171,6 +175,7 @@ const ChatMessageRow = memo(
     openArtifactInPane,
     resolveApproval,
     editAndBranch,
+    onForkFromMessage,
     copyMessage,
     regenerateFromAssistant,
     clearCompaction,
@@ -562,6 +567,21 @@ const ChatMessageRow = memo(
                     {isAssistant && metaParts.length > 0 && (
                       <span className="chat-msg__telemetry">{metaParts.join(" • ")}</span>
                     )}
+                    {isAssistant && msg.meta.kv_cache?.restored && (
+                      <span
+                        className="pill pill--ok"
+                        title={`Key: ${msg.meta.kv_cache.key ?? "kv"}${
+                          msg.meta.kv_affinity_hit ? ` • Routed via ${msg.meta.kv_affinity_hit}` : ""
+                        }`}
+                      >
+                        <Zap size={11} aria-hidden="true" />
+                        {msg.meta.kv_cache.kind === "prefix" ? "Prefix Cache" : "KV Restored"}
+                        {msg.meta.kv_cache.n_tokens ? ` · ${msg.meta.kv_cache.n_tokens}t` : ""}
+                        {msg.meta.kv_cache.elapsed_ms != null
+                          ? ` · ${Math.round(msg.meta.kv_cache.elapsed_ms)}ms`
+                          : ""}
+                      </span>
+                    )}
                     {isAssistant && msg.meta.rules_audit && (
                       <span
                         className="chat-msg__rules-badge"
@@ -625,6 +645,21 @@ const ChatMessageRow = memo(
                           Edit
                         </button>
                       )}
+                      {onForkFromMessage &&
+                        !streaming &&
+                        !msg.id.startsWith("temp-") &&
+                        !msg.id.startsWith("stream-") && (
+                          <button
+                            type="button"
+                            className="btn btn--sm btn--ghost"
+                            data-action="fork-chat"
+                            onClick={() => void onForkFromMessage(msg)}
+                            title="Fork into a new chat from this message (clones KV snapshot)"
+                          >
+                            <GitFork size={11} aria-hidden="true" />
+                            Fork
+                          </button>
+                        )}
                       {isAssistant && !streaming && !msg.id.startsWith("stream-") && (
                         <>
                           <button
@@ -749,6 +784,7 @@ export function ChatMessageList({
   openArtifactInPane,
   resolveApproval,
   editAndBranch,
+  onForkFromMessage,
   copyMessage,
   regenerateFromAssistant,
   clearCompaction,
@@ -775,6 +811,12 @@ export function ChatMessageList({
       aria-live="polite"
       onScroll={handleThreadScroll}
     >
+      {activeConv?.parent_conversation_id && (
+        <div className="chat-fork-banner" data-testid="chat-fork-banner">
+          <GitFork size={12} aria-hidden="true" />
+          <span>Forked branch</span>
+        </div>
+      )}
       {visibleMessages.length === 0 ? (
         <div className="chat-empty">
           <SplitchLogo size={44} />
@@ -812,6 +854,7 @@ export function ChatMessageList({
               openArtifactInPane={openArtifactInPane}
               resolveApproval={resolveApproval}
               editAndBranch={editAndBranch}
+              onForkFromMessage={onForkFromMessage}
               copyMessage={copyMessage}
               regenerateFromAssistant={regenerateFromAssistant}
               clearCompaction={clearCompaction}

@@ -564,10 +564,21 @@ export interface ConversationSummary {
   enabled_skills: string[];
   enabled_mcps: string[];
   system_prompt: string;
+  parent_conversation_id?: string;
+  forked_from_message_id?: string;
   owner?: string;
   deleted_at: number | null;
   created_at: number;
   updated_at: number;
+}
+
+export interface ForkConversationResponse {
+  ok: boolean;
+  conversation: ConversationSummary;
+  copied_messages: number;
+  kv_forked: boolean;
+  kv_node_id: string;
+  kv_key: string;
 }
 
 export interface WorkspaceRecord {
@@ -661,6 +672,14 @@ export interface ChatMessageRecord {
     } | null;
     sandbox?: string | null;
     stopped?: boolean;
+    kv_cache?: {
+      restored?: boolean;
+      key?: string;
+      kind?: string;
+      n_tokens?: number;
+      elapsed_ms?: number;
+    } | null;
+    kv_affinity_hit?: string | null;
     media_url?: string | null;
     media_kind?: MediaKind | null;
     rules_audit?: RulesAuditSnapshot;
@@ -999,6 +1018,8 @@ export interface EngineRuntimeConfig {
   override_path?: string;
 }
 
+export type KvCacheEntryKind = "conv" | "prefix" | "branch" | "evict" | "other";
+
 export interface KvCacheEntry {
   key: string;
   model: string;
@@ -1006,6 +1027,8 @@ export interface KvCacheEntry {
   size_bytes: number;
   n_tokens: number;
   updated_at: number;
+  kind?: KvCacheEntryKind;
+  prefix_hash?: string;
 }
 
 export interface NodeKvCacheStatus {

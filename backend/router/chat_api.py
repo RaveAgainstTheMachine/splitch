@@ -10,6 +10,7 @@ Splitch Agent Chat Backend:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import time
 import uuid
@@ -70,6 +71,8 @@ from backend.shared.models import (
     ConversationCreate,
     ConversationSummary,
     ConversationUpdate,
+    ForkConversationRequest,
+    ForkConversationResponse,
     RulesAuditSnapshot,
     ScopedExtensionsConfig,
     ScopeRule,
@@ -508,6 +511,77 @@ def build_chat_router(
         if not conv_id:
             raise HTTPException(status_code=404, detail="Message not found")
         return {"ok": True, "conversation_id": conv_id}
+
+    @router.post("/conversations/{conv_id}/fork", response_model=ForkConversationResponse)
+    async def fork_conversation(
+        conv_id: str, req: ForkConversationRequest
+    ) -> ForkConversationResponse:
+        forked = await asyncio.to_thread(
+            store.fork_conversation, conv_id, req.from_message_id, req.title
+        )
+        if not forked:
+            raise HTTPException(status_code=404, detail="Conversation or message not found")
+        new_conv, copied_count = forked
+        kv_forked = False
+        kv_node_id = ""
+        kv_key = f"conv_{new_conv.id}"
+        src_key = f"conv_{conv_id}"
+
+        if req.fork_kv:
+            hot_map: dict[str, tuple[str, str]] = getattr(
+                cluster, "_last_kv_conv_by_node", None
+            ) or {}
+            candidate_nodes = []
+            for node in cluster.nodes.values():
+                if not node.online or node.telemetry is None:
+                    continue
+                if node.telemetry.engine != "llama-server" or not node.telemetry.engine_healthy:
+                    continue
+                known = set(node.telemetry.kv_cache_keys or ())
+                hot_entry = hot_map.get(node.node_id)
+                if src_key in known or (hot_entry is not None and hot_entry[0] == conv_id):
+                    candidate_nodes.append((node, src_key in known, hot_entry))
+            for node, on_disk, hot_entry in candidate_nodes:
+                if not on_disk and hot_entry is not None and hot_entry[0] == conv_id:
+                    with contextlib.suppress(httpx.HTTPError, OSError):
+                        await cluster.proxy_client.post(
+                            f"{node.agent_url}/kv/save",
+                            json={
+                                "key": src_key,
+                                "model": hot_entry[1],
+                                "slot_id": 0,
+                                "kind": "conv",
+                            },
+                            auth=cluster.agent_auth(),
+                            timeout=8.0,
+                        )
+                with contextlib.suppress(httpx.HTTPError, OSError, ValueError):
+                    r_fk = await cluster.proxy_client.post(
+                        f"{node.agent_url}/kv/fork",
+                        json={
+                            "source_key": src_key,
+                            "target_key": kv_key,
+                            "model": hot_entry[1] if (hot_entry and hot_entry[0] == conv_id) else "",
+                            "kind": "branch",
+                        },
+                        auth=cluster.agent_auth(),
+                        timeout=10.0,
+                    )
+                    if r_fk.status_code == 200 and r_fk.json().get("ok"):
+                        kv_forked = True
+                        kv_node_id = node.node_id
+                        if node.telemetry is not None and kv_key not in node.telemetry.kv_cache_keys:
+                            node.telemetry.kv_cache_keys.append(kv_key)
+                        break
+
+        return ForkConversationResponse(
+            ok=True,
+            conversation=new_conv,
+            copied_messages=copied_count,
+            kv_forked=kv_forked,
+            kv_node_id=kv_node_id,
+            kv_key=kv_key if kv_forked else "",
+        )
 
     @router.post("/approvals/{approval_id}")
     async def resolve_approval(approval_id: str, decision: ApprovalDecision) -> dict:

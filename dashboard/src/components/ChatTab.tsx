@@ -1007,6 +1007,32 @@ export function ChatTab({
     }
   };
 
+  const forkFromMessage = async (msg: ChatMessageRecord) => {
+    if (streaming || !activeId) return;
+    try {
+      const res = await fetch(
+        `/api/chat/conversations/${encodeURIComponent(activeId)}/fork`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ from_message_id: msg.id, fork_kv: true })
+        }
+      );
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = (await res.json()) as {
+        conversation?: ConversationSummary;
+        kv_forked?: boolean;
+      };
+      await loadConversations();
+      if (data.conversation?.id) {
+        setActiveId(data.conversation.id);
+        await loadMessages(data.conversation.id);
+      }
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Failed to fork conversation");
+    }
+  };
+
   const editAndBranch = async (msg: ChatMessageRecord) => {
     if (streaming) return;
     try {
@@ -1379,6 +1405,7 @@ export function ChatTab({
           openArtifactInPane={openArtifactInPane}
           resolveApproval={resolveApproval}
           editAndBranch={editAndBranch}
+          onForkFromMessage={forkFromMessage}
           copyMessage={copyMessage}
           regenerateFromAssistant={regenerateFromAssistant}
           clearCompaction={clearCompaction}

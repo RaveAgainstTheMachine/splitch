@@ -91,7 +91,8 @@ curl -X POST http://localhost:8080/api/nodes \
 | --- | --- | --- |
 | `GET` | `/api/chat/conversations/{conv_id}/messages` | List all messages in chronological order (includes compacted history). |
 | `DELETE` | `/api/chat/messages/{message_id}` | Trim/branch conversation from a message onward (auto-invalidates stale compaction). |
-| `POST` | `/api/chat/conversations/{conv_id}/compact?keep_recent=4` | Manually compact older turns non-destructively (`CompactResponse`). |
+| `POST` | `/api/chat/conversations/{conv_id}/fork` | Non-destructively fork a conversation up through `from_message_id` and clone its `.kv` snapshot via `/kv/fork` (`ForkConversationResponse`). |
+| `POST` | `/api/chat/conversations/{conv_id}/compact?keep_recent=4` | Manually compact older turns non-destructively with KV-snapshot boundary alignment (`CompactResponse`). |
 | `DELETE` | `/api/chat/conversations/{conv_id}/compact` | Clear compacted summary and restore full-history sending. |
 | `GET` | `/api/chat/conversations/{conv_id}/artifacts` | List persistent versioned artifacts (`plan`, `report`, `diagram`, `html`, `code`) for a conversation. |
 | `GET` | `/api/chat/conversations/{conv_id}/artifacts/{art_id}/versions` | List version history (`v1`, `v2`, …) for a conversation artifact. |
@@ -355,6 +356,7 @@ Authenticated with `SPLITCH_AGENT_TOKEN` when configured:
 | `GET` | `/api/kv/status` | Aggregate `llama-server` KV-prefix snapshot cache status across online nodes. |
 | `POST` | `/api/kv/nodes/{node_id}/save` | Snapshot a `llama-server` slot KV cache to disk on the target node. |
 | `POST` | `/api/kv/nodes/{node_id}/restore` | Restore a saved KV-prefix snapshot into a `llama-server` slot. |
+| `POST` | `/api/kv/nodes/{node_id}/fork` | Hardlink/clone an existing `.kv` snapshot under a new key with model-affinity and LRU budget enforcement (`KvSlotForkRequest`). |
 | `DELETE` | `/api/kv/nodes/{node_id}/entries/{key}` | Delete a specific saved KV-prefix snapshot on the target node. |
 | `POST` | `/api/kv/nodes/{node_id}/clear` | Clear all saved KV-prefix snapshots on the target node. |
 | `POST` | `/api/bench/run` | Run multi-node latency/throughput benchmark across aliases or nodes. |

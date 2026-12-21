@@ -470,16 +470,54 @@ def estimate_msgs_tokens(
 
 
 def split_for_compaction(
-    uncompacted: list[ChatMessageRecord], keep_recent: int = 6
+    uncompacted: list[ChatMessageRecord],
+    keep_recent: int = 6,
+    snapshot_boundary_ts: list[float] | None = None,
 ) -> tuple[list[ChatMessageRecord], list[ChatMessageRecord]]:
+    older, recent, _ = split_for_compaction_with_boundary(
+        uncompacted,
+        keep_recent=keep_recent,
+        snapshot_boundary_ts=snapshot_boundary_ts,
+    )
+    return older, recent
+
+
+def split_for_compaction_with_boundary(
+    uncompacted: list[ChatMessageRecord],
+    keep_recent: int = 6,
+    snapshot_boundary_ts: list[float] | None = None,
+) -> tuple[list[ChatMessageRecord], list[ChatMessageRecord], str]:
+    """
+    Split `uncompacted` into `(older, recent, boundary_kind)`.
+    When `snapshot_boundary_ts` (timestamps of assistant messages with saved KV snapshots) is
+    provided, prefer aligning the cut immediately after a saved snapshot if a valid `user`
+    boundary exists within ±2 messages of the default `keep_recent` cut.
+    """
     if len(uncompacted) <= keep_recent:
-        return [], uncompacted
-    split_idx = len(uncompacted) - keep_recent
-    while split_idx > 2 and uncompacted[split_idx].role != "user":
-        split_idx -= 1
-    if split_idx < 2:
-        return [], uncompacted
-    return uncompacted[:split_idx], uncompacted[split_idx:]
+        return [], uncompacted, "turn_count"
+    default_idx = len(uncompacted) - keep_recent
+    while default_idx > 2 and uncompacted[default_idx].role != "user":
+        default_idx -= 1
+    if default_idx < 2:
+        return [], uncompacted, "turn_count"
+
+    if snapshot_boundary_ts:
+        snap_set = set(snapshot_boundary_ts)
+        best_idx: int | None = None
+        best_dist = 999
+        for cand_idx in range(max(2, default_idx - 2), min(len(uncompacted) - 1, default_idx + 3)):
+            if uncompacted[cand_idx].role != "user":
+                continue
+            prev_ts = uncompacted[cand_idx - 1].created_at
+            if prev_ts in snap_set:
+                dist = abs(cand_idx - default_idx)
+                if dist < best_dist:
+                    best_dist = dist
+                    best_idx = cand_idx
+        if best_idx is not None:
+            return uncompacted[:best_idx], uncompacted[best_idx:], "kv_snapshot"
+
+    return uncompacted[:default_idx], uncompacted[default_idx:], "turn_count"
 
 
 async def run_compaction(
@@ -492,7 +530,16 @@ async def run_compaction(
 ) -> CompactResponse:
     all_msgs = await asyncio.to_thread(store.list_messages, conv.id)
     uncompacted = [m for m in all_msgs if m.created_at > conv.compacted_through_ts]
-    older, recent = split_for_compaction(uncompacted, keep_recent=keep_recent)
+    snap_ts = [
+        m.created_at
+        for m in uncompacted
+        if m.role == "assistant"
+        and isinstance(m.meta, dict)
+        and (m.meta.get("kv_snapshot_key") or m.meta.get("kv_save_scheduled"))
+    ]
+    older, recent, boundary_kind = split_for_compaction_with_boundary(
+        uncompacted, keep_recent=keep_recent, snapshot_boundary_ts=snap_ts
+    )
     est_before = estimate_msgs_tokens(conv.compacted_summary, conv.system_prompt, uncompacted)
     if not older:
         return CompactResponse(
@@ -632,6 +679,11 @@ async def run_compaction(
 
     watermark = older[-1].created_at
     await asyncio.to_thread(store.save_compaction, conv.id, summary_text, watermark)
+    post_compact_set: set[str] = getattr(cluster, "_kv_post_compact_convs", None) or set()
+    if len(post_compact_set) > 512:
+        post_compact_set.clear()
+    post_compact_set.add(conv.id)
+    cluster._kv_post_compact_convs = post_compact_set
     est_after = estimate_msgs_tokens(summary_text, conv.system_prompt, recent)
     return CompactResponse(
         ok=True,
@@ -642,7 +694,21 @@ async def run_compaction(
         compacted_through_ts=watermark,
         estimated_tokens_before=est_before,
         estimated_tokens_after=est_after,
+        boundary_kind=boundary_kind,  # type: ignore[arg-type]
+        kv_invalidated=True,
     )
+
+
+def compute_static_prefix_hash(
+    static_system_text: str,
+    tools_payload: list[dict[str, Any]],
+) -> tuple[str, int]:
+    """Deterministic SHA-256 prefix fingerprint & token estimate for Zone A (static prompt + tools)."""
+    tools_canonical = json.dumps(tools_payload, sort_keys=True, separators=(",", ":")) if tools_payload else ""
+    combined = f"{static_system_text}\n--TOOLS--\n{tools_canonical}"
+    digest = hashlib.sha256(combined.encode("utf-8", errors="replace")).hexdigest()[:16]
+    est_tokens = max(1, len(combined) // 4) if combined.strip() else 0
+    return digest, est_tokens
 
 
 @dataclass
@@ -654,6 +720,8 @@ class PreparedChatTurn:
     tools_payload: list[dict[str, Any]]
     openai_msgs: list[dict[str, Any]]
     rules_audit: RulesAuditSnapshot
+    static_prefix_hash: str = ""
+    static_prefix_tokens: int = 0
 
 
 async def fetch_workspace_rules_text(
@@ -1060,12 +1128,6 @@ async def prepare_chat_turn(
     )
     if skills_text:
         sys_parts.append(f"Active Skills:\n{skills_text}")
-    if invoked_valid:
-        sys_parts.append(
-            "User explicitly invoked skill(s) for this turn: "
-            + ", ".join(f"`/{s}`" for s in dict.fromkeys(invoked_valid))
-            + ". Follow their instructions closely."
-        )
 
     if conv.web_search_enabled:
         sys_parts.append(
@@ -1114,94 +1176,9 @@ async def prepare_chat_turn(
         except HTTPException:
             pass
 
-    if active_conv.compacted_summary.strip():
-        sys_parts.append(
-            f"<conversation_summary>\n{active_conv.compacted_summary.strip()}\n</conversation_summary>"
-        )
-
-    active_plan = await asyncio.to_thread(store.get_active_approved_plan, active_conv.id)
-    if active_plan is not None:
-        plan_body = active_plan.content.strip()[:4000]
-        sys_parts.append(
-            f'<active_plan slug="{active_plan.slug}" version="{active_plan.current_version}">\n'
-            f"{plan_body}\n</active_plan>"
-        )
-    if active_conv.steps:
-        step_lines = [f"- [{s.status}] {s.title}" for s in active_conv.steps]
-        sys_parts.append("<current_steps>\n" + "\n".join(step_lines) + "\n</current_steps>")
-
-    ws_key = norm_ws_key(active_conv.workspace_subpath)
-    if memory_store is not None and active_conv.memory_mode != "off":
-        active_scopes = ["global", f"project:{ws_key}", f"chat:{active_conv.id}"]
-        core_mems = await asyncio.to_thread(memory_store.list_core_memories, active_scopes)
-        if core_mems:
-            core_lines = [
-                f"- [{m.id}] ({m.scope}) {m.content}" for m in core_mems
-            ]
-            sys_parts.append(
-                "<core_memory>\n" + "\n".join(core_lines) + "\n</core_memory>"
-            )
-
-        recall_query = user_prompt.strip()
-        if not recall_query:
-            last_user = next(
-                (m.content for m in reversed(all_history) if m.role == "user" and m.content.strip()),
-                "",
-            )
-            recall_query = last_user.strip()
-        if recall_query:
-            q_emb = await compute_embedding(cluster, recall_query)
-            scored_hits = await asyncio.to_thread(
-                memory_store.hybrid_search,
-                recall_query,
-                query_vec=(q_emb[1] if q_emb else None),
-                scopes=["global", f"project:{ws_key}"],
-                limit=5,
-                exclude_core=True,
-            )
-            recalled_items: list[tuple[Any, float]] = []
-            used_chars = 0
-            recall_char_budget = max(
-                800,
-                min(16000, int(cluster.config.router.memory_max_recall_tokens) * 4),
-            )
-            for rec, sc in scored_hits:
-                if sc < 0.12:
-                    continue
-                cost = len(rec.content) + 48
-                if recalled_items and used_chars + cost > recall_char_budget:
-                    break
-                recalled_items.append((rec, sc))
-                used_chars += cost
-            if recalled_items:
-                rec_lines = [
-                    f"- [{rec.id}] ({rec.scope}, {rec.kind}) {rec.content}"
-                    for rec, _sc in recalled_items
-                ]
-                sys_parts.append(
-                    "<recalled_memory>\n" + "\n".join(rec_lines) + "\n</recalled_memory>"
-                )
-                await asyncio.to_thread(
-                    memory_store.touch_hits, [rec.id for rec, _sc in recalled_items]
-                )
-                events.append(
-                    sse_event(
-                        "memory_recalled",
-                        {
-                            "count": len(recalled_items),
-                            "items": [
-                                {
-                                    "id": rec.id,
-                                    "scope": rec.scope,
-                                    "kind": rec.kind,
-                                    "preview": rec.content[:140],
-                                    "score": sc,
-                                }
-                                for rec, sc in recalled_items
-                            ],
-                        },
-                    )
-                )
+    # ── Zone A (Cacheable Static Prefix): workspace env, MCPs, tools, plan/swarm instructions ──
+    static_sys_parts: list[str] = list(sys_parts)
+    dynamic_sys_parts: list[str] = []
 
     mcp_map = await asyncio.to_thread(load_mcp_configs, data_dir, eff_mcps)
     tools_payload: list[dict[str, Any]] = []
@@ -1215,7 +1192,7 @@ async def prepare_chat_turn(
                 if fn_name in APPROVAL_REQUIRED_TOOLS:
                     continue
                 tools_payload.append(schema)
-            sys_parts.append(
+            static_sys_parts.append(
                 "PLAN MODE (READ-ONLY): Research the codebase read-only, then call "
                 "`write_artifact(slug='implementation_plan.md', kind='plan', request_approval=True)` "
                 "before making any edits. Mutating tools (`write_file`, `edit_file`, `run_command`) are disabled."
@@ -1235,7 +1212,7 @@ async def prepare_chat_turn(
                 if sb in ("bwrap", "seatbelt", "appcontainer", "wsl-bwrap")
                 else f"`run_command` sandbox=`{sb}`."
             )
-            sys_parts.append(
+            static_sys_parts.append(
                 "<workspace_environment>\n"
                 f"node={exec_node.node_id}, workspace_root={ws}, cwd={cwd_str}\n"
                 "Use relative paths (e.g. `.`, `backend/...`, `dashboard/...`) in workspace tools and `run_command`.\n"
@@ -1272,7 +1249,7 @@ async def prepare_chat_turn(
             "Only call tools listed in your active tool schemas. If a task needs an unavailable MCP or skill, "
             "call `suggest_mcp(query, reason)` or `suggest_skill(query, reason)` instead of guessing tool names."
         )
-        sys_parts.append("\n".join(mcp_ctx_lines))
+        static_sys_parts.append("\n".join(mcp_ctx_lines))
     if active_conv.tools_enabled:
         tools_payload.extend(ARTIFACT_TOOLS_SCHEMA)
     if active_conv.web_search_enabled:
@@ -1285,10 +1262,113 @@ async def prepare_chat_turn(
         tools_payload.extend(MEDIA_TOOLS_SCHEMA)
     if active_conv.swarm_enabled:
         tools_payload.extend(SWARM_TOOLS_SCHEMA)
-        sys_parts.append(
+        static_sys_parts.append(
             "Swarm orchestration is enabled. For multi-part tasks that benefit from parallel "
             "research, review, or multi-node execution, call `spawn_agent` to launch focused "
             "workers (default `readonly=true`) and `wait_agents` to collect their results."
+        )
+
+    static_sys_text = "\n\n".join(static_sys_parts)
+    static_prefix_hash, static_prefix_tokens = compute_static_prefix_hash(
+        static_sys_text, tools_payload
+    )
+
+    # ── Zone B (Dynamic Per-Turn Suffix): memories, summary, active plan, steps, invoked skills, @mentions ──
+    ws_key = norm_ws_key(active_conv.workspace_subpath)
+    if memory_store is not None and active_conv.memory_mode != "off":
+        active_scopes = ["global", f"project:{ws_key}", f"chat:{active_conv.id}"]
+        core_mems = await asyncio.to_thread(memory_store.list_core_memories, active_scopes)
+        if core_mems:
+            core_lines = [
+                f"- [{m.id}] ({m.scope}) {m.content}" for m in core_mems
+            ]
+            dynamic_sys_parts.append(
+                "<core_memory>\n" + "\n".join(core_lines) + "\n</core_memory>"
+            )
+
+    if active_conv.compacted_summary.strip():
+        dynamic_sys_parts.append(
+            f"<conversation_summary>\n{active_conv.compacted_summary.strip()}\n</conversation_summary>"
+        )
+
+    active_plan = await asyncio.to_thread(store.get_active_approved_plan, active_conv.id)
+    if active_plan is not None:
+        plan_body = active_plan.content.strip()[:4000]
+        dynamic_sys_parts.append(
+            f'<active_plan slug="{active_plan.slug}" version="{active_plan.current_version}">\n'
+            f"{plan_body}\n</active_plan>"
+        )
+    if active_conv.steps:
+        step_lines = [f"- [{s.status}] {s.title}" for s in active_conv.steps]
+        dynamic_sys_parts.append("<current_steps>\n" + "\n".join(step_lines) + "\n</current_steps>")
+
+    if memory_store is not None and active_conv.memory_mode != "off":
+        recall_query = user_prompt.strip()
+        if not recall_query:
+            last_user = next(
+                (m.content for m in reversed(all_history) if m.role == "user" and m.content.strip()),
+                "",
+            )
+            recall_query = last_user.strip()
+        if recall_query:
+            q_emb = await compute_embedding(cluster, recall_query)
+            scored_hits = await asyncio.to_thread(
+                memory_store.hybrid_search,
+                recall_query,
+                query_vec=(q_emb[1] if q_emb else None),
+                scopes=["global", f"project:{ws_key}"],
+                limit=5,
+                exclude_core=True,
+            )
+            recalled_items: list[tuple[Any, float]] = []
+            used_chars = 0
+            recall_char_budget = max(
+                800,
+                min(16000, int(cluster.config.router.memory_max_recall_tokens) * 4),
+            )
+            for rec, sc in scored_hits:
+                if sc < 0.12:
+                    continue
+                cost = len(rec.content) + 48
+                if recalled_items and used_chars + cost > recall_char_budget:
+                    break
+                recalled_items.append((rec, sc))
+                used_chars += cost
+            if recalled_items:
+                rec_lines = [
+                    f"- [{rec.id}] ({rec.scope}, {rec.kind}) {rec.content}"
+                    for rec, _sc in recalled_items
+                ]
+                dynamic_sys_parts.append(
+                    "<recalled_memory>\n" + "\n".join(rec_lines) + "\n</recalled_memory>"
+                )
+                await asyncio.to_thread(
+                    memory_store.touch_hits, [rec.id for rec, _sc in recalled_items]
+                )
+                events.append(
+                    sse_event(
+                        "memory_recalled",
+                        {
+                            "count": len(recalled_items),
+                            "items": [
+                                {
+                                    "id": rec.id,
+                                    "scope": rec.scope,
+                                    "kind": rec.kind,
+                                    "preview": rec.content[:140],
+                                    "score": sc,
+                                }
+                                for rec, sc in recalled_items
+                            ],
+                        },
+                    )
+                )
+
+    if invoked_valid:
+        dynamic_sys_parts.append(
+            "User explicitly invoked skill(s) for this turn: "
+            + ", ".join(f"`/{s}`" for s in dict.fromkeys(invoked_valid))
+            + ". Follow their instructions closely."
         )
 
     if mentions:
@@ -1299,12 +1379,13 @@ async def prepare_chat_turn(
             store=store,
         )
         if mention_ctx:
-            sys_parts.append(f"Pinned @Mention Context:\n{mention_ctx}")
+            dynamic_sys_parts.append(f"Pinned @Mention Context:\n{mention_ctx}")
 
+    combined_sys_text = "\n\n".join([*static_sys_parts, *dynamic_sys_parts])
     history_records = [
         m for m in all_history if m.created_at > active_conv.compacted_through_ts
     ]
-    openai_msgs = _records_to_openai_messages("\n\n".join(sys_parts), history_records)
+    openai_msgs = _records_to_openai_messages(combined_sys_text, history_records)
     return events, PreparedChatTurn(
         active_conv=active_conv,
         eff_skills=eff_skills,
@@ -1313,6 +1394,8 @@ async def prepare_chat_turn(
         tools_payload=tools_payload,
         openai_msgs=openai_msgs,
         rules_audit=rules_audit,
+        static_prefix_hash=static_prefix_hash,
+        static_prefix_tokens=static_prefix_tokens,
     )
 
 

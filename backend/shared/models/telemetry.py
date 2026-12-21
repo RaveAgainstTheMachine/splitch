@@ -418,6 +418,9 @@ class EngineRuntimeConfig(BaseModel):
     override_path: str = ""
 
 
+KvCacheEntryKind = Literal["conv", "prefix", "branch", "evict", "other"]
+
+
 class KvCacheEntry(BaseModel):
     key: str
     model: str = ""
@@ -425,6 +428,8 @@ class KvCacheEntry(BaseModel):
     size_bytes: int = 0
     n_tokens: int = 0
     updated_at: float = 0.0
+    kind: KvCacheEntryKind = "other"
+    prefix_hash: str = ""
 
 
 class NodeKvCacheStatus(BaseModel):
@@ -446,6 +451,8 @@ class KvSlotSaveRequest(BaseModel):
     key: str = Field(min_length=1, max_length=128)
     model: str = ""
     slot_id: int = Field(default=0, ge=0, le=64)
+    kind: KvCacheEntryKind | None = None
+    prefix_hash: str = ""
 
 
 class KvSlotRestoreRequest(BaseModel):
@@ -454,9 +461,16 @@ class KvSlotRestoreRequest(BaseModel):
     slot_id: int = Field(default=0, ge=0, le=64)
 
 
+class KvSlotForkRequest(BaseModel):
+    source_key: str = Field(min_length=1, max_length=128)
+    target_key: str = Field(min_length=1, max_length=128)
+    model: str = ""
+    kind: KvCacheEntryKind = "branch"
+
+
 class KvSlotActionResponse(BaseModel):
     ok: bool
-    action: Literal["save", "restore", "delete", "clear"]
+    action: Literal["save", "restore", "fork", "delete", "clear"]
     key: str = ""
     model: str = ""
     filename: str = ""

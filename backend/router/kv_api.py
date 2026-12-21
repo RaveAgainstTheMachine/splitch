@@ -12,6 +12,7 @@ from fastapi import APIRouter, HTTPException
 from backend.router.telemetry import ClusterState
 from backend.shared.models import (
     KvSlotActionResponse,
+    KvSlotForkRequest,
     KvSlotRestoreRequest,
     KvSlotSaveRequest,
     NodeKvCacheStatus,
@@ -81,6 +82,25 @@ def build_kv_router(cluster: ClusterState) -> APIRouter:
             ) as client:
                 r = await client.post(
                     f"{node.agent_url}/kv/restore",
+                    json=req.model_dump(),
+                    auth=cluster.agent_auth(),
+                )
+        except httpx.HTTPError as exc:
+            raise HTTPException(status_code=502, detail=f"Agent unreachable: {exc}") from exc
+        if r.status_code >= 400:
+            raise HTTPException(status_code=r.status_code, detail=r.text[:400])
+        return KvSlotActionResponse.model_validate(r.json())
+
+    @router.post("/api/kv/nodes/{node_id}/fork", response_model=KvSlotActionResponse)
+    async def fork_node_kv(node_id: str, req: KvSlotForkRequest) -> KvSlotActionResponse:
+        node = _require_node(node_id)
+        try:
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(20.0, connect=3.0),
+                verify=cluster.httpx_verify,
+            ) as client:
+                r = await client.post(
+                    f"{node.agent_url}/kv/fork",
                     json=req.model_dump(),
                     auth=cluster.agent_auth(),
                 )

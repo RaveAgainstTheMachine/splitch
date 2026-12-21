@@ -78,10 +78,27 @@ class ConversationSummary(BaseModel):
     enabled_skills: list[str] = Field(default_factory=list)
     enabled_mcps: list[str] = Field(default_factory=list)
     system_prompt: str = ""
+    parent_conversation_id: str = ""
+    forked_from_message_id: str = ""
     owner: str = "local"
     deleted_at: float | None = None
     created_at: float
     updated_at: float
+
+
+class ForkConversationRequest(BaseModel):
+    from_message_id: str = Field(min_length=1, max_length=64)
+    title: str = ""
+    fork_kv: bool = True
+
+
+class ForkConversationResponse(BaseModel):
+    ok: bool = True
+    conversation: ConversationSummary
+    copied_messages: int = 0
+    kv_forked: bool = False
+    kv_node_id: str = ""
+    kv_key: str = ""
 
 
 class WorkspaceRecord(BaseModel):
@@ -147,6 +164,8 @@ class CompactResponse(BaseModel):
     compacted_through_ts: float = 0.0
     estimated_tokens_before: int = 0
     estimated_tokens_after: int = 0
+    boundary_kind: Literal["kv_snapshot", "turn_count"] = "turn_count"
+    kv_invalidated: bool = False
     detail: str | None = None
 
 

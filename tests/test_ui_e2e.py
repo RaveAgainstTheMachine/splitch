@@ -1893,3 +1893,56 @@ async def _run_ui_runtime_checkbox_and_kv_save_path_e2e(tmp_path: Path) -> None:
         })()""")
         assert saved_input_val == custom_kv_path
         assert Path(custom_kv_path).is_dir()
+
+
+@pytest.mark.skipif(
+    not CHROMIUM_BIN or not (DIST_DIR / "index.html").exists(),
+    reason="Chromium or dashboard/dist bundle unavailable",
+)
+@pytest.mark.asyncio
+async def test_ui_e2e_chat_fork_branch_workflow(tmp_path: Path) -> None:
+    """Headless Chromium E2E: clicking 'Fork' on a message creates a forked branch & renders banner."""
+    async with _chromium_session(tmp_path) as (port, client, _cdp, eval_js, wait_until, _app, _media_state):
+        # Seed a conversation + 2 messages via real API + SQLite store
+        c_resp = await client.post(
+            f"http://127.0.0.1:{port}/api/chat/conversations",
+            json={"title": "E2E Fork Parent"},
+        )
+        assert c_resp.status_code == 200
+        conv_id = c_resp.json()["id"]
+
+        from backend.router.chat_store import ChatStore
+        from backend.shared.models import ChatMessageRecord
+
+        store = ChatStore(tmp_path / "data" / "chats.db")
+        store.add_message(
+            ChatMessageRecord(
+                id="e2e_u1", conversation_id=conv_id, role="user", content="Prompt one", created_at=100.0
+            )
+        )
+        store.add_message(
+            ChatMessageRecord(
+                id="e2e_a1", conversation_id=conv_id, role="assistant", content="Answer one", created_at=101.0
+            )
+        )
+
+        # Reload Chat tab and click the seeded conversation
+        await eval_js("window.location.reload()")
+        await wait_until(
+            "Array.from(document.querySelectorAll('.chat-sidebar__item, .conv-item, aside button')).some("
+            "el => (el.textContent || '').includes('E2E Fork Parent'))"
+        )
+        await eval_js("""(() => {
+            const item = Array.from(document.querySelectorAll('.chat-sidebar__item, .conv-item, aside button'))
+              .find(el => (el.textContent || '').includes('E2E Fork Parent'));
+            item?.click();
+        })()""")
+        await wait_until("Boolean(document.querySelector('button[data-action=\"fork-chat\"]'))")
+
+        # Click Fork on the first message
+        await eval_js("document.querySelector('button[data-action=\"fork-chat\"]')?.click()")
+        await wait_until("Boolean(document.querySelector('[data-testid=\"chat-fork-banner\"]'))")
+        banner_txt = await eval_js(
+            "document.querySelector('[data-testid=\"chat-fork-banner\"]')?.textContent || ''"
+        )
+        assert "Forked" in banner_txt

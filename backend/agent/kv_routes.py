@@ -15,6 +15,7 @@ import contextlib
 import json
 import os
 import re
+import shutil
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -26,7 +27,9 @@ from fastapi import APIRouter, HTTPException
 from backend.router.config import default_data_root
 from backend.shared.models import (
     KvCacheEntry,
+    KvCacheEntryKind,
     KvSlotActionResponse,
+    KvSlotForkRequest,
     KvSlotRestoreRequest,
     KvSlotSaveRequest,
     NodeKvCacheStatus,
@@ -82,6 +85,18 @@ def safe_model_slug(model: str) -> str:
     return (slug or "default")[:64]
 
 
+def infer_kv_kind(key: str) -> KvCacheEntryKind:
+    if key.startswith("pfx_"):
+        return "prefix"
+    if key.startswith("conv_"):
+        return "conv"
+    if key.startswith("branch_"):
+        return "branch"
+    if key.startswith("evict_"):
+        return "evict"
+    return "other"
+
+
 def _index_path(cache_dir: Path) -> Path:
     return cache_dir / "kv_index.json"
 
@@ -125,6 +140,12 @@ def _scan_and_enforce_lru_sync(
         except OSError:
             continue
         m = meta.get(key) if isinstance(meta.get(key), dict) else {}
+        raw_kind = str(m.get("kind") or "").strip()
+        kind: KvCacheEntryKind = (
+            raw_kind
+            if raw_kind in ("conv", "prefix", "branch", "evict", "other")
+            else infer_kv_kind(key)
+        )
         entries.append(
             KvCacheEntry(
                 key=key,
@@ -133,6 +154,8 @@ def _scan_and_enforce_lru_sync(
                 size_bytes=int(st.st_size),
                 n_tokens=int(m.get("n_tokens") or 0),
                 updated_at=float(m.get("updated_at") or st.st_mtime),
+                kind=kind,
+                prefix_hash=str(m.get("prefix_hash") or ""),
             )
         )
 
@@ -167,6 +190,9 @@ def _record_entry_sync(
     model: str,
     n_tokens: int,
     budget_bytes: int,
+    *,
+    kind: KvCacheEntryKind | None = None,
+    prefix_hash: str = "",
 ) -> int:
     cache_dir.mkdir(parents=True, exist_ok=True)
     kv_file = cache_dir / f"{key}.kv"
@@ -176,6 +202,8 @@ def _record_entry_sync(
         "model": model,
         "n_tokens": n_tokens,
         "updated_at": time.time(),
+        "kind": kind or infer_kv_kind(key),
+        "prefix_hash": prefix_hash,
     }
     _save_index_sync(cache_dir, meta)
     _scan_and_enforce_lru_sync(cache_dir, budget_bytes)
@@ -204,7 +232,13 @@ def build_kv_status_snapshot(m: Any) -> NodeKvCacheStatus:
 
 
 async def save_slot_kv(
-    m: Any, key: str, model: str = "", slot_id: int = 0
+    m: Any,
+    key: str,
+    model: str = "",
+    slot_id: int = 0,
+    *,
+    kind: KvCacheEntryKind | None = None,
+    prefix_hash: str = "",
 ) -> KvSlotActionResponse:
     clean_key = validate_kv_key(key)
     st = m.state
@@ -264,7 +298,14 @@ async def save_slot_kv(
                 elapsed_ms = round(float(timings["save_ms"]), 2)
 
     size_bytes = await asyncio.to_thread(
-        _record_entry_sync, cdir, clean_key, model, n_saved, kv_budget_bytes()
+        _record_entry_sync,
+        cdir,
+        clean_key,
+        model,
+        n_saved,
+        kv_budget_bytes(),
+        kind=kind,
+        prefix_hash=prefix_hash,
     )
     st.kv_saves = getattr(st, "kv_saves", 0) + 1
     st.kv_last_save_ms = elapsed_ms
@@ -381,6 +422,83 @@ async def restore_slot_kv(
     )
 
 
+async def fork_slot_kv(
+    m: Any,
+    source_key: str,
+    target_key: str,
+    model: str = "",
+    *,
+    kind: KvCacheEntryKind = "branch",
+) -> KvSlotActionResponse:
+    """Fast hardlink (or atomic copy fallback) of an existing `.kv` snapshot under a new key."""
+    clean_src = validate_kv_key(source_key)
+    clean_dst = validate_kv_key(target_key)
+    cdir = await asyncio.to_thread(kv_cache_dir, Path(m.STORAGE_PATH))
+    src_file = cdir / f"{clean_src}.kv"
+    dst_file = cdir / f"{clean_dst}.kv"
+    t0 = time.perf_counter()
+
+    def _fork_sync() -> tuple[bool, str, str, int, int]:
+        if not src_file.is_file():
+            return False, f"Source KV snapshot '{clean_src}' not found", "", 0, 0
+        meta = _load_index_sync(cdir)
+        src_meta = meta.get(clean_src) if isinstance(meta.get(clean_src), dict) else {}
+        stored_model = str(src_meta.get("model") or "")
+        if model and stored_model and stored_model != model:
+            return (
+                False,
+                f"Model mismatch: cached for '{stored_model}', requested '{model}'",
+                stored_model,
+                0,
+                0,
+            )
+        n_tokens = int(src_meta.get("n_tokens") or 0)
+        prefix_hash = str(src_meta.get("prefix_hash") or "")
+        if clean_src != clean_dst:
+            tmp_dst = cdir / f".{clean_dst}.kv.tmp"
+            with contextlib.suppress(OSError):
+                tmp_dst.unlink(missing_ok=True)
+            try:
+                os.link(src_file, tmp_dst)
+            except OSError:
+                shutil.copy2(src_file, tmp_dst)
+            tmp_dst.replace(dst_file)
+        effective_model = model or stored_model
+        size_bytes = _record_entry_sync(
+            cdir,
+            clean_dst,
+            effective_model,
+            n_tokens,
+            kv_budget_bytes(),
+            kind=kind,
+            prefix_hash=prefix_hash,
+        )
+        return True, "", effective_model, size_bytes, n_tokens
+
+    ok, detail, eff_model, size_bytes, n_tokens = await asyncio.to_thread(_fork_sync)
+    elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+    if not ok:
+        return KvSlotActionResponse(
+            ok=False,
+            action="fork",
+            key=clean_dst,
+            model=model or eff_model,
+            filename=f"{clean_dst}.kv",
+            elapsed_ms=elapsed_ms,
+            detail=detail,
+        )
+    return KvSlotActionResponse(
+        ok=True,
+        action="fork",
+        key=clean_dst,
+        model=eff_model,
+        filename=f"{clean_dst}.kv",
+        size_bytes=size_bytes,
+        n_tokens=n_tokens,
+        elapsed_ms=elapsed_ms,
+    )
+
+
 async def save_active_slots_before_eviction(m: Any, model_id: str) -> bool:
     """Best-effort KV snapshot of slot 0 right before unloading `model_id` from VRAM."""
     st = m.state
@@ -403,12 +521,30 @@ def build_kv_agent_router(main_getter: Callable[[], Any]) -> APIRouter:
     @router.post("/kv/save", response_model=KvSlotActionResponse)
     async def kv_save(req: KvSlotSaveRequest) -> KvSlotActionResponse:
         m = main_getter()
-        return await save_slot_kv(m, key=req.key, model=req.model, slot_id=req.slot_id)
+        return await save_slot_kv(
+            m,
+            key=req.key,
+            model=req.model,
+            slot_id=req.slot_id,
+            kind=req.kind,
+            prefix_hash=req.prefix_hash,
+        )
 
     @router.post("/kv/restore", response_model=KvSlotActionResponse)
     async def kv_restore(req: KvSlotRestoreRequest) -> KvSlotActionResponse:
         m = main_getter()
         return await restore_slot_kv(m, key=req.key, model=req.model, slot_id=req.slot_id)
+
+    @router.post("/kv/fork", response_model=KvSlotActionResponse)
+    async def kv_fork(req: KvSlotForkRequest) -> KvSlotActionResponse:
+        m = main_getter()
+        return await fork_slot_kv(
+            m,
+            source_key=req.source_key,
+            target_key=req.target_key,
+            model=req.model,
+            kind=req.kind,
+        )
 
     @router.delete("/kv/entries/{key}", response_model=KvSlotActionResponse)
     async def kv_delete_entry(key: str) -> KvSlotActionResponse:

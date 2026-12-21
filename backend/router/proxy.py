@@ -31,6 +31,8 @@ def _splitch_headers(decision: RouteDecision) -> dict[str, str]:
     }
     if decision.fallback_reason:
         headers["X-Splitch-Fallback"] = decision.fallback_reason
+    if decision.kv_affinity_hit:
+        headers["X-Splitch-KV-Affinity"] = decision.kv_affinity_hit
     return headers
 
 
@@ -129,6 +131,13 @@ async def forward_inference(
 
     requested_model = str(body.get("model", "auto"))
     is_stream = bool(body.get("stream", False))
+    raw_conv_hdr = (request.headers.get("x-splitch-conversation-id") or "").strip()
+    kv_affinity_keys: tuple[str, ...] = ()
+    if raw_conv_hdr and len(raw_conv_hdr) <= 120 and all(
+        c.isalnum() or c in "._-" for c in raw_conv_hdr
+    ):
+        kv_affinity_keys = (f"conv_{raw_conv_hdr}",)
+    hot_kv_map = getattr(state, "_last_kv_conv_by_node", None)
 
     route_t0 = time.perf_counter()
     decision, skip_reasons = resolve_route(
@@ -142,6 +151,8 @@ async def forward_inference(
         heavy_char_threshold=state.config.router.auto_heavy_char_threshold,
         reserved_vram_mb=state.reserved_vram_mb,
         active_model_slots=state.active_model_slots,
+        kv_affinity_keys=kv_affinity_keys,
+        hot_kv_by_node=hot_kv_map,
     )
     route_latency_ms = round((time.perf_counter() - route_t0) * 1000.0, 2)
     if decision is None:
@@ -172,6 +183,8 @@ async def forward_inference(
             exclude_nodes=attempted,
             reserved_vram_mb=state.reserved_vram_mb,
             active_model_slots=state.active_model_slots,
+            kv_affinity_keys=kv_affinity_keys,
+            hot_kv_by_node=hot_kv_map,
         )
         return fb_dec
 

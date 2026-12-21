@@ -264,6 +264,14 @@ class ChatStore:
                 conn.execute(
                     "ALTER TABLE conversations ADD COLUMN owner TEXT NOT NULL DEFAULT 'local'"
                 )
+            if "parent_conversation_id" not in cols:
+                conn.execute(
+                    "ALTER TABLE conversations ADD COLUMN parent_conversation_id TEXT NOT NULL DEFAULT ''"
+                )
+            if "forked_from_message_id" not in cols:
+                conn.execute(
+                    "ALTER TABLE conversations ADD COLUMN forked_from_message_id TEXT NOT NULL DEFAULT ''"
+                )
             art_cols = {
                 row["name"]
                 for row in conn.execute("PRAGMA table_info(artifacts)").fetchall()
@@ -345,6 +353,8 @@ class ChatStore:
             enabled_skills=json.loads(row["enabled_skills_json"] or "[]"),
             enabled_mcps=json.loads(row["enabled_mcps_json"] or "[]"),
             system_prompt=row["system_prompt"] or "",
+            parent_conversation_id=str(rdict.get("parent_conversation_id") or ""),
+            forked_from_message_id=str(rdict.get("forked_from_message_id") or ""),
             owner=str(rdict.get("owner") or "local"),
             deleted_at=row["deleted_at"],
             created_at=row["created_at"],
@@ -680,6 +690,112 @@ class ChatStore:
                 (conv_id, cut_ts),
             )
             return conv_id
+
+    def fork_conversation(
+        self, conv_id: str, from_message_id: str, title: str = ""
+    ) -> tuple[ConversationSummary, int] | None:
+        """Create a non-destructive child conversation copying messages up through `from_message_id`."""
+        with self._connect() as conn:
+            src_conv = conn.execute(
+                "SELECT * FROM conversations WHERE id = ? AND deleted_at IS NULL",
+                (conv_id,),
+            ).fetchone()
+            if not src_conv:
+                return None
+            target_msg = conn.execute(
+                "SELECT id, created_at FROM messages WHERE id = ? AND conversation_id = ?",
+                (from_message_id, conv_id),
+            ).fetchone()
+            if not target_msg:
+                return None
+
+            cut_ts = float(target_msg["created_at"])
+            msgs = conn.execute(
+                """
+                SELECT * FROM messages
+                WHERE conversation_id = ? AND created_at <= ?
+                ORDER BY created_at ASC
+                """,
+                (conv_id, cut_ts),
+            ).fetchall()
+
+            now = time.time()
+            new_id = uuid.uuid4().hex[:12]
+            src_dict = dict(src_conv)
+            base_title = str(src_dict.get("title") or "New Chat").strip()
+            fork_title = title.strip() or (
+                base_title if base_title.endswith("(Fork)") else f"{base_title[:46]} (Fork)"
+            )
+            src_compacted_ts = float(src_dict.get("compacted_through_ts") or 0.0)
+            keep_compaction = src_compacted_ts > 0.0 and src_compacted_ts <= cut_ts
+            conn.execute(
+                """
+                INSERT INTO conversations (
+                    id, title, model, exec_node, workspace_subpath,
+                    tools_enabled, web_search_enabled, swarm_enabled,
+                    auto_approve, auto_compact, memory_mode, agent_mode, steps_json,
+                    pinned, compacted_summary, compacted_through_ts,
+                    enabled_skills_json, enabled_mcps_json, system_prompt,
+                    parent_conversation_id, forked_from_message_id, owner,
+                    created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    new_id,
+                    fork_title,
+                    str(src_dict.get("model") or "auto"),
+                    str(src_dict.get("exec_node") or ""),
+                    str(src_dict.get("workspace_subpath") or ""),
+                    int(bool(src_dict.get("tools_enabled", 1))),
+                    int(bool(src_dict.get("web_search_enabled", 0))),
+                    int(bool(src_dict.get("swarm_enabled", 0))),
+                    int(bool(src_dict.get("auto_approve", 0))),
+                    int(bool(src_dict.get("auto_compact", 1))),
+                    str(src_dict.get("memory_mode") or "read_write"),
+                    str(src_dict.get("agent_mode") or "build"),
+                    str(src_dict.get("steps_json") or "[]"),
+                    str(src_dict.get("compacted_summary") or "") if keep_compaction else "",
+                    src_compacted_ts if keep_compaction else 0.0,
+                    str(src_dict.get("enabled_skills_json") or "[]"),
+                    str(src_dict.get("enabled_mcps_json") or "[]"),
+                    str(src_dict.get("system_prompt") or ""),
+                    conv_id,
+                    from_message_id,
+                    str(src_dict.get("owner") or "local"),
+                    now,
+                    now,
+                ),
+            )
+            for m in msgs:
+                conn.execute(
+                    """
+                    INSERT INTO messages (
+                        id, conversation_id, role, content, reasoning,
+                        images_json, tool_calls_json, tool_call_id, tool_name,
+                        meta_json, created_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        uuid.uuid4().hex[:12],
+                        new_id,
+                        m["role"],
+                        m["content"],
+                        m["reasoning"],
+                        m["images_json"],
+                        m["tool_calls_json"],
+                        m["tool_call_id"],
+                        m["tool_name"],
+                        m["meta_json"],
+                        m["created_at"],
+                    ),
+                )
+            new_row = conn.execute(
+                "SELECT * FROM conversations WHERE id = ?", (new_id,)
+            ).fetchone()
+            assert new_row is not None
+            return self._row_to_conv(new_row), len(msgs)
 
     # ── Swarm Persistence ────────────────────────────────────────────────────
 

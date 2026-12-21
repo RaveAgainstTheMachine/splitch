@@ -231,7 +231,32 @@ async def stream_chat_events(
             compacted_on_overflow = False
             last_err_msg = ""
 
+            prefix_hash = getattr(turn, "static_prefix_hash", "") or ""
+            prefix_tokens = int(getattr(turn, "static_prefix_tokens", 0) or 0)
+            hot_kv_map: dict[str, tuple[str, str]] | None = getattr(
+                cluster, "_last_kv_conv_by_node", None
+            )
+            post_compact_convs: set[str] = getattr(
+                cluster, "_kv_post_compact_convs", None
+            ) or set()
+            skip_stale_conv_kv = conv_id in post_compact_convs
+            if skip_stale_conv_kv and _round == 0:
+                post_compact_convs.discard(conv_id)
+
             for _failover_idx in range(max_failovers):
+                kv_affinity_list: list[str] = []
+                if not skip_stale_conv_kv:
+                    kv_affinity_list.append(f"conv_{conv_id}")
+                if prefix_hash:
+                    for n in cluster.nodes.values():
+                        if n.telemetry and n.telemetry.kv_cache_keys:
+                            for k in n.telemetry.kv_cache_keys:
+                                if (
+                                    k.startswith("pfx_")
+                                    and k.endswith(f"_{prefix_hash}")
+                                    and k not in kv_affinity_list
+                                ):
+                                    kv_affinity_list.append(k)
                 decision, skip_reasons = resolve_route(
                     endpoint="/v1/chat/completions",
                     requested_model=effective_requested_model,
@@ -244,6 +269,8 @@ async def stream_chat_events(
                     exclude_nodes=exclude_nodes or None,
                     reserved_vram_mb=cluster.reserved_vram_mb,
                     active_model_slots=cluster.active_model_slots,
+                    kv_affinity_keys=tuple(kv_affinity_list),
+                    hot_kv_by_node=None if skip_stale_conv_kv else hot_kv_map,
                 )
                 if decision is None:
                     if last_err_msg:
@@ -321,7 +348,7 @@ async def stream_chat_events(
                                 auth=cluster.agent_auth(),
                                 timeout=8.0,
                             )
-                    if prev_entry is None or prev_entry[0] != conv_id:
+                    if prev_entry is None or prev_entry[0] != conv_id or skip_stale_conv_kv:
                         known_keys = set(decision.node.telemetry.kv_cache_keys or ())
                         safe_slug = (
                             "".join(
@@ -330,10 +357,14 @@ async def stream_chat_events(
                             ).strip("._")[:64]
                             or "default"
                         )
-                        for cand_key in (
-                            f"conv_{conv_id}",
-                            f"evict_{safe_slug}_slot0",
-                        ):
+                        pfx_key = f"pfx_{safe_slug}_{prefix_hash}" if prefix_hash else ""
+                        cand_list: list[tuple[str, str]] = []
+                        if not skip_stale_conv_kv:
+                            cand_list.append((f"conv_{conv_id}", "conv"))
+                        if pfx_key:
+                            cand_list.append((pfx_key, "prefix"))
+                        cand_list.append((f"evict_{safe_slug}_slot0", "evict"))
+                        for cand_key, cand_kind in cand_list:
                             if cand_key not in known_keys:
                                 continue
                             with contextlib.suppress(httpx.HTTPError, OSError, ValueError):
@@ -353,6 +384,7 @@ async def stream_chat_events(
                                         kv_restored_info = {
                                             "restored": True,
                                             "key": cand_key,
+                                            "kind": cand_kind,
                                             "n_tokens": kv_body.get("n_tokens", 0),
                                             "elapsed_ms": kv_body.get("elapsed_ms", 0.0),
                                         }
@@ -366,6 +398,8 @@ async def stream_chat_events(
                     "round": _round + 1,
                     "max_rounds": max_rounds,
                 }
+                if decision.kv_affinity_hit:
+                    meta_payload["kv_affinity_hit"] = decision.kv_affinity_hit
                 if kv_restored_info:
                     meta_payload["kv_cache"] = kv_restored_info
                 meta_payload["rules_audit"] = turn_rules_audit.model_copy(
@@ -452,8 +486,11 @@ async def stream_chat_events(
                                                 media_service=media_service,
                                                 memory_store=mem_store,
                                             )
+                                            turn = rebuilt_turn
                                             openai_msgs = rebuilt_turn.openai_msgs
                                             req_body["messages"] = openai_msgs
+                                            skip_stale_conv_kv = True
+                                            post_compact_convs.discard(conv_id)
                                             retry_next_node = True
                                             break
                                     except HTTPException:
@@ -608,6 +645,8 @@ async def stream_chat_events(
             }
             if kv_restored_info:
                 assistant_meta["kv_cache"] = kv_restored_info
+            if decision.kv_affinity_hit:
+                assistant_meta["kv_affinity_hit"] = decision.kv_affinity_hit
             assistant_meta["rules_audit"] = turn_rules_audit.model_copy(
                 update={
                     "blocked_count": blocked_count,
@@ -619,34 +658,79 @@ async def stream_chat_events(
                 kv_save_min_tokens = max(128, int(raw_kv_min or "1024"))
             except ValueError:
                 kv_save_min_tokens = 1024
-            if (
-                is_llama_primary
-                and final_prompt_tokens >= kv_save_min_tokens
-                and not assembled_tools
-            ):
-                assistant_meta["kv_save_scheduled"] = True
+            raw_pfx_min = os.environ.get("SPLITCH_KV_PREFIX_MIN_TOKENS", "512").strip()
+            try:
+                kv_pfx_min_tokens = max(128, int(raw_pfx_min or "512"))
+            except ValueError:
+                kv_pfx_min_tokens = 512
+
+            if is_llama_primary and not assembled_tools:
                 _kv_node_url = decision.node.agent_url
                 _kv_model = decision.target_model
                 _kv_conv_id = conv_id
+                _safe_slug = (
+                    "".join(
+                        c if c.isalnum() or c in "._-" else "_"
+                        for c in decision.target_model
+                    ).strip("._")[:64]
+                    or "default"
+                )
+                _pfx_key = f"pfx_{_safe_slug}_{prefix_hash}" if prefix_hash else ""
+                _known_keys = set(
+                    (decision.node.telemetry.kv_cache_keys or ())
+                    if decision.node.telemetry
+                    else ()
+                )
+                save_conv = final_prompt_tokens >= kv_save_min_tokens
+                save_pfx = (
+                    bool(_pfx_key)
+                    and final_prompt_tokens >= kv_save_min_tokens
+                    and prefix_tokens >= kv_pfx_min_tokens
+                    and _pfx_key not in _known_keys
+                )
+                if save_conv:
+                    assistant_meta["kv_save_scheduled"] = True
+                    assistant_meta["kv_snapshot_key"] = f"conv_{conv_id}"
+                if save_conv or save_pfx:
+                    async def _bg_save_kv(
+                        node_url: str = _kv_node_url,
+                        model_id: str = _kv_model,
+                        cid: str = _kv_conv_id,
+                        do_conv: bool = save_conv,
+                        do_pfx: bool = save_pfx,
+                        pfx_k: str = _pfx_key,
+                        pfx_h: str = prefix_hash,
+                    ) -> None:
+                        if do_conv:
+                            with contextlib.suppress(httpx.HTTPError, OSError):
+                                await cluster.proxy_client.post(
+                                    f"{node_url}/kv/save",
+                                    json={
+                                        "key": f"conv_{cid}",
+                                        "model": model_id,
+                                        "slot_id": 0,
+                                        "kind": "conv",
+                                        "prefix_hash": pfx_h,
+                                    },
+                                    auth=cluster.agent_auth(),
+                                    timeout=10.0,
+                                )
+                        if do_pfx and pfx_k:
+                            with contextlib.suppress(httpx.HTTPError, OSError):
+                                await cluster.proxy_client.post(
+                                    f"{node_url}/kv/save",
+                                    json={
+                                        "key": pfx_k,
+                                        "model": model_id,
+                                        "slot_id": 0,
+                                        "kind": "prefix",
+                                        "prefix_hash": pfx_h,
+                                    },
+                                    auth=cluster.agent_auth(),
+                                    timeout=10.0,
+                                )
 
-                async def _bg_save_kv(
-                    node_url: str = _kv_node_url,
-                    model_id: str = _kv_model,
-                    cid: str = _kv_conv_id,
-                ) -> None:
-                    with contextlib.suppress(httpx.HTTPError, OSError):
-                        await cluster.proxy_client.post(
-                            f"{node_url}/kv/save",
-                            json={
-                                "key": f"conv_{cid}",
-                                "model": model_id,
-                                "slot_id": 0,
-                            },
-                            auth=cluster.agent_auth(),
-                            timeout=10.0,
-                        )
-
-                spawn_bg(_bg_save_kv(), name=f"kv_save_{conv_id}")
+                    spawn_bg(_bg_save_kv(), name=f"kv_save_{conv_id}")
             if assembled_tools and _round == max_rounds - 1:
                 assistant_meta["max_rounds_reached"] = True
                 assistant_meta["steps_used"] = max_rounds

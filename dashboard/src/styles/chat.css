@@ -1759,3 +1759,18 @@ progress.ctx-bar--err {
   border-color: color-mix(in srgb, var(--accent) 35%, transparent);
 }
 
+.chat-fork-banner {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  align-self: flex-start;
+  padding: 0.25rem 0.625rem;
+  margin-bottom: 0.5rem;
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: var(--muted);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+

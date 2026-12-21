@@ -61,6 +61,42 @@ class RouteDecision:
     fallback_reason: str | None = None
     use_strata_proxy: bool = False
     use_mlx_proxy: bool = False
+    kv_affinity_hit: str | None = None
+
+
+def _kv_affinity_rank(
+    node: NodeStatus | None,
+    target_model: str,
+    kv_affinity_keys: tuple[str, ...] = (),
+    hot_kv_by_node: dict[str, tuple[str, str]] | None = None,
+) -> tuple[int, str | None]:
+    """
+    Score a node's KV-cache warmth for `kv_affinity_keys` on `target_model`.
+    Lower rank is warmer:
+      0 = hot in-RAM slot 0 for the active conversation + model
+      1 = on-disk conversation/branch `.kv` snapshot on this node
+      2 = on-disk shared static prefix (`pfx_*`) `.kv` snapshot on this node
+      3 = cold (no KV match)
+    """
+    if node is None or not kv_affinity_keys:
+        return 3, None
+    if hot_kv_by_node:
+        hot_entry = hot_kv_by_node.get(node.node_id)
+        if hot_entry is not None and hot_entry[1] == target_model:
+            hot_conv_key = f"conv_{hot_entry[0]}"
+            if hot_conv_key in kv_affinity_keys:
+                return 0, f"ram:{hot_conv_key}"
+    t = node.telemetry
+    if t is None or not t.kv_cache_keys:
+        return 3, None
+    known = set(t.kv_cache_keys)
+    for key in kv_affinity_keys:
+        if not key.startswith("pfx_") and key in known:
+            return 1, f"disk:{key}"
+    for key in kv_affinity_keys:
+        if key.startswith("pfx_") and key in known:
+            return 2, f"prefix:{key}"
+    return 3, None
 
 
 def _node_serves_strata_model(node: NodeStatus, target_model: str) -> bool:
@@ -296,6 +332,8 @@ def resolve_route(
     exclude_nodes: set[str] | None = None,
     reserved_vram_mb: dict[tuple[str, str], float] | None = None,
     active_model_slots: dict[tuple[str, str], int] | None = None,
+    kv_affinity_keys: tuple[str, ...] = (),
+    hot_kv_by_node: dict[str, tuple[str, str]] | None = None,
 ) -> tuple[RouteDecision | None, list[str]]:
     """
     Resolve target (node, model) for an incoming OpenAI/infill request.
@@ -319,12 +357,14 @@ def resolve_route(
                 active_model_slots=active_model_slots,
             )
             if block is None:
+                _, kv_hit = _kv_affinity_rank(node, real_model, kv_affinity_keys, hot_kv_by_node)
                 return RouteDecision(
                     node=node,
                     target_model=real_model,
                     requested_model=req,
                     use_strata_proxy=_node_serves_strata_model(node, real_model),
                     use_mlx_proxy=_node_serves_mlx_model(node, real_model),
+                    kv_affinity_hit=kv_hit,
                 ), reasons
             reasons.append(f"{prefix}:{block}")
             return None, reasons
@@ -399,6 +439,54 @@ def resolve_route(
                     reasons.append(
                         f"{alias_cfg.primary_node}:vision unverified (no paired mmproj)"
                     )
+            p_kv_rank, p_kv_hit = _kv_affinity_rank(
+                primary_node, alias_cfg.primary_model, kv_affinity_keys, hot_kv_by_node
+            )
+            if (
+                p_kv_rank == 3
+                and kv_affinity_keys
+                and alias_cfg.fallback_node
+                and alias_cfg.fallback_model == alias_cfg.primary_model
+                and not is_vision_req
+            ):
+                fb_node = nodes.get(alias_cfg.fallback_node)
+                fb_block = check_node_eligibility(
+                    fb_node,
+                    alias_cfg.fallback_model,
+                    control,
+                    guards,
+                    exclude_nodes=exclude_nodes,
+                    reserved_vram_mb=reserved_vram_mb,
+                    active_model_slots=active_model_slots,
+                )
+                if fb_block is None and fb_node is not None and fb_node.telemetry is not None:
+                    fb_loaded = any(
+                        m.id == alias_cfg.fallback_model and m.status == "loaded"
+                        for m in (
+                            *fb_node.telemetry.models,
+                            *fb_node.telemetry.strata_models,
+                            *fb_node.telemetry.mlx_models,
+                        )
+                    )
+                    fb_kv_rank, fb_kv_hit = _kv_affinity_rank(
+                        fb_node, alias_cfg.fallback_model, kv_affinity_keys, hot_kv_by_node
+                    )
+                    if fb_loaded and fb_kv_rank < p_kv_rank:
+                        return (
+                            RouteDecision(
+                                node=fb_node,
+                                target_model=alias_cfg.fallback_model,
+                                requested_model=req,
+                                use_strata_proxy=_node_serves_strata_model(
+                                    fb_node, alias_cfg.fallback_model
+                                ),
+                                use_mlx_proxy=_node_serves_mlx_model(
+                                    fb_node, alias_cfg.fallback_model
+                                ),
+                                kv_affinity_hit=fb_kv_hit,
+                            ),
+                            reasons,
+                        )
             return (
                 RouteDecision(
                     node=primary_node,
@@ -410,6 +498,7 @@ def resolve_route(
                     use_mlx_proxy=_node_serves_mlx_model(
                         primary_node, alias_cfg.primary_model
                     ),
+                    kv_affinity_hit=p_kv_hit,
                 ),
                 reasons,
             )
@@ -427,6 +516,9 @@ def resolve_route(
                 active_model_slots=active_model_slots,
             )
             if fb_block is None and fb_node is not None:
+                _, fb_kv_hit = _kv_affinity_rank(
+                    fb_node, alias_cfg.fallback_model, kv_affinity_keys, hot_kv_by_node
+                )
                 return (
                     RouteDecision(
                         node=fb_node,
@@ -439,14 +531,15 @@ def resolve_route(
                         use_mlx_proxy=_node_serves_mlx_model(
                             fb_node, alias_cfg.fallback_model
                         ),
+                        kv_affinity_hit=fb_kv_hit,
                     ),
                     reasons,
                 )
             reasons.append(f"{alias_cfg.fallback_node}:{fb_block}")
         return None, reasons
 
-    # 3. Direct model ID lookup across online nodes (prefer loaded, lowest in_flight)
-    direct_candidates: list[tuple[int, int, NodeStatus, bool, bool]] = []
+    # 3. Direct model ID lookup across online nodes (prefer loaded, warm KV, lowest in_flight)
+    direct_candidates: list[tuple[int, int, int, NodeStatus, bool, bool, str | None]] = []
     for node in nodes.values():
         block = check_node_eligibility(
             node,
@@ -465,21 +558,23 @@ def resolve_route(
         known_strata = [m for m in node.telemetry.strata_models if m.id == req]
         known_mlx = [m for m in node.telemetry.mlx_models if m.id == req]
         is_reserved = bool(active_model_slots and active_model_slots.get((node.node_id, req), 0) > 0)
+        kv_rank, kv_hit = _kv_affinity_rank(node, req, kv_affinity_keys, hot_kv_by_node)
         if known_primary:
             loaded_rank = 0 if (known_primary[0].status == "loaded" or is_reserved) else 1
-            direct_candidates.append((loaded_rank, node.in_flight, node, False, False))
+            direct_candidates.append((loaded_rank, kv_rank, node.in_flight, node, False, False, kv_hit))
         elif known_strata:
             loaded_rank = 0 if (known_strata[0].status == "loaded" or is_reserved) else 1
-            direct_candidates.append((loaded_rank, node.in_flight, node, True, False))
+            direct_candidates.append((loaded_rank, kv_rank, node.in_flight, node, True, False, kv_hit))
         elif known_mlx and (node.telemetry.mlx_healthy or node.telemetry.mlx_installed):
             loaded_rank = 0 if (known_mlx[0].status == "loaded" or is_reserved) else 1
-            direct_candidates.append((loaded_rank, node.in_flight, node, False, True))
+            direct_candidates.append((loaded_rank, kv_rank, node.in_flight, node, False, True, kv_hit))
 
     if direct_candidates:
-        direct_candidates.sort(key=lambda item: (item[0], item[1]))
-        chosen = direct_candidates[0][2]
-        use_strata = direct_candidates[0][3]
-        use_mlx = direct_candidates[0][4]
+        direct_candidates.sort(key=lambda item: (item[0], item[1], item[2]))
+        chosen = direct_candidates[0][3]
+        use_strata = direct_candidates[0][4]
+        use_mlx = direct_candidates[0][5]
+        chosen_kv_hit = direct_candidates[0][6]
         return (
             RouteDecision(
                 node=chosen,
@@ -487,6 +582,7 @@ def resolve_route(
                 requested_model=req,
                 use_strata_proxy=use_strata,
                 use_mlx_proxy=use_mlx,
+                kv_affinity_hit=chosen_kv_hit,
             ),
             reasons,
         )

@@ -3,6 +3,22 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.67.0] - 2026-12-21
+
+### Signature KV & Context Lifecycle (P4.1a): KV-Aware Routing, Shared Prefix Snapshots, KV Fork & KV-Aware Compaction
+- **KV-Aware Routing (`backend/router/policy.py`, `backend/router/proxy.py`, `backend/router/chat_stream_runner.py`):**
+  - Added `_kv_affinity_rank()` to `resolve_route()` scoring eligible nodes by KV warmth (`ram:conv_*` > `disk:conv_*` > `prefix:pfx_*` > cold) while always keeping Gaming-Mode yield, `force_node`, VRAM guards, and verified-vision rules strictly supreme.
+  - Added `X-Splitch-Conversation-Id` request header routing and `X-Splitch-KV-Affinity` response header on OpenAI proxy endpoints.
+- **Two-Zone Shared Prefix Snapshots (`backend/router/chat_context.py`, `backend/router/chat_stream_runner.py`, `backend/router/swarm.py`):**
+  - Refactored `prepare_chat_turn()` into **Zone A (Cacheable Static Prefix)** (base prompt, rules, `AGENTS.md`, `<workspace_environment>`, MCP server tools, static plan/swarm instructions) followed by **Zone B (Dynamic Per-Turn Suffix)** (`<core_memory>`, `<conversation_summary>`, `<active_plan>`, `<current_steps>`, `<recalled_memory>`, `@mentions`).
+  - Added deterministic `compute_static_prefix_hash()` (`pfx_{model_slug}_{sha256[:16]}`), automatic background prefix snapshotting, and cross-chat / swarm-worker prefix restore on `llama-server` slot 0.
+- **Non-Destructive Conversation Branching as KV Fork (`backend/agent/kv_routes.py`, `backend/router/kv_api.py`, `backend/router/chat_store.py`, `backend/router/chat_api.py`, `dashboard/src/components/chat/ChatMessageList.tsx`, `dashboard/src/components/ChatTab.tsx`):**
+  - Added `POST /kv/fork` on `splitch-agent` (fast `os.link` hardlink with atomic `shutil.copy2` fallback, model-affinity check, `kind`/`prefix_hash` metadata, LRU budget enforcement) and `POST /api/kv/nodes/{node_id}/fork` on the router.
+  - Added `POST /api/chat/conversations/{conv_id}/fork` copying messages non-destructively into a child conversation (`parent_conversation_id`, `forked_from_message_id`) and cloning the active `.kv` snapshot.
+  - Added the **Fork** message action, `.chat-fork-banner`, and `Prefix Cache` / `KV Restored` metadata badges in Agent Chat.
+- **KV-Aware Compaction (`backend/router/chat_context.py`, `backend/router/chat_stream_runner.py`):**
+  - Added `split_for_compaction_with_boundary()` aligning compaction cuts to saved KV snapshot boundaries within ±2 messages (`boundary_kind: "kv_snapshot" | "turn_count"`), and post-compaction stale-`conv_*` bypass so the next turn restores the clean Zone A `pfx_*` snapshot instead.
+
 ## [0.66.0] - 2026-12-21
 
 ### In-App Managed Runtime Self-Updater (`uv` & `Node.js`), Engine Safety Gates & KV Cache Save Path UI
