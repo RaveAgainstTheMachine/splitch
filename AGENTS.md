@@ -14,6 +14,8 @@ Before committing, opening a PR, or deploying code changes, run the workspace pr
 
 **`dev`-First CI Gate:** Always push release/feature commits to `dev` first and wait for all 4 GitHub Actions runners (`Linux`, `Headless Chromium`, `macos-latest`, `windows-latest`) to pass green (`gh run watch`) **before** fast-forward merging to `main`, tagging `vX.Y.Z`, or deploying to cluster nodes.
 
+**Autonomous Release Pipeline:** Execute the full release lifecycle without stopping to ask for confirmation: once `./scripts/preflight.sh` passes, auto-commit and push to `origin dev` + `github dev`, watch CI to green, then auto-FF-merge `dev` → `main`, tag `vX.Y.Z`, push `main` + tag to both remotes, switch back to `dev`, and sync docs + Obsidian vault.
+
 `scripts/preflight.sh` enforces:
 1. **Public-Repo Zero-Leak & Strict SemVer 2.0.0 Gate:** Scans all tracked files (`git ls-files`) for personal LAN IPs, private usernames, local mount paths, and secret tokens, asserts strict SemVer parity across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json`, and **enforces SemVer progression** against the latest `vX.Y.Z` git tag (`feat:` → `MINOR` bump, `fix:`/code changes → `PATCH` bump). Use `./scripts/bump-version.sh patch|minor|major` to bump all manifests atomically.
 1b. **Docs, Wiki & Example Parity Gate:** Validates `splitch.example.toml` against `SplitchConfig`, asserts `AGENTS.md` and `CHANGELOG.md` match the current `vX.Y.Z` version, and checks all internal Markdown links in `README.md`, `AGENTS.md`, and `docs/wiki/*.md`.
