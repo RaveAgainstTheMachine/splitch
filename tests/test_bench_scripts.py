@@ -31,6 +31,7 @@ class _BenchLoopbackServer:
         omit_usage: bool = False,
         save_ok_false_error: str | None = None,
         restore_ok_false_error: str | None = None,
+        fenced_json: bool = False,
     ) -> None:
         self.expected_api_key = expected_api_key
         self.force_error = force_error
@@ -38,6 +39,7 @@ class _BenchLoopbackServer:
         self.omit_usage = omit_usage
         self.save_ok_false_error = save_ok_false_error
         self.restore_ok_false_error = restore_ok_false_error
+        self.fenced_json = fenced_json
         self.lock = threading.Lock()
         self.calls: list[tuple[str, str, dict[str, Any] | None]] = []
         self.gaming_mode = False
@@ -203,12 +205,15 @@ class _BenchLoopbackServer:
                             },
                         ]
                     elif "ONLY a valid JSON object" in last_content:
+                        json_content = '{"status":"ok","node":"gpu-rig","score":1}'
+                        if parent.fenced_json:
+                            json_content = f"```json\n{json_content}\n```"
                         chunks = [
                             {
                                 "choices": [
                                     {
                                         "delta": {
-                                            "content": '{"status":"ok","node":"gpu-rig","score":1}'
+                                            "content": json_content
                                         }
                                     }
                                 ]
@@ -278,6 +283,7 @@ def _running_server(
     omit_usage: bool = False,
     save_ok_false_error: str | None = None,
     restore_ok_false_error: str | None = None,
+    fenced_json: bool = False,
 ) -> Iterator[_BenchLoopbackServer]:
     srv = _BenchLoopbackServer(
         expected_api_key=expected_api_key,
@@ -286,6 +292,7 @@ def _running_server(
         omit_usage=omit_usage,
         save_ok_false_error=save_ok_false_error,
         restore_ok_false_error=restore_ok_false_error,
+        fenced_json=fenced_json,
     )
     srv.start()
     try:
@@ -618,3 +625,143 @@ def test_bench_kv_resume_http_200_ok_false_surfaces_error(tmp_path: Path) -> Non
     assert res_row["ok"] is False
     assert "checkpoint corrupt on restore" in (res_row["error"] or "")
     assert res_row["warm_ttft_ms"] is None
+
+
+def test_bench_compare_warmup_default_and_no_warmup_flag(tmp_path: Path) -> None:
+    out_default = tmp_path / "compare_warmup.json"
+    with _running_server() as srv:
+        proc_default = subprocess.run(
+            [
+                sys.executable,
+                str(REPO_ROOT / "scripts" / "bench_compare.py"),
+                "--url",
+                srv.url,
+                "--out",
+                str(out_default),
+            ],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    assert proc_default.returncode == 0, f"stderr={proc_default.stderr}\nstdout={proc_default.stdout}"
+    chat_calls = [
+        body
+        for method, path, body in srv.calls
+        if method == "POST" and path == "/v1/chat/completions" and body is not None
+    ]
+    assert len(chat_calls) == 17
+    assert [(c["model"], c["messages"][-1]["content"], c["max_tokens"]) for c in chat_calls[:2]] == [
+        ("heavy", "Reply with OK.", 8),
+        ("fast", "Reply with OK.", 8),
+    ]
+    assert chat_calls[2]["model"] == "auto"
+
+    out_skip = tmp_path / "compare_no_warmup.json"
+    with _running_server() as srv_skip:
+        proc_skip = subprocess.run(
+            [
+                sys.executable,
+                str(REPO_ROOT / "scripts" / "bench_compare.py"),
+                "--url",
+                srv_skip.url,
+                "--no-warmup",
+                "--out",
+                str(out_skip),
+            ],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    assert proc_skip.returncode == 0, f"stderr={proc_skip.stderr}\nstdout={proc_skip.stdout}"
+    skip_calls = [
+        body
+        for method, path, body in srv_skip.calls
+        if method == "POST" and path == "/v1/chat/completions" and body is not None
+    ]
+    assert len(skip_calls) == 15
+    assert all(c["messages"][-1]["content"] != "Reply with OK." for c in skip_calls)
+    assert skip_calls[0]["model"] == "auto"
+
+
+def test_bench_compare_fenced_json_passes(tmp_path: Path) -> None:
+    out_json = tmp_path / "compare_fenced.json"
+    with _running_server(fenced_json=True) as srv:
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(REPO_ROOT / "scripts" / "bench_compare.py"),
+                "--url",
+                srv.url,
+                "--no-warmup",
+                "--out",
+                str(out_json),
+            ],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    assert proc.returncode == 0, f"stderr={proc.stderr}\nstdout={proc.stdout}"
+    report = json.loads(out_json.read_text(encoding="utf-8"))
+    for strat in report["strategies"]:
+        assert strat["json_eval_passed"] is True
+        json_run = next(r for r in strat["runs"] if r["id"] == "json_eval")
+        assert json_run["check_passed"] is True
+
+
+def test_bench_compare_concurrency_scaling_markdown(tmp_path: Path) -> None:
+    out_md_scaled = tmp_path / "compare_scaled.md"
+    with _running_server() as srv:
+        proc_scaled = subprocess.run(
+            [
+                sys.executable,
+                str(REPO_ROOT / "scripts" / "bench_compare.py"),
+                "--url",
+                srv.url,
+                "--no-warmup",
+                "--concurrency",
+                "1,2",
+                "--md-out",
+                str(out_md_scaled),
+            ],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    assert proc_scaled.returncode == 0, f"stderr={proc_scaled.stderr}\nstdout={proc_scaled.stdout}"
+    md_scaled = out_md_scaled.read_text(encoding="utf-8")
+    assert "### Concurrency Scaling" in md_scaled
+    assert "| Strategy | Streams | OK | Avg TTFT | Aggregate Speed | Wall Time |" in md_scaled
+    assert "| **Splitch Auto** (`auto`) | 2 | 2/2 |" in md_scaled
+    assert "| **Always-Largest** (`heavy`) | 2 | 2/2 |" in md_scaled
+    assert "| **Always-Fastest** (`fast`) | 2 | 2/2 |" in md_scaled
+
+    out_md_single = tmp_path / "compare_single.md"
+    with _running_server() as srv_single:
+        proc_single = subprocess.run(
+            [
+                sys.executable,
+                str(REPO_ROOT / "scripts" / "bench_compare.py"),
+                "--url",
+                srv_single.url,
+                "--no-warmup",
+                "--concurrency",
+                "1",
+                "--md-out",
+                str(out_md_single),
+            ],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    assert proc_single.returncode == 0, f"stderr={proc_single.stderr}\nstdout={proc_single.stdout}"
+    assert "### Concurrency Scaling" not in out_md_single.read_text(encoding="utf-8")

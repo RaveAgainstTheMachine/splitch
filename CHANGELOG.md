@@ -3,6 +3,12 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.64.1] - 2026-12-21
+
+### Warmed-Up Benchmark Harness & Fresh Live KV-Resume / Concurrency Numbers
+- **Benchmark Harness (`scripts/bench_compare.py`):** Added automatic pre-benchmark warm-up pass (`--no-warmup` opt-out) to eliminate cold-load skew, fenced-JSON stripping for strict JSON evals, and Markdown rendering of the `1 / 2 / 4` concurrency scaling table.
+- **Live Cluster Benchmarks (`docs/wiki/Benchmarks.md`, `README.md`):** Published warmed-up `v0.63.0` numbers over CA-verified HTTPS with `--slot-save-path` enabled on `llama-server` and concurrent `mlx-lm` (`Qwen3.5-9B-MLX-8bit`) on Apple M4: **28.2×** (8k) / **81.9×** (32k) KV-prefix resume speedup, **120.71 tok/s** 4-stream aggregate on RTX 4090, and **30.4 ms** Gaming-Mode yield to Apple M4 MLX (`325.6 ms` TTFT).
+
 ## [0.64.0] - 2026-12-20
 
 ### Live `v0.63.0` Benchmarks, Human-Voice README & Community Prep

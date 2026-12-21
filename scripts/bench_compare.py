@@ -225,8 +225,13 @@ async def _run_single_stream(
     if check_kind == "tool":
         check_passed = tool_calls_seen or ("get_node_vram" in full_text)
     elif check_kind == "json":
+        candidate = full_text.strip()
+        if candidate.startswith("```"):
+            lines = candidate.splitlines()
+            if len(lines) >= 3 and lines[-1].strip() == "```":
+                candidate = "\n".join(lines[1:-1]).strip()
         try:
-            parsed = json.loads(full_text)
+            parsed = json.loads(candidate)
             check_passed = isinstance(parsed, dict) and parsed.get("status") == "ok"
         except ValueError:
             check_passed = False
@@ -312,6 +317,16 @@ async def run_benchmark(args: argparse.Namespace) -> dict[str, Any]:
         except httpx.HTTPError as exc:
             report["status_error"] = str(exc)
 
+        if not getattr(args, "no_warmup", False):
+            warmup_item = {
+                "id": "warmup",
+                "label": "Warmup",
+                "messages": [{"role": "user", "content": "Reply with OK."}],
+                "max_tokens": 8,
+            }
+            for warm_alias in ("heavy", "fast"):
+                await _run_single_stream(client, url, headers, warm_alias, warmup_item)
+
         for label, model_alias in STRATEGIES:
             runs: list[dict[str, Any]] = []
             for item in WORKLOAD:
@@ -391,6 +406,26 @@ def render_markdown(report: dict[str, Any]) -> str:
             f"| **{s['strategy']}** | `{s['alias']}` | {s['ok_count']}/{s['total_count']} | "
             f"{ttft} | {tps} | {tool_s} | {json_s} |"
         )
+
+    conc_rows: list[str] = []
+    for s in report.get("strategies") or []:
+        for c in s.get("concurrency") or []:
+            c_ttft = f"{c['avg_ttft_ms']:.1f} ms" if c.get("avg_ttft_ms") is not None else "-"
+            conc_rows.append(
+                f"| **{s['strategy']}** (`{s['alias']}`) | {c['concurrency']} | "
+                f"{c['ok_count']}/{c['concurrency']} | {c_ttft} | **{c['aggregate_tok_s']:.2f} tok/s** | {c['wall_s']:.2f} s |"
+            )
+    if conc_rows:
+        lines.extend(
+            [
+                "",
+                "### Concurrency Scaling",
+                "",
+                "| Strategy | Streams | OK | Avg TTFT | Aggregate Speed | Wall Time |",
+                "| :--- | :---: | :---: | ---: | ---: | ---: |",
+                *conc_rows,
+            ]
+        )
     if report.get("gaming_yield"):
         gy = report["gaming_yield"]
         lines.extend(
@@ -411,6 +446,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--ca-bundle", default=os.getenv("SPLITCH_CA_BUNDLE", ""))
     p.add_argument("--insecure", action="store_true", help="Disable TLS verification for self-signed certs")
     p.add_argument("--concurrency", default="1", help="Comma-separated concurrency levels (e.g. 1,2,4)")
+    p.add_argument("--no-warmup", action="store_true", help="Skip pre-benchmark warmup requests")
     p.add_argument("--include-gaming-yield", action="store_true", help="Toggle gaming mode to time yield/recovery")
     p.add_argument("--timeout", type=float, default=120.0)
     p.add_argument("--out", default="", help="Optional JSON output path")

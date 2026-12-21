@@ -50,14 +50,14 @@ Full OS × GPU × Engine compatibility table: [Support Matrix](docs/wiki/Support
 
 ## Benchmarks (`v0.63.0`)
 
-Measured live on a 2-node cluster (**RTX 4090 24 GB** running `Qwen3.8-27B-UD-Q4_K_XL` + **Apple M4 12 GB** running 9B `Q4_K_M`, `llama.cpp b13547`, CA-verified HTTPS):
+Measured live on a warmed-up 2-node cluster (**RTX 4090 24 GB** running `Qwen3.8-27B-UD-Q4_K_XL` via `llama-server` + **Apple M4 12 GB** running `Qwen3.5-9B-MLX-8bit` via concurrent `mlx-lm` sidecar, CA-verified HTTPS):
 
 | Metric | Measured Result |
 | :--- | :--- |
-| **`heavy` (RTX 4090, 27B)** | **49.13 tok/s** avg, **778.5 ms** avg TTFT, Tool & JSON eval **PASS** |
-| **Gaming-Mode Yield / Recover** | **40.4 ms** yield → Node B (**327.6 ms** TTFT) / **27.9 ms** recover |
-| **Cold Prefill (RTX 4090, 27B)** | **4.87 s** at 8k tok / **16.36 s** at 32k tok *(enable `--slot-save-path` for disk KV restore)* |
-| **Same-GPU Scaling (`v0.38.0` baseline)** | 1 stream: 39.27 tok/s → 2 streams: 72.34 tok/s (1.84x) → **4 streams: 125.22 tok/s (3.19x)** |
+| **KV-Prefix Resume (RTX 4090, 27B)** | **8k tok:** 4,637.6 ms → **164.7 ms** (**28.2×**) · **32k tok:** 17,001.1 ms → **207.6 ms** (**81.9×**) |
+| **Gaming-Mode Yield / Recover** | **30.4 ms** yield → Apple M4 MLX (**325.6 ms** TTFT) / **23.1 ms** recover |
+| **Same-GPU Scaling (RTX 4090, 27B)** | 1 stream: **46.38 tok/s** → 2 streams: **68.95 tok/s** → **4 streams: 120.71 tok/s** (398.5 ms avg TTFT) |
+| **Tool & JSON Eval (`heavy`, 27B)** | Tool-calling **PASS**, Structured JSON **PASS** |
 
 Methodology, raw tables, and reproduction scripts: [Benchmarks](docs/wiki/Benchmarks.md).
 
@@ -105,11 +105,11 @@ No preinstalled Git, Python, Node.js, VC++ Redistributable, or inference engine 
 
 ```bash
 # macOS & Linux (pinned release tag)
-curl -fsSLO https://raw.githubusercontent.com/RaveAgainstTheMachine/splitch/v0.64.0/install.sh
-SPLITCH_REF=v0.64.0 sh install.sh
+curl -fsSLO https://raw.githubusercontent.com/RaveAgainstTheMachine/splitch/v0.64.1/install.sh
+SPLITCH_REF=v0.64.1 sh install.sh
 
 # Windows (PowerShell — works on fresh Windows 11)
-irm https://raw.githubusercontent.com/RaveAgainstTheMachine/splitch/v0.64.0/install.ps1 | iex
+irm https://raw.githubusercontent.com/RaveAgainstTheMachine/splitch/v0.64.1/install.ps1 | iex
 ```
 
 Windows GUI installer (`Splitch-Setup-vX.Y.Z-win-x64.exe`) and portable zip are on [GitHub Releases](https://github.com/RaveAgainstTheMachine/splitch/releases/latest) (currently unsigned; verify against `SHA256SUMS-win-x64.txt`).
