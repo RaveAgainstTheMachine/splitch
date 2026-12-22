@@ -93,6 +93,7 @@ from backend.router.metrics import render_prometheus_metrics
 from backend.router.models_api import build_models_router
 from backend.router.provision_api import JoinTokenManager, build_provision_router
 from backend.router.proxy import build_openai_models_list, forward_inference
+from backend.router.review_api import build_review_router
 from backend.router.security_audit import run_security_audit
 from backend.router.settings_api import build_settings_router
 from backend.router.skills_api import build_skills_router
@@ -547,6 +548,7 @@ app.include_router(build_memory_router(DATA_DIR, store=_memory_store, cluster=cl
 app.include_router(build_models_router(cluster, DATA_DIR))
 app.include_router(build_strata_router(cluster))
 app.include_router(build_kv_router(cluster))
+app.include_router(build_review_router(cluster))
 app.include_router(build_skills_router(cluster, SKILLS_DIR))
 app.include_router(build_mcp_router(cluster, DATA_DIR, MCP_SCRIPTS_DIR))
 app.include_router(

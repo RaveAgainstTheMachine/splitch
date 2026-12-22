@@ -46,6 +46,17 @@ CREATE TABLE IF NOT EXISTS cluster_events (
     detail TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_cluster_events_ts ON cluster_events(timestamp DESC);
+
+CREATE TABLE IF NOT EXISTS review_runs (
+    id TEXT PRIMARY KEY,
+    timestamp REAL NOT NULL,
+    mode TEXT NOT NULL,
+    overall_verdict TEXT NOT NULL,
+    has_external INTEGER NOT NULL DEFAULT 0,
+    owner TEXT NOT NULL DEFAULT 'local',
+    payload_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_review_runs_ts ON review_runs(timestamp DESC);
 """
 
 
@@ -407,3 +418,55 @@ class TraceStore:
 
     async def node_model_stats(self, window_s: float = 86400.0) -> dict[tuple[str, str], dict[str, float]]:
         return await asyncio.to_thread(self._node_model_stats_sync, window_s)
+
+    def _append_review_run_sync(self, run_dict: dict[str, Any]) -> None:
+        conn = self._connect()
+        try:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO review_runs
+                (id, timestamp, mode, overall_verdict, has_external, owner, payload_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    str(run_dict.get("id") or ""),
+                    float(run_dict.get("timestamp") or time.time()),
+                    str(run_dict.get("mode") or "compare"),
+                    str(run_dict.get("overall_verdict") or "unknown"),
+                    int(bool(run_dict.get("has_external_reviewers", False))),
+                    str(run_dict.get("owner") or "local"),
+                    json.dumps(run_dict),
+                ),
+            )
+            conn.execute(
+                "DELETE FROM review_runs WHERE id NOT IN "
+                "(SELECT id FROM review_runs ORDER BY timestamp DESC LIMIT 200)"
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def _recent_review_runs_sync(self, limit: int = 20) -> list[dict[str, Any]]:
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                "SELECT payload_json FROM review_runs ORDER BY timestamp DESC LIMIT ?",
+                (max(1, min(limit, 100)),),
+            ).fetchall()
+            out: list[dict[str, Any]] = []
+            for r in rows:
+                try:
+                    parsed = json.loads(r["payload_json"])
+                    if isinstance(parsed, dict):
+                        out.append(parsed)
+                except ValueError:
+                    continue
+            return out
+        finally:
+            conn.close()
+
+    async def append_review_run(self, run_dict: dict[str, Any]) -> None:
+        await asyncio.to_thread(self._append_review_run_sync, run_dict)
+
+    async def recent_review_runs(self, limit: int = 20) -> list[dict[str, Any]]:
+        return await asyncio.to_thread(self._recent_review_runs_sync, limit)

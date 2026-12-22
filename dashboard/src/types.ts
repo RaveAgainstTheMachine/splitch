@@ -1084,6 +1084,77 @@ export interface StorageCleanResponse {
   freed_gb: number;
 }
 
+export type ReviewMode = "compare" | "security_review";
+export type ReviewVerdict = "approve" | "caution" | "block" | "unknown";
+
+export interface ExternalReviewerConfig {
+  label: string;
+  base_url: string;
+  model: string;
+  vault_secret_name: string;
+}
+
+export interface ReviewerResponseItem {
+  reviewer_id: string;
+  requested_model: string;
+  resolved_model: string;
+  node_id: string;
+  family: string;
+  leaves_machine: boolean;
+  ok: boolean;
+  verdict: ReviewVerdict;
+  content: string;
+  error?: string | null;
+  duration_ms: number;
+  tokens_per_sec?: number | null;
+  kv_prefix_hit: boolean;
+}
+
+export interface VerificationProbeResult {
+  command: string;
+  ran: boolean;
+  ok: boolean;
+  exit_code?: number | null;
+  sandbox: string;
+  node_id: string;
+  stdout_excerpt: string;
+  stderr_excerpt: string;
+  duration_ms: number;
+  detail: string;
+}
+
+export interface SecondOpinionResult {
+  id: string;
+  timestamp: number;
+  mode: ReviewMode;
+  security_sensitive_detected: boolean;
+  security_triggers: string[];
+  reviewers: ReviewerResponseItem[];
+  distinct_families: string[];
+  same_family_warning: boolean;
+  diversity_weight: number;
+  consensus_verdict: ReviewVerdict;
+  overall_verdict: ReviewVerdict;
+  verification?: VerificationProbeResult | null;
+  outranked_by_verification: boolean;
+  disagreements: string[];
+  synthesis_summary: string;
+  has_external_reviewers: boolean;
+  owner: string;
+}
+
+export interface ReviewCandidateModel {
+  model: string;
+  node_id: string;
+  family: string;
+  loaded: boolean;
+}
+
+export interface ReviewCandidatesResponse {
+  candidates: ReviewCandidateModel[];
+  recommended: string[];
+}
+
 export interface ClientProbeResponse {
   ok: boolean;
   protocol: string;

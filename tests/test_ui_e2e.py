@@ -1955,3 +1955,19 @@ async def test_ui_e2e_chat_fork_branch_workflow(tmp_path: Path) -> None:
             "document.querySelector('[data-testid=\"chat-fork-banner\"]')?.textContent || ''"
         )
         assert "Forked" in banner_txt
+
+        # Verify P4.2 Second Opinion dialog opens from toolbar layout menu & shows LEAVES MACHINE badge on external opt-in
+        await eval_js("document.querySelector('button[aria-label=\"Chat layout\"]')?.click()")
+        await wait_until("Boolean(document.querySelector('button[data-action=\"second-opinion\"]'))")
+        await eval_js("document.querySelector('button[data-action=\"second-opinion\"]')?.click()")
+        await wait_until("Boolean(document.querySelector('dialog[data-testid=\"second-opinion-dialog\"][open]'))")
+        await eval_js("""(() => {
+            const dlg = document.querySelector('dialog[data-testid="second-opinion-dialog"]');
+            const lbl = Array.from(dlg.querySelectorAll('label.gaming-toggle'))
+              .find(l => (l.textContent || '').includes('Opt-in External Reviewer'));
+            lbl?.querySelector('input[type="checkbox"]')?.click();
+        })()""")
+        await wait_until("Boolean(document.querySelector('[data-testid=\"external-leaves-machine-badge\"]'))")
+        await eval_js(
+            "document.querySelector('button[aria-label=\"Close Second Opinion\"]')?.click()"
+        )

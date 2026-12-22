@@ -12,6 +12,7 @@ import {
   PanelLeftOpen,
   PanelRightOpen,
   Radio,
+  Scale,
   SlidersHorizontal,
   Zap
 } from "lucide-react";
@@ -46,6 +47,7 @@ export interface ChatToolbarProps {
   chatLayout: "single" | "split" | "tile";
   onSetChatLayoutMode: (mode: "single" | "split" | "tile") => void;
   onCompareModels: () => void;
+  onOpenSecondOpinion?: () => void;
   broadcastMode: boolean;
   onToggleBroadcastMode: () => void;
   swarmRuns: SwarmRunRecord[];
@@ -83,6 +85,7 @@ export function ChatToolbar({
   chatLayout,
   onSetChatLayoutMode,
   onCompareModels,
+  onOpenSecondOpinion,
   broadcastMode,
   onToggleBroadcastMode,
   swarmRuns,
@@ -254,6 +257,25 @@ export function ChatToolbar({
                   >
                     <GitCompareArrows size={13} aria-hidden="true" />
                     <span>Compare 2 Models</span>
+                  </button>
+                </>
+              )}
+              {onOpenSecondOpinion && (
+                <>
+                  <span className="chat-layout-popover__sep" aria-hidden="true" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-action="second-opinion"
+                    className="btn btn--sm btn--ghost chat-layout-popover__item"
+                    onClick={() => {
+                      onOpenSecondOpinion();
+                      setLayoutMenuOpen(false);
+                    }}
+                    title="Cross-Model Second Opinion (N-Family Compare & Security Review)"
+                  >
+                    <Scale size={13} aria-hidden="true" />
+                    <span>Second Opinion (N-Family)</span>
                   </button>
                 </>
               )}

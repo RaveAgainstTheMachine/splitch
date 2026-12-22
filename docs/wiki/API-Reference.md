@@ -358,6 +358,9 @@ Authenticated with `SPLITCH_AGENT_TOKEN` when configured:
 | `POST` | `/api/kv/nodes/{node_id}/restore` | Restore a saved KV-prefix snapshot into a `llama-server` slot. |
 | `POST` | `/api/kv/nodes/{node_id}/fork` | Hardlink/clone an existing `.kv` snapshot under a new key with model-affinity and LRU budget enforcement (`KvSlotForkRequest`). |
 | `POST` | `/api/kv/migrate` | Migrate a `.kv` snapshot between two `llama-server` nodes with strict SHA-256, engine-build, context-length, and model compatibility checks (`KvMigrateRequest`). |
+| `GET` | `/api/review/candidates` | List online local models grouped by detected architecture family with diverse-family reviewer recommendations (`ReviewCandidatesResponse`). |
+| `POST` | `/api/review/run` | Run N-family cold Second Opinion / Security Diff Review with optional sandboxed executable verification (outranks consensus), opt-in external reviewers (`SecretVault` key + `leaves_machine`), shared `pfx_*` KV reuse, and `TraceStore` provenance (`SecondOpinionResult`). |
+| `GET` | `/api/review/history?limit=20` | List recent persisted Second Opinion review runs from `TraceStore` (`review_runs`). |
 | `DELETE` | `/api/kv/nodes/{node_id}/entries/{key}` | Delete a specific saved KV-prefix snapshot on the target node. |
 | `POST` | `/api/kv/nodes/{node_id}/clear` | Clear all saved KV-prefix snapshots on the target node. |
 | `POST` | `/api/bench/run` | Run multi-node latency/throughput benchmark across aliases or nodes. |

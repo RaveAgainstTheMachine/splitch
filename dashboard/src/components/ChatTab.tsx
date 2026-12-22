@@ -13,6 +13,7 @@ import { ContextMemoryDialog, WorkspaceBrowserDialog } from "./chat/ChatDialogs"
 import { ChatMessageList } from "./chat/ChatMessageList";
 import { ChatSidebar, type SidebarMode } from "./chat/ChatSidebar";
 import { ChatToolbar } from "./chat/ChatToolbar";
+import { SecondOpinionDialog } from "./chat/SecondOpinionDialog";
 import { useChatStream } from "../hooks/useChatStream";
 import { useConversations } from "../hooks/useConversations";
 import { useSwarmSession } from "../hooks/useSwarmSession";
@@ -169,6 +170,7 @@ export function ChatTab({
   const [secondaryPaneIds, setSecondaryPaneIds] = useState<string[]>([]);
   const [focusedPaneIdx, setFocusedPaneIdx] = useState<number>(0);
   const [broadcastMode, setBroadcastMode] = useState<boolean>(false);
+  const [secondOpinionOpen, setSecondOpinionOpen] = useState<boolean>(false);
   const [toolbarMenuOpen, setToolbarMenuOpen] = useState<boolean>(false);
   const [rulesAudit, setRulesAudit] = useState<RulesAuditSnapshot | null>(null);
   const [swarmSplitWidth, setSwarmSplitWidth] = useState<number>(() => {
@@ -1295,6 +1297,7 @@ export function ChatTab({
           chatLayout={chatLayout}
           onSetChatLayoutMode={(mode) => void setChatLayoutMode(mode)}
           onCompareModels={() => void handleCompareModels()}
+          onOpenSecondOpinion={() => setSecondOpinionOpen(true)}
           broadcastMode={broadcastMode}
           onToggleBroadcastMode={() => setBroadcastMode((v) => !v)}
           swarmRuns={swarmRuns}
@@ -1787,6 +1790,13 @@ export function ChatTab({
         onApplyWorkspace={(nodeId, subpath) =>
           updateConfig({ exec_node: nodeId, workspace_subpath: subpath })
         }
+      />
+      <SecondOpinionDialog
+        open={secondOpinionOpen}
+        onClose={() => setSecondOpinionOpen(false)}
+        initialPrompt={composerText}
+        execNode={effectiveConfig.exec_node}
+        workspaceSubpath={effectiveConfig.workspace_subpath}
       />
     </div>
   );

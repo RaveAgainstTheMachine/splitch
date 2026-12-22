@@ -3,6 +3,20 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.69.0] - 2026-12-22
+
+### Cross-Model Second Opinion, Disagreement Synthesis & Executable Verification (P4.2)
+- **N-Family Cold Review & Consensus Weighting (`backend/router/review_api.py`, `backend/shared/models/review.py`, `backend/router/app.py`):**
+  - Added `GET /api/review/candidates` (classifies local models by architecture family — `qwen`, `llama`, `gemma`, `deepseek`, `mistral`, `phi`, `claude`, `gpt`, `gemini`, etc. — and recommends diverse-family reviewers), `POST /api/review/run` (cold-prompts 2..6 local models + optional external reviewers in parallel, down-weights same-family agreement, highlights disagreements, and synthesizes a 3-bullet summary), and `GET /api/review/history`.
+  - Added `detect_security_triggers()` flagging auth/approvals/sandbox/updater/installer/TLS/secrets diffs for structured **Security Diff Review** mode (`[CRITICAL]`/`[HIGH]`/`[MEDIUM]`/`[LOW]`).
+- **Executable Verification Outranks Consensus (`backend/router/review_api.py`):**
+  - Optional `verify_command` runs inside the target node's OS-sandboxed `/workspace/run_command` (fail-closed refusal if `tools_enabled=False` or `cmd_sandbox` is not `bwrap`/`seatbelt`/`appcontainer`/`wsl-bwrap`), overriding LLM consensus when executed (`outranked_by_verification=True`).
+- **Opt-In External Reviewers, KV Prefix Reuse & TraceStore Provenance (`backend/router/review_api.py`, `backend/router/trace_store.py`):**
+  - Supports opt-in external OpenAI-compatible reviewers with `SecretVault` API key resolution (`http`/`https` scheme validation, explicit `leaves_machine=True` flag, never echoes secrets).
+  - Reuses shared `pfx_*` KV snapshots on `llama-server` slot 0 when `shared_prefix` is provided, and persists full verdict/family/verification provenance in `TraceStore` (`review_runs` table + `second_opinion` cluster events).
+- **Dashboard Second Opinion UI (`dashboard/src/components/chat/SecondOpinionDialog.tsx`, `ChatToolbar.tsx`, `ChatTab.tsx`, `chat.css`):**
+  - Added **Second Opinion (N-Family)** in Chat Toolbar's Layout menu opening a modal with family badges, same-family warning pill, Security Diff Review mode, sandboxed verification probe input, opt-in external reviewer fields with explicit `LEAVES MACHINE` warning badge, and side-by-side reviewer + synthesis cards.
+
 ## [0.68.0] - 2026-12-21
 
 ### Multi-Slot & Multi-Engine KV, Cross-Node KV Migration & KV Cache Inspector UI (P4.1b)
