@@ -146,9 +146,11 @@ def _redirect_httpx_to_loopback(
     base_url: str,
     url_to_path: dict[str, str],
 ) -> None:
-    """Redirect external httpx.get / httpx.stream calls to our local loopback server."""
+    """Redirect external httpx.get / httpx.stream / httpx.Client calls to our local loopback server."""
     orig_stream = httpx.stream
     orig_get = httpx.get
+    orig_client_get = httpx.Client.get
+    orig_client_stream = httpx.Client.stream
 
     def _mapped(url: str) -> str:
         for prefix_or_exact, local_path in url_to_path.items():
@@ -166,8 +168,18 @@ def _redirect_httpx_to_loopback(
     def _wrapped_get(url: str, *args: Any, **kwargs: Any):
         return orig_get(_mapped(str(url)), *args, **kwargs)
 
+    def _wrapped_client_get(self: httpx.Client, url: Any, *args: Any, **kwargs: Any):
+        return orig_client_get(self, _mapped(str(url)), *args, **kwargs)
+
+    def _wrapped_client_stream(
+        self: httpx.Client, method: str, url: Any, *args: Any, **kwargs: Any
+    ):
+        return orig_client_stream(self, method, _mapped(str(url)), *args, **kwargs)
+
     monkeypatch.setattr(httpx, "stream", _wrapped_stream)
     monkeypatch.setattr(httpx, "get", _wrapped_get)
+    monkeypatch.setattr(httpx.Client, "get", _wrapped_client_get)
+    monkeypatch.setattr(httpx.Client, "stream", _wrapped_client_stream)
 
 
 # ── 1. Platform Manifest Resolution ──────────────────────────────────────────
