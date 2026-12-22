@@ -1894,6 +1894,12 @@ async def _run_ui_runtime_checkbox_and_kv_save_path_e2e(tmp_path: Path) -> None:
         assert saved_input_val == custom_kv_path
         assert Path(custom_kv_path).is_dir()
 
+        # Verify P4.1b KV Cache & Budget Inspector renders progress meter & snapshot pills
+        await wait_until("Boolean(document.querySelector('.kv-inspector progress.context-meter__bar'))")
+        kv_txt = await eval_js("document.querySelector('.kv-inspector')?.textContent || ''")
+        assert "KV Snapshots:" in kv_txt
+        assert "Saves:" in kv_txt
+
 
 @pytest.mark.skipif(
     not CHROMIUM_BIN or not (DIST_DIR / "index.html").exists(),

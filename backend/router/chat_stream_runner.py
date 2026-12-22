@@ -48,6 +48,7 @@ from backend.router.chat_context import (
 )
 from backend.router.chat_mcp import resolve_exec_node
 from backend.router.chat_store import APPROVAL_REQUIRED_TOOLS, ChatStore
+from backend.router.kv_api import migrate_kv_snapshot
 from backend.router.media_api import MediaService
 from backend.router.memory_distiller import MemoryDistillScheduler
 from backend.router.memory_store import MemoryStore
@@ -66,6 +67,51 @@ from backend.shared.models import (
     TraceEntry,
 )
 from backend.shared.tasks import spawn_bg
+
+
+def _select_kv_slot(
+    cluster: ClusterState,
+    node: Any,
+    conv_id: str,
+    target_model: str,
+) -> tuple[int, tuple[str, str] | None]:
+    """
+    Pick a KV slot `0..slots_total-1` on `node` for `(conv_id, target_model)`.
+    Returns `(slot_id, evicted_prev_entry)` where `evicted_prev_entry` is `(prev_conv_id, prev_model)`
+    when an existing slot must be paged out, or None when reusing the same conversation's slot or a free slot.
+    """
+    slots_total = max(1, int(getattr(getattr(node, "telemetry", None), "kv_slots_total", 1) or 1))
+    slot_map: dict[str, dict[int, tuple[str, str, float]]] = (
+        getattr(cluster, "_kv_slot_map", None) or {}
+    )
+    cluster._kv_slot_map = slot_map
+    node_slots = slot_map.setdefault(node.node_id, {})
+
+    kv_map: dict[str, tuple[str, str]] | None = getattr(cluster, "_last_kv_conv_by_node", None)
+    if slots_total == 1 and kv_map and node.node_id in kv_map:
+        legacy_cid, legacy_mid = kv_map[node.node_id]
+        cur = node_slots.get(0)
+        if cur is None or cur[0] != legacy_cid or cur[1] != legacy_mid:
+            node_slots[0] = (legacy_cid, legacy_mid, time.time())
+
+    # 1. Reuse existing warm slot if this conversation is already resident on this node
+    for sid, (cid, mid, _ts) in list(node_slots.items()):
+        if sid < slots_total and cid == conv_id and mid == target_model:
+            node_slots[sid] = (conv_id, target_model, time.time())
+            return sid, (cid, mid)
+
+    # 2. Pick an unused slot if capacity remains
+    for sid in range(slots_total):
+        if sid not in node_slots:
+            node_slots[sid] = (conv_id, target_model, time.time())
+            return sid, None
+
+    # 3. Evict LRU slot
+    valid_sids = [sid for sid in node_slots if sid < slots_total]
+    lru_sid = min(valid_sids, key=lambda sid: node_slots[sid][2]) if valid_sids else 0
+    prev_cid, prev_mid, _ = node_slots[lru_sid]
+    node_slots[lru_sid] = (conv_id, target_model, time.time())
+    return lru_sid, (prev_cid, prev_mid)
 
 
 async def stream_chat_events(
@@ -324,14 +370,19 @@ async def stream_chat_events(
                     and not decision.use_strata_proxy
                 )
                 kv_restored_info: dict[str, Any] | None = None
+                chosen_kv_slot_id = 0
                 if is_llama_primary and _round == 0:
+                    chosen_kv_slot_id, prev_entry = _select_kv_slot(
+                        cluster, decision.node, conv_id, decision.target_model
+                    )
                     req_body["cache_prompt"] = True
-                    req_body["id_slot"] = 0
+                    req_body["id_slot"] = chosen_kv_slot_id
                     kv_map: dict[str, tuple[str, str]] = getattr(
                         cluster, "_last_kv_conv_by_node", None
                     ) or {}
                     cluster._last_kv_conv_by_node = kv_map
-                    prev_entry = kv_map.get(decision.node.node_id)
+                    if prev_entry is None and chosen_kv_slot_id == 0:
+                        prev_entry = kv_map.get(decision.node.node_id)
                     if (
                         prev_entry is not None
                         and prev_entry[0] != conv_id
@@ -343,13 +394,38 @@ async def stream_chat_events(
                                 json={
                                     "key": f"conv_{prev_entry[0]}",
                                     "model": prev_entry[1],
-                                    "slot_id": 0,
+                                    "slot_id": chosen_kv_slot_id,
                                 },
                                 auth=cluster.agent_auth(),
                                 timeout=8.0,
                             )
                     if prev_entry is None or prev_entry[0] != conv_id or skip_stale_conv_kv:
                         known_keys = set(decision.node.telemetry.kv_cache_keys or ())
+                        conv_key = f"conv_{conv_id}"
+                        migrated_from_node: str | None = None
+                        if not skip_stale_conv_kv and conv_key not in known_keys:
+                            for donor in cluster.nodes.values():
+                                if (
+                                    donor.node_id == decision.node.node_id
+                                    or not donor.online
+                                    or donor.telemetry is None
+                                    or donor.telemetry.engine != "llama-server"
+                                ):
+                                    continue
+                                if conv_key not in (donor.telemetry.kv_cache_keys or ()):
+                                    continue
+                                mig_res = await migrate_kv_snapshot(
+                                    cluster,
+                                    source_node_id=donor.node_id,
+                                    target_node_id=decision.node.node_id,
+                                    key=conv_key,
+                                    model=decision.target_model,
+                                    timeout_s=10.0,
+                                )
+                                if mig_res.ok:
+                                    known_keys.add(conv_key)
+                                    migrated_from_node = donor.node_id
+                                    break
                         safe_slug = (
                             "".join(
                                 c if c.isalnum() or c in "._-" else "_"
@@ -360,7 +436,7 @@ async def stream_chat_events(
                         pfx_key = f"pfx_{safe_slug}_{prefix_hash}" if prefix_hash else ""
                         cand_list: list[tuple[str, str]] = []
                         if not skip_stale_conv_kv:
-                            cand_list.append((f"conv_{conv_id}", "conv"))
+                            cand_list.append((conv_key, "conv"))
                         if pfx_key:
                             cand_list.append((pfx_key, "prefix"))
                         cand_list.append((f"evict_{safe_slug}_slot0", "evict"))
@@ -373,7 +449,7 @@ async def stream_chat_events(
                                     json={
                                         "key": cand_key,
                                         "model": decision.target_model,
-                                        "slot_id": 0,
+                                        "slot_id": chosen_kv_slot_id,
                                     },
                                     auth=cluster.agent_auth(),
                                     timeout=10.0,
@@ -385,9 +461,12 @@ async def stream_chat_events(
                                             "restored": True,
                                             "key": cand_key,
                                             "kind": cand_kind,
+                                            "slot_id": chosen_kv_slot_id,
                                             "n_tokens": kv_body.get("n_tokens", 0),
                                             "elapsed_ms": kv_body.get("elapsed_ms", 0.0),
                                         }
+                                        if migrated_from_node and cand_key == conv_key:
+                                            kv_restored_info["migrated_from"] = migrated_from_node
                                         break
                     kv_map[decision.node.node_id] = (conv_id, decision.target_model)
 
@@ -700,6 +779,7 @@ async def stream_chat_events(
                         do_pfx: bool = save_pfx,
                         pfx_k: str = _pfx_key,
                         pfx_h: str = prefix_hash,
+                        slot_id: int = chosen_kv_slot_id,
                     ) -> None:
                         if do_conv:
                             with contextlib.suppress(httpx.HTTPError, OSError):
@@ -708,7 +788,7 @@ async def stream_chat_events(
                                     json={
                                         "key": f"conv_{cid}",
                                         "model": model_id,
-                                        "slot_id": 0,
+                                        "slot_id": slot_id,
                                         "kind": "conv",
                                         "prefix_hash": pfx_h,
                                     },
@@ -722,7 +802,7 @@ async def stream_chat_events(
                                     json={
                                         "key": pfx_k,
                                         "model": model_id,
-                                        "slot_id": 0,
+                                        "slot_id": slot_id,
                                         "kind": "prefix",
                                         "prefix_hash": pfx_h,
                                     },

@@ -830,62 +830,175 @@ export function NodesProvisionPane({
                     )}
 
                     {kvMap[n.node_id] && (
-                      <div className="panel-head" style={{ flexWrap: "wrap", gap: "0.45rem" }}>
-                        <div className="row-actions" style={{ flexWrap: "wrap" }}>
-                          <span className="pill pill--accent">
-                            KV Prefixes: {kvMap[n.node_id].total_files}
-                          </span>
-                          {kvMap[n.node_id].cache_dir && (
-                            <span
-                              className="pill code-truncate"
-                              title={kvMap[n.node_id].cache_dir}
-                            >
-                              <HardDrive size={11} aria-hidden="true" />{" "}
-                              {kvMap[n.node_id].cache_dir}
+                      <div className="kv-inspector" data-testid={`kv-inspector-${n.node_id}`}>
+                        <div className="panel-head" style={{ flexWrap: "wrap", gap: "0.45rem" }}>
+                          <div className="row-actions" style={{ flexWrap: "wrap" }}>
+                            <span className="pill pill--accent">
+                              KV Snapshots: {kvMap[n.node_id].total_files}
                             </span>
-                          )}
-                          <span className="pill">
-                            {(kvMap[n.node_id].total_bytes / (1024 * 1024)).toFixed(1)} MB /{" "}
-                            {(kvMap[n.node_id].budget_bytes / 1024 ** 3).toFixed(0)} GB
-                          </span>
-                          <span className="pill">
-                            Restores: {kvMap[n.node_id].restores}
-                            {kvMap[n.node_id].last_restore_ms !== null
-                              ? ` (${kvMap[n.node_id].last_restore_ms} ms)`
-                              : ""}
-                          </span>
-                        </div>
-                        <button
-                          type="button"
-                          className="btn btn--sm"
-                          disabled={storageBusyNode === n.node_id || kvMap[n.node_id].total_files === 0}
-                          onClick={async () => {
-                            setStorageBusyNode(n.node_id);
-                            try {
-                              const r = await fetch(
-                                `/api/kv/nodes/${encodeURIComponent(n.node_id)}/clear`,
-                                { method: "POST" }
-                              );
-                              if (!r.ok) throw new Error(`HTTP ${r.status}`);
-                              const kvRes = await fetch("/api/kv/status");
-                              if (kvRes.ok) {
-                                const list = (await kvRes.json()) as NodeKvCacheStatus[];
-                                const next: Record<string, NodeKvCacheStatus> = {};
-                                for (const item of list) next[item.node_id] = item;
-                                setKvMap((prev) => ({ ...prev, ...next }));
-                              }
-                              onSavedNotice(`Cleared KV prefix snapshots on ${n.node_id}`);
-                            } catch (err) {
-                              onLocalError(
-                                err instanceof Error ? err.message : "Failed to clear KV cache"
-                              );
-                            } finally {
-                              setStorageBusyNode(null);
+                            {(kvMap[n.node_id].slots_total ?? 1) > 1 && (
+                              <span className="pill">
+                                Slots: {kvMap[n.node_id].slots_total}
+                              </span>
+                            )}
+                            {kvMap[n.node_id].mlx_prompt_cache && (
+                              <span className="pill pill--ok">MLX Prompt Cache</span>
+                            )}
+                            {kvMap[n.node_id].strata_kv_supported && (
+                              <span className="pill pill--ok">Strata KV</span>
+                            )}
+                            {kvMap[n.node_id].engine_build && (
+                              <span
+                                className="pill"
+                                title="Engine build tag used for cross-node KV migration compatibility"
+                              >
+                                Build: {kvMap[n.node_id].engine_build}
+                              </span>
+                            )}
+                            {kvMap[n.node_id].cache_dir && (
+                              <span
+                                className="pill code-truncate"
+                                title={kvMap[n.node_id].cache_dir}
+                              >
+                                <HardDrive size={11} aria-hidden="true" />{" "}
+                                {kvMap[n.node_id].cache_dir}
+                              </span>
+                            )}
+                            <span className="pill">
+                              {(kvMap[n.node_id].total_bytes / (1024 * 1024)).toFixed(1)} MB /{" "}
+                              {(kvMap[n.node_id].budget_bytes / 1024 ** 3).toFixed(0)} GB
+                            </span>
+                            <span className="pill">
+                              Saves: {kvMap[n.node_id].saves} · Restores:{" "}
+                              {kvMap[n.node_id].restores}
+                              {kvMap[n.node_id].last_restore_ms !== null
+                                ? ` (${kvMap[n.node_id].last_restore_ms} ms)`
+                                : ""}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            className="btn btn--sm"
+                            disabled={
+                              storageBusyNode === n.node_id || kvMap[n.node_id].total_files === 0
                             }
-                          }}
-                        >
-                          <Trash2 size={11} aria-hidden="true" /> Clear KV Snapshots
-                        </button>
+                            onClick={async () => {
+                              setStorageBusyNode(n.node_id);
+                              try {
+                                const r = await fetch(
+                                  `/api/kv/nodes/${encodeURIComponent(n.node_id)}/clear`,
+                                  { method: "POST" }
+                                );
+                                if (!r.ok) throw new Error(`HTTP ${r.status}`);
+                                const kvRes = await fetch("/api/kv/status");
+                                if (kvRes.ok) {
+                                  const list = (await kvRes.json()) as NodeKvCacheStatus[];
+                                  const next: Record<string, NodeKvCacheStatus> = {};
+                                  for (const item of list) next[item.node_id] = item;
+                                  setKvMap((prev) => ({ ...prev, ...next }));
+                                }
+                                onSavedNotice(`Cleared KV prefix snapshots on ${n.node_id}`);
+                              } catch (err) {
+                                onLocalError(
+                                  err instanceof Error ? err.message : "Failed to clear KV cache"
+                                );
+                              } finally {
+                                setStorageBusyNode(null);
+                              }
+                            }}
+                          >
+                            <Trash2 size={11} aria-hidden="true" /> Clear KV Snapshots
+                          </button>
+                        </div>
+                        <progress
+                          className="context-meter__bar"
+                          max={Math.max(1, kvMap[n.node_id].budget_bytes)}
+                          value={Math.min(
+                            kvMap[n.node_id].total_bytes,
+                            kvMap[n.node_id].budget_bytes
+                          )}
+                          aria-label={`KV cache budget usage on ${n.node_id}`}
+                        />
+                        {kvMap[n.node_id].entries.length > 0 && (
+                          <details className="chat-disclosure" data-testid={`kv-entries-${n.node_id}`}>
+                            <summary>
+                              <span>
+                                Inspect {kvMap[n.node_id].entries.length} KV Snapshot
+                                {kvMap[n.node_id].entries.length === 1 ? "" : "s"}
+                              </span>
+                            </summary>
+                            <div className="table-wrap">
+                              <table className="data-table">
+                                <thead>
+                                  <tr>
+                                    <th>Key</th>
+                                    <th>Kind</th>
+                                    <th>Model</th>
+                                    <th>Tokens</th>
+                                    <th>Size</th>
+                                    <th>Action</th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {kvMap[n.node_id].entries.slice(0, 24).map((entry) => (
+                                    <tr key={entry.key}>
+                                      <td className="code-truncate" title={entry.key}>
+                                        {entry.key}
+                                      </td>
+                                      <td>
+                                        <span className="pill">{entry.kind || "other"}</span>
+                                      </td>
+                                      <td className="code-truncate" title={entry.model}>
+                                        {entry.model || "—"}
+                                      </td>
+                                      <td>{entry.n_tokens ? `${entry.n_tokens}t` : "—"}</td>
+                                      <td>{(entry.size_bytes / (1024 * 1024)).toFixed(1)} MB</td>
+                                      <td>
+                                        <button
+                                          type="button"
+                                          className="btn btn--sm btn--ghost"
+                                          disabled={storageBusyNode === n.node_id}
+                                          title={`Delete KV snapshot ${entry.key}`}
+                                          onClick={async () => {
+                                            setStorageBusyNode(n.node_id);
+                                            try {
+                                              const r = await fetch(
+                                                `/api/kv/nodes/${encodeURIComponent(n.node_id)}/entries/${encodeURIComponent(entry.key)}`,
+                                                { method: "DELETE" }
+                                              );
+                                              if (!r.ok) throw new Error(`HTTP ${r.status}`);
+                                              const kvRes = await fetch("/api/kv/status");
+                                              if (kvRes.ok) {
+                                                const list =
+                                                  (await kvRes.json()) as NodeKvCacheStatus[];
+                                                const next: Record<string, NodeKvCacheStatus> = {};
+                                                for (const item of list) next[item.node_id] = item;
+                                                setKvMap((prev) => ({ ...prev, ...next }));
+                                              }
+                                              onSavedNotice(
+                                                `Deleted KV snapshot ${entry.key} on ${n.node_id}`
+                                              );
+                                            } catch (err) {
+                                              onLocalError(
+                                                err instanceof Error
+                                                  ? err.message
+                                                  : "Failed to delete KV snapshot"
+                                              );
+                                            } finally {
+                                              setStorageBusyNode(null);
+                                            }
+                                          }}
+                                        >
+                                          <Trash2 size={11} aria-hidden="true" />
+                                        </button>
+                                      </td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            </div>
+                          </details>
+                        )}
                       </div>
                     )}
                   </div>

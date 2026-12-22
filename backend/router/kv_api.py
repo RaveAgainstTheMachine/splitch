@@ -5,18 +5,137 @@ Router control-plane endpoints for Tiered KV-Prefix Paging (`/api/kv/*`).
 from __future__ import annotations
 
 import asyncio
+import time
 
 import httpx
 from fastapi import APIRouter, HTTPException
 
 from backend.router.telemetry import ClusterState
 from backend.shared.models import (
+    KvMigrateRequest,
+    KvMigrateResponse,
     KvSlotActionResponse,
     KvSlotForkRequest,
     KvSlotRestoreRequest,
     KvSlotSaveRequest,
     NodeKvCacheStatus,
 )
+
+
+async def migrate_kv_snapshot(
+    cluster: ClusterState,
+    *,
+    source_node_id: str,
+    target_node_id: str,
+    key: str,
+    target_key: str = "",
+    model: str = "",
+    timeout_s: float = 20.0,
+) -> KvMigrateResponse:
+    """
+    Safely migrate a `.kv` snapshot from `source_node_id` to `target_node_id`.
+    Fails closed when engine build, context length, or target model availability do not match.
+    """
+    t0 = time.perf_counter()
+    eff_target_key = (target_key or key).strip()
+
+    def _fail(detail: str) -> KvMigrateResponse:
+        return KvMigrateResponse(
+            ok=False,
+            source_node_id=source_node_id,
+            target_node_id=target_node_id,
+            key=key,
+            target_key=eff_target_key,
+            model=model,
+            elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+            detail=detail,
+        )
+
+    if source_node_id == target_node_id:
+        return _fail("Source and target nodes must be different")
+    src = cluster.nodes.get(source_node_id)
+    dst = cluster.nodes.get(target_node_id)
+    if src is None or not src.online or src.telemetry is None:
+        return _fail(f"Source node '{source_node_id}' is offline or unknown")
+    if dst is None or not dst.online or dst.telemetry is None:
+        return _fail(f"Target node '{target_node_id}' is offline or unknown")
+    if src.telemetry.engine != "llama-server" or dst.telemetry.engine != "llama-server":
+        return _fail("Cross-node KV migration requires llama-server on both source and target nodes")
+
+    src_build = (src.telemetry.engine_build or "").strip()
+    dst_build = (dst.telemetry.engine_build or "").strip()
+    if src_build and dst_build and src_build != dst_build:
+        return _fail(f"Engine build mismatch: source '{src_build}' != target '{dst_build}'")
+
+    src_ctx = int(src.telemetry.context_length or 0)
+    dst_ctx = int(dst.telemetry.context_length or 0)
+    if src_ctx > 0 and dst_ctx > 0 and src_ctx != dst_ctx:
+        return _fail(f"Context length mismatch: source {src_ctx} != target {dst_ctx}")
+
+    if model and dst.telemetry.models and not any(m.id == model for m in dst.telemetry.models):
+        return _fail(f"Model '{model}' is not available on target node '{target_node_id}'")
+
+    try:
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(timeout_s, connect=3.0),
+            verify=cluster.httpx_verify,
+        ) as client:
+            r_get = await client.get(
+                f"{src.agent_url}/kv/entries/{key}/blob",
+                auth=cluster.agent_auth(),
+            )
+            if r_get.status_code >= 400:
+                return _fail(f"Source export failed (HTTP {r_get.status_code}): {r_get.text[:240]}")
+
+            blob_model = (r_get.headers.get("x-splitch-kv-model") or model).strip()
+            if (
+                blob_model
+                and dst.telemetry.models
+                and not any(m.id == blob_model for m in dst.telemetry.models)
+            ):
+                return _fail(
+                    f"Model '{blob_model}' is not available on target node '{target_node_id}'"
+                )
+
+            import_headers = {
+                "X-Splitch-KV-Key": eff_target_key,
+                "X-Splitch-KV-Model": blob_model,
+                "X-Splitch-KV-Kind": r_get.headers.get("x-splitch-kv-kind", ""),
+                "X-Splitch-KV-Tokens": r_get.headers.get("x-splitch-kv-tokens", "0"),
+                "X-Splitch-KV-Prefix-Hash": r_get.headers.get("x-splitch-kv-prefix-hash", ""),
+                "X-Splitch-KV-Build": r_get.headers.get("x-splitch-kv-build", src_build),
+                "X-Splitch-KV-Context": r_get.headers.get("x-splitch-kv-context", str(src_ctx)),
+                "X-Splitch-KV-Sha256": r_get.headers.get("x-splitch-kv-sha256", ""),
+            }
+            r_put = await client.post(
+                f"{dst.agent_url}/kv/import",
+                content=r_get.content,
+                headers=import_headers,
+                auth=cluster.agent_auth(),
+            )
+            if r_put.status_code >= 400:
+                return _fail(f"Target import failed (HTTP {r_put.status_code}): {r_put.text[:240]}")
+            res_body = KvSlotActionResponse.model_validate(r_put.json())
+    except (httpx.HTTPError, ValueError) as exc:
+        return _fail(f"Migration transport error: {exc}")
+
+    if not res_body.ok:
+        return _fail(res_body.detail or "Target agent rejected KV import")
+
+    if eff_target_key not in dst.telemetry.kv_cache_keys:
+        dst.telemetry.kv_cache_keys.append(eff_target_key)
+
+    return KvMigrateResponse(
+        ok=True,
+        source_node_id=source_node_id,
+        target_node_id=target_node_id,
+        key=key,
+        target_key=eff_target_key,
+        model=res_body.model or model,
+        size_bytes=res_body.size_bytes,
+        n_tokens=res_body.n_tokens,
+        elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+    )
 
 
 def build_kv_router(cluster: ClusterState) -> APIRouter:
@@ -146,5 +265,18 @@ def build_kv_router(cluster: ClusterState) -> APIRouter:
         if r.status_code >= 400:
             raise HTTPException(status_code=r.status_code, detail=r.text[:400])
         return KvSlotActionResponse.model_validate(r.json())
+
+    @router.post("/api/kv/migrate", response_model=KvMigrateResponse)
+    async def migrate_node_kv(req: KvMigrateRequest) -> KvMigrateResponse:
+        _require_node(req.source_node_id)
+        _require_node(req.target_node_id)
+        return await migrate_kv_snapshot(
+            cluster,
+            source_node_id=req.source_node_id,
+            target_node_id=req.target_node_id,
+            key=req.key,
+            target_key=req.target_key,
+            model=req.model,
+        )
 
     return router

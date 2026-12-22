@@ -110,6 +110,8 @@ class NodeTelemetry(BaseModel):
     mlx_models: list[LoadedModel] = Field(default_factory=list)
     jeveration_healthy: bool = False
     kv_cache_keys: list[str] = Field(default_factory=list)
+    kv_slots_total: int = 1
+    engine_build: str = ""
 
 
 class NodeStatus(BaseModel):
@@ -435,6 +437,12 @@ class KvCacheEntry(BaseModel):
 class NodeKvCacheStatus(BaseModel):
     node_id: str
     enabled: bool = True
+    engine: str = ""
+    engine_build: str = ""
+    context_length: int = 0
+    slots_total: int = 1
+    mlx_prompt_cache: bool = False
+    strata_kv_supported: bool = False
     cache_dir: str = ""
     budget_bytes: int = 16 * 1024 * 1024 * 1024
     total_bytes: int = 0
@@ -468,9 +476,30 @@ class KvSlotForkRequest(BaseModel):
     kind: KvCacheEntryKind = "branch"
 
 
+class KvMigrateRequest(BaseModel):
+    source_node_id: str = Field(min_length=1, max_length=64)
+    target_node_id: str = Field(min_length=1, max_length=64)
+    key: str = Field(min_length=1, max_length=128)
+    target_key: str = ""
+    model: str = ""
+
+
+class KvMigrateResponse(BaseModel):
+    ok: bool
+    source_node_id: str
+    target_node_id: str
+    key: str
+    target_key: str = ""
+    model: str = ""
+    size_bytes: int = 0
+    n_tokens: int = 0
+    elapsed_ms: float = 0.0
+    detail: str = ""
+
+
 class KvSlotActionResponse(BaseModel):
     ok: bool
-    action: Literal["save", "restore", "fork", "delete", "clear"]
+    action: Literal["save", "restore", "fork", "import", "migrate", "delete", "clear"]
     key: str = ""
     model: str = ""
     filename: str = ""

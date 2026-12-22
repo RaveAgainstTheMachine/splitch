@@ -571,11 +571,23 @@ const ChatMessageRow = memo(
                       <span
                         className="pill pill--ok"
                         title={`Key: ${msg.meta.kv_cache.key ?? "kv"}${
+                          msg.meta.kv_cache.slot_id != null
+                            ? ` • Slot ${msg.meta.kv_cache.slot_id}`
+                            : ""
+                        }${
+                          msg.meta.kv_cache.migrated_from
+                            ? ` • Migrated from ${msg.meta.kv_cache.migrated_from}`
+                            : ""
+                        }${
                           msg.meta.kv_affinity_hit ? ` • Routed via ${msg.meta.kv_affinity_hit}` : ""
                         }`}
                       >
                         <Zap size={11} aria-hidden="true" />
-                        {msg.meta.kv_cache.kind === "prefix" ? "Prefix Cache" : "KV Restored"}
+                        {msg.meta.kv_cache.migrated_from
+                          ? `KV Migrated (${msg.meta.kv_cache.migrated_from})`
+                          : msg.meta.kv_cache.kind === "prefix"
+                            ? "Prefix Cache"
+                            : "KV Restored"}
                         {msg.meta.kv_cache.n_tokens ? ` · ${msg.meta.kv_cache.n_tokens}t` : ""}
                         {msg.meta.kv_cache.elapsed_ms != null
                           ? ` · ${Math.round(msg.meta.kv_cache.elapsed_ms)}ms`

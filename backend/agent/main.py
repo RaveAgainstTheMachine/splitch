@@ -74,6 +74,8 @@ from backend.agent.jeveration_routes import (
 )
 from backend.agent.kv_routes import (
     build_kv_agent_router,
+    configured_kv_slots,
+    detected_engine_build,
     kv_cache_dir,
 )
 from backend.agent.media_routes import (
@@ -686,6 +688,8 @@ class AgentState:
             mlx_models=mlx_models,
             jeveration_healthy=jev_healthy,
             kv_cache_keys=kv_keys,
+            kv_slots_total=await asyncio.to_thread(configured_kv_slots),
+            engine_build=await asyncio.to_thread(detected_engine_build),
         )
 
     async def _loop(self) -> None:

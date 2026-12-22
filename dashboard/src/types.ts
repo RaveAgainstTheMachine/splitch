@@ -108,6 +108,8 @@ export interface NodeTelemetry {
   mlx_models?: LoadedModel[];
   jeveration_healthy?: boolean;
   kv_cache_keys?: string[];
+  kv_slots_total?: number;
+  engine_build?: string;
 }
 
 export interface NodeStatus {
@@ -676,6 +678,8 @@ export interface ChatMessageRecord {
       restored?: boolean;
       key?: string;
       kind?: string;
+      slot_id?: number;
+      migrated_from?: string;
       n_tokens?: number;
       elapsed_ms?: number;
     } | null;
@@ -1034,6 +1038,12 @@ export interface KvCacheEntry {
 export interface NodeKvCacheStatus {
   node_id: string;
   enabled: boolean;
+  engine?: string;
+  engine_build?: string;
+  context_length?: number;
+  slots_total?: number;
+  mlx_prompt_cache?: boolean;
+  strata_kv_supported?: boolean;
   cache_dir: string;
   budget_bytes: number;
   total_bytes: number;
@@ -1044,6 +1054,19 @@ export interface NodeKvCacheStatus {
   last_save_ms: number | null;
   last_restore_ms: number | null;
   entries: KvCacheEntry[];
+}
+
+export interface KvMigrateResponse {
+  ok: boolean;
+  source_node_id: string;
+  target_node_id: string;
+  key: string;
+  target_key: string;
+  model: string;
+  size_bytes: number;
+  n_tokens: number;
+  elapsed_ms: number;
+  detail: string;
 }
 
 export interface StorageUsageResponse {

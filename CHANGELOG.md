@@ -3,6 +3,19 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.68.0] - 2026-12-21
+
+### Multi-Slot & Multi-Engine KV, Cross-Node KV Migration & KV Cache Inspector UI (P4.1b)
+- **Multi-Slot KV Scheduling (`backend/router/chat_stream_runner.py`, `backend/agent/kv_routes.py`, `backend/agent/main.py`):**
+  - Replaced hardcoded `id_slot = 0` with `_select_kv_slot()` scheduling across `0..kv_slots_total-1` (configured from `engine_runtime.json` `parallel` or `SPLITCH_KV_SLOTS`): reuses warm slots for active conversations, allocates free slots with zero eviction, and pages out only the LRU slot when full.
+  - Extended `NodeTelemetry` and `NodeKvCacheStatus` with `kv_slots_total`/`slots_total`, `engine_build`, `context_length`, `mlx_prompt_cache`, and `strata_kv_supported`.
+- **Cross-Node KV Migration for Failover (`backend/agent/kv_routes.py`, `backend/router/kv_api.py`, `backend/router/chat_stream_runner.py`):**
+  - Added `GET /kv/entries/{key}/blob` (raw `.kv` stream + SHA-256/build/context/model headers) and `POST /kv/import` (SHA-256 verification, budget enforcement, fail-closed engine-build & context-length compatibility checks, atomic write + LRU enforcement) on `splitch-agent`.
+  - Added `POST /api/kv/migrate` (`migrate_kv_snapshot()`) on the router and automatic best-effort failover KV migration in `chat_stream_runner.py` when a conversation fails over to another compatible `llama-server` node.
+- **KV Cache & Budget Inspector UI (`dashboard/src/components/settings/NodesProvisionPane.tsx`, `dashboard/src/components/chat/ChatMessageList.tsx`):**
+  - Upgraded Settings → Install Nodes → Engine & Cache with a live KV budget `<progress>` bar, multi-slot / MLX Prompt Cache / Strata KV / engine build pills, and an expandable per-entry snapshot table (`key`, `kind`, `model`, `tokens`, `size`, delete action).
+  - Surfaced `slot_id` and `KV Migrated (<node>)` metadata in Agent Chat message KV badges.
+
 ## [0.67.0] - 2026-12-21
 
 ### Signature KV & Context Lifecycle (P4.1a): KV-Aware Routing, Shared Prefix Snapshots, KV Fork & KV-Aware Compaction

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -22,7 +23,8 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import Response
 
 from backend.router.config import default_data_root
 from backend.shared.models import (
@@ -57,6 +59,37 @@ def _configured_slot_save_path() -> str:
         if isinstance(raw, dict):
             val = str(raw.get("slot_save_path") or "").strip()
             return "" if "\x00" in val else val
+    return ""
+
+
+def configured_kv_slots() -> int:
+    """Return configured parallel KV slot count (1..64) from env or engine_runtime.json."""
+    env_raw = os.getenv("SPLITCH_KV_SLOTS", "").strip()
+    if env_raw:
+        with contextlib.suppress(ValueError):
+            return max(1, min(64, int(env_raw)))
+    cfg_file = default_data_root() / "engine_runtime.json"
+    if cfg_file.is_file():
+        with contextlib.suppress(OSError, ValueError):
+            raw = json.loads(cfg_file.read_text(encoding="utf-8"))
+            if isinstance(raw, dict) and raw.get("parallel") is not None:
+                return max(1, min(64, int(raw["parallel"])))
+    return 1
+
+
+def detected_engine_build() -> str:
+    """Return llama.cpp build/release tag for cross-node KV binary compatibility checks."""
+    env_raw = os.getenv("SPLITCH_ENGINE_BUILD", "").strip()
+    if env_raw:
+        return env_raw[:64]
+    meta_file = default_data_root() / "engines" / "llama_meta.json"
+    if meta_file.is_file():
+        with contextlib.suppress(OSError, ValueError):
+            raw = json.loads(meta_file.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                tag = str(raw.get("version") or raw.get("tag") or "").strip()
+                if tag:
+                    return tag[:64]
     return ""
 
 
@@ -212,12 +245,25 @@ def _record_entry_sync(
 
 def build_kv_status_snapshot(m: Any) -> NodeKvCacheStatus:
     st = m.state
+    snap = getattr(st, "snapshot", None)
     cdir = kv_cache_dir(Path(m.STORAGE_PATH))
     budget = kv_budget_bytes()
     entries, total = _scan_and_enforce_lru_sync(cdir, budget)
+    engine_name = str(getattr(snap, "engine", "") or "")
+    engine_build = str(getattr(snap, "engine_build", "") or "") or detected_engine_build()
+    ctx_len = int(getattr(snap, "context_length", 0) or 0)
+    slots_total = max(1, int(getattr(snap, "kv_slots_total", 0) or configured_kv_slots()))
+    mlx_pc = bool(getattr(snap, "mlx_installed", False) or getattr(snap, "mlx_healthy", False))
+    strata_ok = bool(getattr(snap, "strata_healthy", False))
     return NodeKvCacheStatus(
         node_id=m.NODE_ID,
         enabled=True,
+        engine=engine_name,
+        engine_build=engine_build,
+        context_length=ctx_len,
+        slots_total=slots_total,
+        mlx_prompt_cache=mlx_pc,
+        strata_kv_supported=strata_ok,
         cache_dir=str(cdir),
         budget_bytes=budget,
         total_bytes=total,
@@ -544,6 +590,146 @@ def build_kv_agent_router(main_getter: Callable[[], Any]) -> APIRouter:
             target_key=req.target_key,
             model=req.model,
             kind=req.kind,
+        )
+
+    @router.get("/kv/entries/{key}/blob")
+    async def kv_export_blob(key: str) -> Response:
+        m = main_getter()
+        clean_key = validate_kv_key(key)
+        cdir = await asyncio.to_thread(kv_cache_dir, Path(m.STORAGE_PATH))
+        kv_file = cdir / f"{clean_key}.kv"
+
+        def _read_sync() -> tuple[bytes, dict[str, Any], str, str, int]:
+            if not kv_file.is_file():
+                raise FileNotFoundError(clean_key)
+            data = kv_file.read_bytes()
+            sha = hashlib.sha256(data).hexdigest()
+            meta = _load_index_sync(cdir)
+            entry_meta = meta.get(clean_key) if isinstance(meta.get(clean_key), dict) else {}
+            snap = getattr(m.state, "snapshot", None)
+            build = str(getattr(snap, "engine_build", "") or "") or detected_engine_build()
+            ctx_len = int(getattr(snap, "context_length", 0) or 0)
+            return data, entry_meta, sha, build, ctx_len
+
+        try:
+            data, entry_meta, sha, build, ctx_len = await asyncio.to_thread(_read_sync)
+        except FileNotFoundError as exc:
+            raise HTTPException(
+                status_code=404, detail=f"KV cache entry '{clean_key}' not found"
+            ) from exc
+
+        return Response(
+            content=data,
+            media_type="application/octet-stream",
+            headers={
+                "X-Splitch-KV-Key": clean_key,
+                "X-Splitch-KV-Model": str(entry_meta.get("model") or ""),
+                "X-Splitch-KV-Kind": str(entry_meta.get("kind") or infer_kv_kind(clean_key)),
+                "X-Splitch-KV-Tokens": str(int(entry_meta.get("n_tokens") or 0)),
+                "X-Splitch-KV-Prefix-Hash": str(entry_meta.get("prefix_hash") or ""),
+                "X-Splitch-KV-Build": build,
+                "X-Splitch-KV-Context": str(ctx_len),
+                "X-Splitch-KV-Sha256": sha,
+            },
+        )
+
+    @router.post("/kv/import", response_model=KvSlotActionResponse)
+    async def kv_import_blob(request: Request) -> KvSlotActionResponse:
+        m = main_getter()
+        raw_key = (request.headers.get("x-splitch-kv-key") or "").strip()
+        clean_key = validate_kv_key(raw_key)
+        model = (request.headers.get("x-splitch-kv-model") or "").strip()
+        raw_kind = (request.headers.get("x-splitch-kv-kind") or "").strip()
+        kind: KvCacheEntryKind = (
+            raw_kind
+            if raw_kind in ("conv", "prefix", "branch", "evict", "other")
+            else infer_kv_kind(clean_key)
+        )
+        prefix_hash = (request.headers.get("x-splitch-kv-prefix-hash") or "").strip()[:32]
+        src_build = (request.headers.get("x-splitch-kv-build") or "").strip()
+        expected_sha = (request.headers.get("x-splitch-kv-sha256") or "").strip().lower()
+        try:
+            n_tokens = max(0, int((request.headers.get("x-splitch-kv-tokens") or "0").strip()))
+        except ValueError:
+            n_tokens = 0
+        try:
+            src_ctx = max(0, int((request.headers.get("x-splitch-kv-context") or "0").strip()))
+        except ValueError:
+            src_ctx = 0
+
+        t0 = time.perf_counter()
+        data = await request.body()
+        if not data:
+            raise HTTPException(status_code=400, detail="Empty KV snapshot payload")
+        budget = kv_budget_bytes()
+        if len(data) > budget:
+            raise HTTPException(
+                status_code=413,
+                detail=f"KV snapshot ({len(data)} bytes) exceeds node KV budget ({budget} bytes)",
+            )
+        if expected_sha:
+            actual_sha = hashlib.sha256(data).hexdigest()
+            if actual_sha != expected_sha:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"KV snapshot SHA-256 mismatch (expected {expected_sha[:12]}, got {actual_sha[:12]})",
+                )
+
+        snap = getattr(m.state, "snapshot", None)
+        local_build = str(getattr(snap, "engine_build", "") or "") or await asyncio.to_thread(
+            detected_engine_build
+        )
+        local_ctx = int(getattr(snap, "context_length", 0) or 0)
+        if src_build and local_build and src_build != local_build:
+            return KvSlotActionResponse(
+                ok=False,
+                action="import",
+                key=clean_key,
+                model=model,
+                filename=f"{clean_key}.kv",
+                elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+                detail=f"Engine build mismatch: source '{src_build}' != target '{local_build}'",
+            )
+        if src_ctx > 0 and local_ctx > 0 and src_ctx != local_ctx:
+            return KvSlotActionResponse(
+                ok=False,
+                action="import",
+                key=clean_key,
+                model=model,
+                filename=f"{clean_key}.kv",
+                elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+                detail=f"Context length mismatch: source {src_ctx} != target {local_ctx}",
+            )
+
+        cdir = await asyncio.to_thread(kv_cache_dir, Path(m.STORAGE_PATH))
+
+        def _write_sync() -> int:
+            cdir.mkdir(parents=True, exist_ok=True)
+            dst = cdir / f"{clean_key}.kv"
+            tmp = cdir / f".{clean_key}.kv.tmp"
+            tmp.write_bytes(data)
+            tmp.replace(dst)
+            return _record_entry_sync(
+                cdir,
+                clean_key,
+                model,
+                n_tokens,
+                budget,
+                kind=kind,
+                prefix_hash=prefix_hash,
+            )
+
+        size_bytes = await asyncio.to_thread(_write_sync)
+        elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        return KvSlotActionResponse(
+            ok=True,
+            action="import",
+            key=clean_key,
+            model=model,
+            filename=f"{clean_key}.kv",
+            size_bytes=size_bytes,
+            n_tokens=n_tokens,
+            elapsed_ms=elapsed_ms,
         )
 
     @router.delete("/kv/entries/{key}", response_model=KvSlotActionResponse)
