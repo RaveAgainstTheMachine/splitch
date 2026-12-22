@@ -231,7 +231,7 @@ def detect_engine_hardware() -> tuple[str, str | None]:
                 cuda_ver = m.group(1)
         return "cuda", cuda_ver
 
-    if shutil.which("rocm-smi"):
+    if shutil.which("amd-smi") or shutil.which("rocm-smi") or Path("/dev/kfd").exists():
         return "rocm", None
 
     if shutil.which("vulkaninfo") or Path("/usr/lib/libvulkan.so.1").exists():
@@ -491,7 +491,7 @@ def select_llama_assets(
         return hits[0] if hits else None
 
     def _pick_cpu() -> dict | None:
-        gpu_markers = ("-cuda-", "-rocm-", "-vulkan-", "-sycl-", "-openvino-", "-opencl-", "-zdnn-")
+        gpu_markers = ("-cuda-", "-rocm-", "-hip-", "-vulkan-", "-sycl-", "-openvino-", "-opencl-", "-zdnn-")
         plain = [a for a in mains if not any(g in str(a["name"]).lower() for g in gpu_markers)]
         if plain:
             return plain[0]
@@ -507,7 +507,7 @@ def select_llama_assets(
         return _pick_token("-vulkan-") or _pick_cpu(), None
 
     if backend == "rocm":
-        return _pick_token("-rocm-") or _pick_token("-vulkan-") or _pick_cpu(), None
+        return _pick_token("-rocm-") or _pick_token("-hip-") or _pick_token("-vulkan-") or _pick_cpu(), None
 
     if backend == "sycl":
         return _pick_token("-sycl-") or _pick_token("-vulkan-") or _pick_cpu(), None
@@ -1052,7 +1052,7 @@ def select_sd_assets(
         # Linux prebuilts ship Vulkan (full NVIDIA GPU acceleration) when no Linux CUDA zip exists
         return _pick_token("-vulkan") or _pick_cpu() or mains[0], None
     if backend == "rocm":
-        return _pick_token("-rocm") or _pick_token("-vulkan") or _pick_cpu(), None
+        return _pick_token("-rocm") or _pick_token("-hip") or _pick_token("-vulkan") or _pick_cpu(), None
     if backend == "sycl":
         return _pick_token("-sycl") or _pick_token("-vulkan") or _pick_cpu(), None
     if backend == "vulkan":

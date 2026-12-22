@@ -82,6 +82,7 @@ from backend.router.auth import (
     verify_session_token as _verify_session_token,
 )
 from backend.router.chat_api import build_chat_router
+from backend.router.colibri_api import build_colibri_router
 from backend.router.config import default_data_root, load_config
 from backend.router.http_utils import raise_for_agent_error
 from backend.router.kv_api import build_kv_router
@@ -547,6 +548,7 @@ app.include_router(_chat_router)
 app.include_router(build_memory_router(DATA_DIR, store=_memory_store, cluster=cluster))
 app.include_router(build_models_router(cluster, DATA_DIR))
 app.include_router(build_strata_router(cluster))
+app.include_router(build_colibri_router(cluster))
 app.include_router(build_kv_router(cluster))
 app.include_router(build_review_router(cluster))
 app.include_router(build_skills_router(cluster, SKILLS_DIR))

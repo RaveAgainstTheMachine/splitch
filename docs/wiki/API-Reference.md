@@ -143,6 +143,7 @@ curl -X POST "http://localhost:8080/api/chat/conversations/<conv_id>/compact?kee
 | `GET` | `/api/models/search?q=...&sort=downloads&direction=-1` | Search Hugging Face GGUF repositories (with `parameters_b`, `architecture`, `context_length`, `est_min_gb`, `est_q4_gb`, and `fits_nodes`). |
 | `GET` | `/api/models/details?repo_id=...` | Fetch cleaned Hugging Face `README.md` description, `base_model`, `architecture`, `context_length`, `parameters_b`, and per-node/multi-GPU GGUF file list concurrently. |
 | `GET` | `/api/models/files?repo_id=...` | List GGUF files in repo with per-node and multi-GPU hardware fit estimates. |
+| `GET` | `/api/models/recommendations?node_id=...` | Hardware-aware model & GGUF/MLX quant recommendations per role (`fast`, `coder`, `heavy`, `vision`, `embed`) based on each node's real VRAM, unified RAM, and GPU backend (`NodeModelRecommendations`). |
 | `GET` | `/api/models/inventory` | Aggregate on-disk GGUF inventory and active download jobs across online nodes. |
 | `GET` | `/api/models/downloads` | Poll active/recent download jobs across online nodes without scanning model files. |
 | `POST` | `/api/models/pull` | Start streaming GGUF download on target node (`node_id`, `repo_id`, `filename`). |
@@ -361,6 +362,10 @@ Authenticated with `SPLITCH_AGENT_TOKEN` when configured:
 | `GET` | `/api/review/candidates` | List online local models grouped by detected architecture family with diverse-family reviewer recommendations (`ReviewCandidatesResponse`). |
 | `POST` | `/api/review/run` | Run N-family cold Second Opinion / Security Diff Review with optional sandboxed executable verification (outranks consensus), opt-in external reviewers (`SecretVault` key + `leaves_machine`), shared `pfx_*` KV reuse, and `TraceStore` provenance (`SecondOpinionResult`). |
 | `GET` | `/api/review/history?limit=20` | List recent persisted Second Opinion review runs from `TraceStore` (`review_runs`). |
+| `GET` | `/api/colibri/status` | Aggregate loopback Colibri engine sidecar status across online nodes (`ColibriNodeStatus`). |
+| `GET` | `/api/colibri/nodes/{node_id}/fit?params_b=8&quant=Q4_K_M` | 4-tier hardware fit estimate for running a model under Colibri on `node_id` (`ColibriFitReport`). |
+| `POST` | `/api/colibri/nodes/{node_id}/start` | Start the loopback-only (`127.0.0.1`) Colibri sidecar on `node_id` (`ColibriStartRequest`). |
+| `POST` | `/api/colibri/nodes/{node_id}/stop` | Gracefully stop the Colibri sidecar on `node_id`. |
 | `DELETE` | `/api/kv/nodes/{node_id}/entries/{key}` | Delete a specific saved KV-prefix snapshot on the target node. |
 | `POST` | `/api/kv/nodes/{node_id}/clear` | Clear all saved KV-prefix snapshots on the target node. |
 | `POST` | `/api/bench/run` | Run multi-node latency/throughput benchmark across aliases or nodes. |

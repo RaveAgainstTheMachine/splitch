@@ -32,6 +32,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from backend.agent.colibri_routes import build_colibri_agent_router
 from backend.agent.downloads import (
     DownloadSpeedTracker as _DownloadSpeedTracker,  # noqa: F401
 )
@@ -1064,6 +1065,7 @@ def _build_strata_status() -> NodeStrataStatus:
 
 app.include_router(build_media_agent_router(lambda: sys.modules[__name__]))
 app.include_router(build_strata_agent_router(lambda: sys.modules[__name__]))
+app.include_router(build_colibri_agent_router(lambda: sys.modules[__name__]))
 app.include_router(build_mlx_agent_router(lambda: sys.modules[__name__]))
 app.include_router(build_jeveration_agent_router(lambda: sys.modules[__name__]))
 app.include_router(build_kv_agent_router(lambda: sys.modules[__name__]))

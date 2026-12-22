@@ -1155,6 +1155,44 @@ export interface ReviewCandidatesResponse {
   recommended: string[];
 }
 
+export type ModelFitTier = "full_gpu" | "unified_memory" | "partial_offload" | "cpu_only" | "too_large";
+
+export interface ModelRecommendationItem {
+  role: "fast" | "coder" | "heavy" | "vision" | "embed";
+  name: string;
+  family: string;
+  hf_repo: string;
+  params_b: number;
+  recommended_quant: string;
+  est_vram_gb: number;
+  fit_tier: ModelFitTier;
+  reason: string;
+  installed: boolean;
+}
+
+export interface NodeModelRecommendations {
+  node_id: string;
+  display_name: string;
+  backend: string;
+  vram_total_gb: number;
+  ram_total_gb: number;
+  is_unified: boolean;
+  recommendations: ModelRecommendationItem[];
+}
+
+export interface ColibriNodeStatus {
+  node_id: string;
+  installed: boolean;
+  running: boolean;
+  healthy: boolean;
+  port: number;
+  endpoint_url: string;
+  pinned_version: string;
+  active_model: string;
+  yield_on_gaming: boolean;
+  error: string;
+}
+
 export interface ClientProbeResponse {
   ok: boolean;
   protocol: string;

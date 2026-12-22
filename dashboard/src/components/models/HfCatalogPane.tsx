@@ -1,4 +1,4 @@
-import { useState, type FormEvent, type RefObject } from "react";
+import { useEffect, useState, type FormEvent, type RefObject } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { pathBasename, truncateMiddle } from "../../utils/paths";
@@ -29,6 +29,7 @@ import type {
   HfRepoDetails,
   HfRepoResult,
   NodeModelInventory,
+  NodeModelRecommendations,
   NodeStatus
 } from "../../types";
 import {
@@ -167,8 +168,32 @@ export function HfCatalogPane({
   onPullGguf
 }: HfCatalogPaneProps) {
   const [expandedShards, setExpandedShards] = useState<Record<string, boolean>>({});
+  const [hwRecs, setHwRecs] = useState<NodeModelRecommendations | null>(null);
   const toggleShardList = (key: string) =>
     setExpandedShards((prev) => ({ ...prev, [key]: !prev[key] }));
+
+  useEffect(() => {
+    if (!targetNode) {
+      setHwRecs(null);
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await fetch(
+          `/api/models/recommendations?node_id=${encodeURIComponent(targetNode)}`
+        );
+        if (!res.ok) return;
+        const list = (await res.json()) as NodeModelRecommendations[];
+        if (!cancelled) setHwRecs(list[0] ?? null);
+      } catch {
+        // Non-critical recommendation panel
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [targetNode]);
 
   return (
     <section className="panel">
@@ -250,6 +275,81 @@ export function HfCatalogPane({
           onStatusRefresh={onStatusRefresh}
           onConfirm={onConfirm}
         />
+      )}
+
+      {hwRecs && hwRecs.recommendations.length > 0 && (
+        <details className="chat-disclosure" data-testid="hw-model-recommendations">
+          <summary>
+            <span>
+              Recommended for {hwRecs.display_name} ({hwRecs.backend.toUpperCase()} ·{" "}
+              {hwRecs.vram_total_gb > 0
+                ? `${hwRecs.vram_total_gb} GB ${hwRecs.is_unified ? "Unified" : "VRAM"}`
+                : `${hwRecs.ram_total_gb} GB RAM`}
+              ) — {hwRecs.recommendations.length} picks
+            </span>
+          </summary>
+          <div className="table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Role</th>
+                  <th>Model</th>
+                  <th>Quant</th>
+                  <th>Fit</th>
+                  <th>Est. Size</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {hwRecs.recommendations.map((rec) => (
+                  <tr key={`${rec.role}-${rec.hf_repo}`}>
+                    <td>
+                      <span className="pill">{rec.role}</span>
+                    </td>
+                    <td className="code-truncate" title={`${rec.name} (${rec.hf_repo})`}>
+                      {rec.name}
+                    </td>
+                    <td>
+                      <span className="pill">{rec.recommended_quant}</span>
+                    </td>
+                    <td>
+                      <span
+                        className={`pill ${
+                          rec.fit_tier === "full_gpu" || rec.fit_tier === "unified_memory"
+                            ? "pill--ok"
+                            : "pill--warn"
+                        }`}
+                        title={rec.reason}
+                      >
+                        {rec.fit_tier.replace("_", " ")}
+                      </span>
+                    </td>
+                    <td>{rec.est_vram_gb.toFixed(1)} GB</td>
+                    <td>
+                      {rec.installed ? (
+                        <span className="pill pill--ok">
+                          <Check size={11} aria-hidden="true" /> Installed
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn btn--sm btn--ghost"
+                          onClick={() => {
+                            onQueryChange(rec.hf_repo);
+                            void onInspectRepo(rec.hf_repo);
+                          }}
+                          title={`Inspect ${rec.hf_repo}`}
+                        >
+                          <Search size={11} aria-hidden="true" /> Inspect
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </details>
       )}
 
       <form className="hf-controls" onSubmit={onSearchSubmit}>

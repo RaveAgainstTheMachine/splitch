@@ -14,6 +14,10 @@ from fastapi import APIRouter, HTTPException
 
 from backend.router.telemetry import ClusterState
 from backend.shared.model_capabilities import infer_model_capabilities, is_mmproj_filename
+from backend.shared.model_recommender import (
+    NodeModelRecommendations,
+    recommend_models_for_node,
+)
 from backend.shared.models import (
     AliasConfig,
     DownloadJob,
@@ -740,6 +744,21 @@ def build_models_router(cluster: ClusterState, data_dir: Path) -> APIRouter:
             tags=curated_tags[:8],
             files=files,
         )
+
+    @router.get("/models/recommendations", response_model=list[NodeModelRecommendations])
+    async def get_model_recommendations(
+        node_id: str | None = None,
+    ) -> list[NodeModelRecommendations]:
+        if node_id:
+            node = cluster.nodes.get(node_id)
+            if node is None:
+                raise HTTPException(status_code=404, detail=f"Node '{node_id}' not found")
+            return [recommend_models_for_node(node)]
+        nodes = sorted(
+            (n for n in cluster.nodes.values() if n.online),
+            key=lambda n: n.node_id,
+        )
+        return [recommend_models_for_node(n) for n in nodes]
 
     @router.get("/models/inventory", response_model=list[NodeModelInventory])
     async def get_inventory(refresh: bool = False) -> list[NodeModelInventory]:

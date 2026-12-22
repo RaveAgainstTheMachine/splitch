@@ -3,6 +3,19 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.70.0] - 2026-12-22
+
+### Engines & Hardware (P4.3): AMD ROCm 6/7 + iGPU Discovery, Hardware Model Recommender & Colibri Engine Manager
+- **AMD ROCm 6/7 & Universal iGPU Support (`backend/shared/gpu_probe.py`, `backend/shared/engines.py`):**
+  - Added `parse_amd_smi_json()` for modern ROCm 6.x/7.x `amd-smi` JSON telemetry alongside `rocm-smi` and `/dev/kfd` detection.
+  - Added `_is_amd_igpu()` and Linux DRM `mem_info_gtt_total` / 50% shared-RAM unified VRAM budgeting for AMD APUs/iGPUs (Ryzen Raphael/Granite Ridge/Phoenix/Strix/780M/890M/8060S).
+  - Updated `select_llama_assets()` and `select_sd_assets()` to match `-hip-` release binaries for `rocm` while excluding `-hip-` from `cpu` fallback selection.
+- **Hardware-Aware Model & GGUF Recommender (`backend/shared/model_recommender.py`, `backend/router/models_api.py`, `dashboard/src/components/models/HfCatalogPane.tsx`):**
+  - Added `estimate_gguf_fit()` (4-tier fit estimator: `full_gpu`, `unified_memory`, `partial_offload`, `cpu_only`, `too_large`) and `recommend_models_for_node()` selecting optimal per-role (`fast`, `coder`, `heavy`, `vision`, `embed`) models and quants (including `MLX-8bit`/`MLX-4bit` on Apple Silicon).
+  - Added `GET /api/models/recommendations` and surfaced a collapsible **Recommended for Hardware** panel in the Models tab with fit-tier badges and 1-click Inspect.
+- **Managed Colibri Engine Manager (`backend/shared/colibri_manager.py`, `backend/agent/colibri_routes.py`, `backend/router/colibri_api.py`):**
+  - Added pinned loopback-only (`127.0.0.1:8088`) `ColibriSidecarManager` with non-blocking log-redirected process lifecycle, 4-tier `assess_colibri_fit()`, and router/agent routes (`GET /api/colibri/status`, `POST /api/colibri/nodes/{node_id}/start|stop`, `GET /api/colibri/nodes/{node_id}/fit`).
+
 ## [0.69.0] - 2026-12-22
 
 ### Cross-Model Second Opinion, Disagreement Synthesis & Executable Verification (P4.2)

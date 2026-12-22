@@ -301,6 +301,107 @@ def parse_rocm_json(raw_json: str) -> list[GpuDevice]:
     return gpus
 
 
+def parse_amd_smi_json(raw_json: str) -> list[GpuDevice]:
+    """Parse AMD ROCm 6.x/7.x `amd-smi metric --json` / `amd-smi static --json` output."""
+    if not raw_json:
+        return []
+    try:
+        data = json.loads(raw_json)
+    except ValueError:
+        return []
+    items = data.get("gpu_data") if isinstance(data, dict) else data
+    if not isinstance(items, list):
+        return []
+
+    def _num(val: Any) -> float:
+        if isinstance(val, (int, float)):
+            return float(val)
+        if isinstance(val, dict):
+            return _num(val.get("value"))
+        if isinstance(val, str):
+            m = re.search(r"[-+]?\d+(?:\.\d+)?", val)
+            return float(m.group(0)) if m else 0.0
+        return 0.0
+
+    gpus: list[GpuDevice] = []
+    for entry in items:
+        if not isinstance(entry, dict):
+            continue
+        asic = entry.get("asic") if isinstance(entry.get("asic"), dict) else {}
+        bus_obj = entry.get("bus") if isinstance(entry.get("bus"), dict) else {}
+        mem = entry.get("mem_usage") if isinstance(entry.get("mem_usage"), dict) else {}
+        vram = entry.get("vram") if isinstance(entry.get("vram"), dict) else {}
+        usage = entry.get("usage") if isinstance(entry.get("usage"), dict) else {}
+        temp_obj = entry.get("temperature") if isinstance(entry.get("temperature"), dict) else {}
+
+        name = str(
+            asic.get("market_name")
+            or entry.get("market_name")
+            or entry.get("product_name")
+            or f"AMD ROCm GPU {len(gpus)}"
+        )
+        bus_id = normalize_bus_id(
+            str(bus_obj.get("bdf") or entry.get("bdf") or entry.get("bus_id") or "")
+        )
+        total_mb = _num(mem.get("total_vram")) or _num(vram.get("size"))
+        used_mb = _num(mem.get("used_vram"))
+        free_mb = _num(mem.get("free_vram")) or max(0.0, total_mb - used_mb)
+        util = _num(usage.get("gfx_activity"))
+        temp_raw = temp_obj.get("edge") or temp_obj.get("hotspot") or temp_obj.get("junction")
+        temp_c = round(_num(temp_raw), 1) if temp_raw is not None else None
+        is_unified = _is_amd_igpu(name, total_mb)
+        if is_unified and total_mb <= 1024.0:
+            total_mb, used_mb, free_mb = _shared_igpu_vram_budget_mb()
+
+        gpus.append(
+            GpuDevice(
+                index=len(gpus),
+                vendor="amd",
+                name=name,
+                bus_id=bus_id,
+                vram_total_mb=round(total_mb, 1),
+                vram_used_mb=round(used_mb, 1),
+                vram_free_mb=round(max(0.0, free_mb), 1),
+                util_percent=round(util, 1),
+                temp_c=temp_c,
+                non_llm_vram_mb=0.0,
+                is_unified=is_unified,
+                backend_hint="rocm",
+            )
+        )
+    return gpus
+
+
+def _is_amd_igpu(name: str, dedicated_vram_mb: float = 0.0) -> bool:
+    """Return True if an AMD GPU name/VRAM signature indicates an integrated APU (shared RAM/GTT)."""
+    low = (name or "").lower()
+    if any(
+        tok in low
+        for tok in (
+            "raphael",
+            "granite ridge",
+            "phoenix",
+            "hawk point",
+            "strix",
+            "rembrandt",
+            "cezanne",
+            "renoir",
+            "radeon 680m",
+            "radeon 780m",
+            "radeon 880m",
+            "radeon 890m",
+            "radeon 8060s",
+            "vega 7",
+            "vega 8",
+            "apu",
+        )
+    ):
+        return True
+    if ("radeon graphics" in low or "amd radeon" in low) and 0.0 < dedicated_vram_mb <= 1024.0:
+        return True
+    return dedicated_vram_mb == 0.0 and "radeon rx" not in low and "instinct" not in low
+
+
 def _is_intel_igpu(name: str, dedicated_vram_mb: float = 0.0) -> bool:
     """Return True if an Intel GPU name/VRAM signature indicates an integrated GPU (shared RAM)."""
     low = name.lower()
@@ -553,6 +654,23 @@ def probe_linux_drm_sysfs(drm_root: Path | None = None) -> list[GpuDevice]:
         if vendor == "intel" and total_mb == 0.0:
             is_unified = True
             total_mb, used_mb, free_mb = _shared_igpu_vram_budget_mb()
+        elif vendor == "amd" and _is_amd_igpu(product_name, total_mb):
+            is_unified = True
+            gtt_total_raw = _read_txt(dev_dir / "mem_info_gtt_total")
+            gtt_used_raw = _read_txt(dev_dir / "mem_info_gtt_used")
+            if gtt_total_raw.isdigit() and int(gtt_total_raw) > 0:
+                gtt_total_mb = round(int(gtt_total_raw) / (1024 * 1024), 1)
+                gtt_used_mb = (
+                    round(int(gtt_used_raw) / (1024 * 1024), 1) if gtt_used_raw.isdigit() else 0.0
+                )
+                if gtt_total_mb > total_mb:
+                    total_mb = gtt_total_mb
+                    used_mb = min(gtt_total_mb, gtt_used_mb)
+                    free_mb = round(max(0.0, total_mb - used_mb), 1)
+                else:
+                    total_mb, used_mb, free_mb = _shared_igpu_vram_budget_mb()
+            else:
+                total_mb, used_mb, free_mb = _shared_igpu_vram_budget_mb()
 
         gpus.append(
             GpuDevice(
@@ -699,7 +817,7 @@ def recommend_backend_from_gpus(
     if sole == "nvidia":
         return "cuda"
     if sole == "amd":
-        if shutil.which("rocm-smi") or Path("/dev/kfd").exists():
+        if shutil.which("amd-smi") or shutil.which("rocm-smi") or Path("/dev/kfd").exists():
             return "rocm"
         return "vulkan"
     if sole == "apple":
@@ -799,6 +917,14 @@ async def _collect_nvidia_async(
 
 
 async def _collect_rocm_async() -> list[GpuDevice]:
+    if shutil.which("amd-smi"):
+        rc, out = await _run_async(
+            ["amd-smi", "metric", "--usage", "--mem-usage", "--temperature", "--json"]
+        )
+        if rc == 0:
+            parsed = parse_amd_smi_json(out)
+            if parsed:
+                return parsed
     if not shutil.which("rocm-smi"):
         return []
     rc, out = await _run_async(
@@ -1042,7 +1168,14 @@ def detect_gpus_sync() -> tuple[list[GpuDevice], str | None]:
             nv_gpus, _ = parse_nvidia_csv(csv_out)
 
     rocm_gpus: list[GpuDevice] = []
-    if shutil.which("rocm-smi"):
+    if shutil.which("amd-smi"):
+        rc_a, out_a = _run_sync(
+            ["amd-smi", "metric", "--usage", "--mem-usage", "--temperature", "--json"],
+            timeout=5.0,
+        )
+        if rc_a == 0:
+            rocm_gpus = parse_amd_smi_json(out_a)
+    if not rocm_gpus and shutil.which("rocm-smi"):
         rc_r, out_r = _run_sync(
             ["rocm-smi", "--showproductname", "--showbus", "--showmeminfo", "vram", "--showuse", "--showtemp", "--json"],
             timeout=5.0,
