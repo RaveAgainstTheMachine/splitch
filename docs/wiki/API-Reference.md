@@ -92,6 +92,7 @@ curl -X POST http://localhost:8080/api/nodes \
 | `GET` | `/api/chat/conversations/{conv_id}/messages` | List all messages in chronological order (includes compacted history). |
 | `DELETE` | `/api/chat/messages/{message_id}` | Trim/branch conversation from a message onward (auto-invalidates stale compaction). |
 | `POST` | `/api/chat/conversations/{conv_id}/fork` | Non-destructively fork a conversation up through `from_message_id` and clone its `.kv` snapshot via `/kv/fork` (`ForkConversationResponse`). |
+| `GET` | `/api/chat/tool-output/{output_id}` | Retrieve the uncompressed raw output of a semantically compressed tool call from the bounded ring buffer. |
 | `POST` | `/api/chat/conversations/{conv_id}/compact?keep_recent=4` | Manually compact older turns non-destructively with KV-snapshot boundary alignment (`CompactResponse`). |
 | `DELETE` | `/api/chat/conversations/{conv_id}/compact` | Clear compacted summary and restore full-history sending. |
 | `GET` | `/api/chat/conversations/{conv_id}/artifacts` | List persistent versioned artifacts (`plan`, `report`, `diagram`, `html`, `code`) for a conversation. |
@@ -366,6 +367,8 @@ Authenticated with `SPLITCH_AGENT_TOKEN` when configured:
 | `GET` | `/api/colibri/nodes/{node_id}/fit?params_b=8&quant=Q4_K_M` | 4-tier hardware fit estimate for running a model under Colibri on `node_id` (`ColibriFitReport`). |
 | `POST` | `/api/colibri/nodes/{node_id}/start` | Start the loopback-only (`127.0.0.1`) Colibri sidecar on `node_id` (`ColibriStartRequest`). |
 | `POST` | `/api/colibri/nodes/{node_id}/stop` | Gracefully stop the Colibri sidecar on `node_id`. |
+| `GET` | `/api/vault/status` | Report whether the opt-in Obsidian-compatible Markdown Knowledge Vault (`SPLITCH_VAULT_PATH`) is enabled and its note count. |
+| `GET` | `/api/vault/search?q=...&limit=10` | Search Markdown notes inside the configured Knowledge Vault (symlink-confined). |
 | `DELETE` | `/api/kv/nodes/{node_id}/entries/{key}` | Delete a specific saved KV-prefix snapshot on the target node. |
 | `POST` | `/api/kv/nodes/{node_id}/clear` | Clear all saved KV-prefix snapshots on the target node. |
 | `POST` | `/api/bench/run` | Run multi-node latency/throughput benchmark across aliases or nodes. |

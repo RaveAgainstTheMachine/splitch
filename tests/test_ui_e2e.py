@@ -1971,3 +1971,11 @@ async def test_ui_e2e_chat_fork_branch_workflow(tmp_path: Path) -> None:
         await eval_js(
             "document.querySelector('button[aria-label=\"Close Second Opinion\"]')?.click()"
         )
+
+        # Verify P4.4 HITL Screen Capture & Annotation modal opens & closes cleanly
+        await wait_until("Boolean(document.querySelector('button[data-action=\"capture-screen\"]'))")
+        await eval_js("document.querySelector('button[data-action=\"capture-screen\"]')?.click()")
+        await wait_until("Boolean(document.querySelector('dialog[data-testid=\"screen-capture-dialog\"][open]'))")
+        await eval_js(
+            "document.querySelector('button[aria-label=\"Close Screen Capture\"]')?.click()"
+        )

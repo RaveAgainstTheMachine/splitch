@@ -162,7 +162,76 @@ WORKSPACE_TOOLS_SCHEMA: list[dict[str, Any]] = [
     },
 ]
 
-APPROVAL_REQUIRED_TOOLS = {"write_file", "edit_file", "run_command"}
+APPROVAL_REQUIRED_TOOLS = {
+    "write_file",
+    "edit_file",
+    "run_command",
+    "vault_write",
+    "vault_add_todo",
+}
+
+VAULT_TOOLS_SCHEMA: list[dict[str, Any]] = [
+    {
+        "type": "function",
+        "function": {
+            "name": "vault_search",
+            "description": "Search notes in the configured Obsidian-compatible Markdown Knowledge Vault.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Search keywords"},
+                    "limit": {"type": "integer", "description": "Max results (default 10)"},
+                },
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "vault_read",
+            "description": "Read a Markdown note from the configured Knowledge Vault.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Relative note path (e.g. '20-Projects/Notes.md')"},
+                },
+                "required": ["path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "vault_write",
+            "description": "Create or update a Markdown note in the Knowledge Vault (approval-gated, secret-scrubbed).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Relative note path"},
+                    "content": {"type": "string", "description": "Full Markdown note content"},
+                    "overwrite": {"type": "boolean", "description": "Overwrite if exists (default true)"},
+                },
+                "required": ["path", "content"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "vault_add_todo",
+            "description": "Append a `- [ ] ...` checklist item to a Knowledge Vault note (approval-gated, secret-scrubbed).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Relative note path"},
+                    "item": {"type": "string", "description": "Todo item text"},
+                },
+                "required": ["path", "item"],
+            },
+        },
+    },
+]
 
 MCP_DISCOVERY_TOOLS_SCHEMA: list[dict[str, Any]] = [
     {

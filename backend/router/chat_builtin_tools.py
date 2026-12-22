@@ -266,6 +266,10 @@ async def execute_chat_tool_call(
             ws_key=norm_ws_key(active_conv.workspace_subpath),
             cluster=cluster,
         )
+    elif t_name in ("vault_search", "vault_read", "vault_write", "vault_add_todo"):
+        from backend.router.vault_kb import execute_vault_tool
+
+        outcome.ok, outcome.output = await execute_vault_tool(t_name, parsed_args)
     elif t_name in ("suggest_mcp", "suggest_skill"):
         try:
             outcome.ok, outcome.output = await execute_discovery_tool(

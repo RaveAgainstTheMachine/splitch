@@ -59,6 +59,8 @@ from backend.router.policy import (
 )
 from backend.router.swarm import SwarmManager
 from backend.router.telemetry import ClusterState
+from backend.router.vision_relay import run_vision_relay
+from backend.shared.log_compressor import compress_tool_output
 from backend.shared.models import (
     ChatMessageRecord,
     ChatSendRequest,
@@ -333,14 +335,8 @@ async def stream_chat_events(
                         )
                     return
 
-                if (
-                    _round == 0
-                    and (
-                        conv.model.strip() in ("auto", "splitch/auto", "")
-                        or effective_requested_model in ("auto", "splitch/auto", "vision", "")
-                    )
-                    and _request_has_images(req_body)
-                ):
+                vision_relay_info: dict[str, Any] | None = None
+                if _round == 0 and _request_has_images(req_body):
                     t_snap = decision.node.telemetry
                     target_obj = (
                         next(
@@ -355,18 +351,31 @@ async def stream_chat_events(
                         else None
                     )
                     if target_obj is not None and "vision" not in (target_obj.capabilities or []):
-                        yield _sse(
-                            "error",
-                            {
-                                "message": (
-                                    f"No vision-capable model is available "
-                                    f"('{decision.node.node_id}/{decision.target_model}' lacks "
-                                    f"vision/mmproj support). Download the matching mmproj-*.gguf "
-                                    f"into your models directory or select a multimodal model."
-                                )
-                            },
-                        )
-                        return
+                        relay = await run_vision_relay(cluster, openai_msgs)
+                        if relay is not None and relay.relayed:
+                            openai_msgs[:] = relay.rewritten_messages
+                            req_body["messages"] = openai_msgs
+                            turn_read_local = True
+                            vision_relay_info = {
+                                "vision_node": relay.vision_node,
+                                "vision_model": relay.vision_model,
+                                "duration_ms": relay.duration_ms,
+                                "preview": relay.description[:280],
+                            }
+                            yield _sse("vision_relay", vision_relay_info)
+                        else:
+                            yield _sse(
+                                "error",
+                                {
+                                    "message": (
+                                        f"No vision-capable model is available "
+                                        f"('{decision.node.node_id}/{decision.target_model}' lacks "
+                                        f"vision/mmproj support). Download the matching mmproj-*.gguf "
+                                        f"into your models directory or select a multimodal model."
+                                    )
+                                },
+                            )
+                            return
 
                 req_body["model"] = decision.target_model
                 is_llama_primary = (
@@ -486,6 +495,8 @@ async def stream_chat_events(
                     meta_payload["kv_affinity_hit"] = decision.kv_affinity_hit
                 if kv_restored_info:
                     meta_payload["kv_cache"] = kv_restored_info
+                if vision_relay_info:
+                    meta_payload["vision_relay"] = vision_relay_info
                 meta_payload["rules_audit"] = turn_rules_audit.model_copy(
                     update={
                         "blocked_count": blocked_count,
@@ -729,6 +740,8 @@ async def stream_chat_events(
             }
             if kv_restored_info:
                 assistant_meta["kv_cache"] = kv_restored_info
+            if vision_relay_info:
+                assistant_meta["vision_relay"] = vision_relay_info
             if decision.kv_affinity_hit:
                 assistant_meta["kv_affinity_hit"] = decision.kv_affinity_hit
             assistant_meta["rules_audit"] = turn_rules_audit.model_copy(
@@ -1069,6 +1082,19 @@ async def stream_chat_events(
                                 mem_store.touch_hits, [m.id for m in fresh_mems]
                             )
 
+                comp_meta: dict[str, Any] | None = None
+                if t_name in ("run_command", "grep_search", "read_file") and len(tool_output) > 6000:
+                    comp = compress_tool_output(tool_output, max_chars=6000, tool_name=t_name)
+                    if comp.compressed:
+                        tool_output = comp.text
+                        comp_meta = {
+                            "output_id": comp.output_id,
+                            "raw_chars": comp.raw_chars,
+                            "compressed_chars": comp.compressed_chars,
+                            "dropped_lines": comp.dropped_lines,
+                            "kept_error_lines": comp.kept_error_lines,
+                        }
+
                 tool_msg = ChatMessageRecord(
                     id=uuid.uuid4().hex[:12],
                     conversation_id=conv_id,
@@ -1078,6 +1104,7 @@ async def stream_chat_events(
                     tool_name=t_name,
                     meta={
                         "ok": tool_ok,
+                        **({"compression": comp_meta} if comp_meta else {}),
                         "diff": tool_diff,
                         "verification": tool_verification,
                         "sandbox": tool_sandbox,

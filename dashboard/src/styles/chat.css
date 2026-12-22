@@ -1886,3 +1886,35 @@ progress.ctx-bar--err {
   overflow-y: auto;
 }
 
+.screen-capture-dialog {
+  width: min(960px, 94vw);
+  max-height: 90vh;
+  padding: 0;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.45);
+}
+
+.screen-capture-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(2px);
+}
+
+.screen-capture__stage {
+  display: flex;
+  justify-content: center;
+  padding: 0.5rem;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.screen-capture__canvas {
+  max-width: 100%;
+  max-height: 62vh;
+  cursor: crosshair;
+  border-radius: 4px;
+}
+

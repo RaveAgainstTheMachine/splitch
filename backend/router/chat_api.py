@@ -512,6 +512,15 @@ def build_chat_router(
             raise HTTPException(status_code=404, detail="Message not found")
         return {"ok": True, "conversation_id": conv_id}
 
+    @router.get("/tool-output/{output_id}")
+    async def get_raw_tool_output(output_id: str) -> dict:
+        from backend.shared.log_compressor import default_raw_output_store
+
+        raw = default_raw_output_store.get(output_id.strip())
+        if raw is None:
+            raise HTTPException(status_code=404, detail="Raw tool output not found or evicted")
+        return {"ok": True, "output_id": output_id.strip(), "content": raw, "chars": len(raw)}
+
     @router.post("/conversations/{conv_id}/fork", response_model=ForkConversationResponse)
     async def fork_conversation(
         conv_id: str, req: ForkConversationRequest

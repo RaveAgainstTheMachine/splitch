@@ -1267,6 +1267,11 @@ async def prepare_chat_turn(
             "research, review, or multi-node execution, call `spawn_agent` to launch focused "
             "workers (default `readonly=true`) and `wait_agents` to collect their results."
         )
+    from backend.router.chat_tool_schemas import VAULT_TOOLS_SCHEMA
+    from backend.router.vault_kb import resolve_vault_root
+
+    if resolve_vault_root() is not None:
+        tools_payload.extend(VAULT_TOOLS_SCHEMA)
 
     static_sys_text = "\n\n".join(static_sys_parts)
     static_prefix_hash, static_prefix_tokens = compute_static_prefix_hash(

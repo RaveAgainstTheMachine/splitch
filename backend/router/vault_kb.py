@@ -1,0 +1,246 @@
+"""
+Obsidian-Compatible Markdown Knowledge Vault (`vault_search`, `vault_read`, `vault_write`, `vault_add_todo`).
+
+Security invariants:
+  - Strictly opt-in via `SPLITCH_VAULT_PATH` (or explicit `vault_root` parameter).
+  - Confined to `vault_root` via `Path.resolve().is_relative_to(...)` (blocks traversal & symlink escapes).
+  - Secret-scrub guard refuses writing raw API keys, tokens, or private keys (`bw://` pointers only).
+  - `vault_write` and `vault_add_todo` are in `APPROVAL_REQUIRED_TOOLS` (HITL approval gated).
+  - `vault_search` and `vault_read` are tainted under `is_turn_tainted` (`vault_*` prefix).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import re
+from pathlib import Path
+from typing import Any
+
+from fastapi import APIRouter, HTTPException, Query
+
+_SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("private_key", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")),
+    ("openai_or_anthropic_key", re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b")),
+    ("splitch_api_key", re.compile(r"\bsp_[A-Za-z0-9_-]{20,}\b")),
+    ("github_token", re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b")),
+    ("aws_access_key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
+    ("slack_token", re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{12,}\b")),
+)
+
+
+def resolve_vault_root(override: Path | None = None) -> Path | None:
+    if override is not None:
+        return override.expanduser().resolve()
+    raw = os.getenv("SPLITCH_VAULT_PATH", "").strip()
+    if not raw:
+        return None
+    p = Path(raw).expanduser()
+    return p.resolve() if p.exists() else p
+
+
+def find_secret_violations(text: str) -> list[str]:
+    """Detect raw secrets that must never be written into a Markdown knowledge vault."""
+    hits: list[str] = []
+    for label, pat in _SECRET_PATTERNS:
+        if pat.search(text or ""):
+            hits.append(label)
+    return hits
+
+
+def _safe_note_path(vault_root: Path, rel_path: str) -> Path:
+    cleaned = (rel_path or "").strip().lstrip("/\\")
+    if not cleaned or "\x00" in cleaned:
+        raise ValueError("Vault note path cannot be empty")
+    if not cleaned.lower().endswith(".md"):
+        cleaned = f"{cleaned}.md"
+    root_resolved = vault_root.resolve()
+    candidate = (root_resolved / cleaned).resolve()
+    if not candidate.is_relative_to(root_resolved):
+        raise ValueError(f"Path traversal blocked: '{rel_path}' escapes vault root")
+    return candidate
+
+
+def _iter_vault_notes(root_resolved: Path) -> list[Path]:
+    """Yield non-hidden Markdown notes strictly inside `root_resolved` (blocking symlink escapes)."""
+    notes: list[Path] = []
+    for md_file in sorted(root_resolved.rglob("*.md")):
+        if any(part.startswith(".") for part in md_file.relative_to(root_resolved).parts):
+            continue
+        try:
+            if not md_file.resolve().is_relative_to(root_resolved):
+                continue
+        except OSError:
+            continue
+        notes.append(md_file)
+    return notes
+
+
+def vault_search_sync(vault_root: Path, query: str, *, limit: int = 10) -> list[dict[str, Any]]:
+    """Search Markdown notes in `vault_root` by case-insensitive keyword/token scoring."""
+    if not vault_root.is_dir():
+        return []
+    terms = [t.lower() for t in re.findall(r"[a-zA-Z0-9_.-]+", query or "") if len(t) >= 2]
+    if not terms:
+        return []
+    root_resolved = vault_root.resolve()
+    scored: list[tuple[int, str, str]] = []
+    for md_file in _iter_vault_notes(root_resolved):
+        try:
+            text = md_file.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        low = text.lower()
+        rel = md_file.relative_to(root_resolved).as_posix()
+        rel_low = rel.lower()
+        score = 0
+        for term in terms:
+            if term in rel_low:
+                score += 5
+            hits = low.count(term)
+            if hits:
+                score += min(hits, 10)
+        if score <= 0:
+            continue
+        # Extract first matching line snippet
+        snippet = ""
+        for line in text.splitlines():
+            if any(t in line.lower() for t in terms):
+                snippet = line.strip()[:220]
+                break
+        scored.append((score, rel, snippet))
+
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    return [
+        {"path": rel, "score": sc, "snippet": snip}
+        for sc, rel, snip in scored[: max(1, min(limit, 50))]
+    ]
+
+
+def vault_read_sync(vault_root: Path, rel_path: str, *, max_chars: int = 24_000) -> str:
+    note_path = _safe_note_path(vault_root, rel_path)
+    if not note_path.is_file():
+        raise FileNotFoundError(f"Vault note '{rel_path}' not found")
+    text = note_path.read_text(encoding="utf-8", errors="replace")
+    if len(text) > max_chars:
+        return text[:max_chars] + f"\n... [truncated at {max_chars} chars]"
+    return text
+
+
+def vault_write_sync(vault_root: Path, rel_path: str, content: str, *, overwrite: bool = True) -> dict[str, Any]:
+    violations = find_secret_violations(content)
+    if violations:
+        raise ValueError(
+            f"Secret-scrub guard blocked vault write ({', '.join(violations)} detected). "
+            "Store secrets in Vaultwarden/SecretVault and reference them via `bw://` pointers."
+        )
+    note_path = _safe_note_path(vault_root, rel_path)
+    if note_path.exists() and not overwrite:
+        raise FileExistsError(f"Vault note '{rel_path}' already exists and overwrite=False")
+    note_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = note_path.with_suffix(".md.tmp")
+    tmp.write_text(content, encoding="utf-8")
+    tmp.replace(note_path)
+    rel = note_path.relative_to(vault_root.resolve()).as_posix()
+    return {"ok": True, "path": rel, "bytes": len(content.encode("utf-8"))}
+
+
+def vault_add_todo_sync(vault_root: Path, rel_path: str, item: str) -> dict[str, Any]:
+    clean_item = (item or "").strip()
+    if not clean_item:
+        raise ValueError("Todo item cannot be empty")
+    violations = find_secret_violations(clean_item)
+    if violations:
+        raise ValueError(
+            f"Secret-scrub guard blocked vault todo ({', '.join(violations)} detected)."
+        )
+    note_path = _safe_note_path(vault_root, rel_path)
+    note_path.parent.mkdir(parents=True, exist_ok=True)
+    existing = note_path.read_text(encoding="utf-8", errors="replace") if note_path.is_file() else ""
+    prefix = "" if not existing or existing.endswith("\n") else "\n"
+    line = f"- [ ] {clean_item}\n"
+    updated = f"{existing}{prefix}{line}"
+    tmp = note_path.with_suffix(".md.tmp")
+    tmp.write_text(updated, encoding="utf-8")
+    tmp.replace(note_path)
+    rel = note_path.relative_to(vault_root.resolve()).as_posix()
+    return {"ok": True, "path": rel, "added": clean_item}
+
+
+async def execute_vault_tool(
+    tool_name: str,
+    args: dict[str, Any],
+    *,
+    vault_root: Path | None = None,
+) -> tuple[bool, str]:
+    """Execute `vault_search`, `vault_read`, `vault_write`, or `vault_add_todo`."""
+    root = resolve_vault_root(vault_root)
+    if root is None:
+        return False, "Markdown Knowledge Vault is not configured (set SPLITCH_VAULT_PATH)."
+    try:
+        if tool_name == "vault_search":
+            hits = await asyncio.to_thread(
+                vault_search_sync,
+                root,
+                str(args.get("query") or ""),
+                limit=int(args.get("limit") or 10),
+            )
+            if not hits:
+                return True, "No matching vault notes found."
+            lines = [f"- `{h['path']}` (score={h['score']}): {h['snippet']}" for h in hits]
+            return True, "\n".join(lines)
+        if tool_name == "vault_read":
+            text = await asyncio.to_thread(vault_read_sync, root, str(args.get("path") or ""))
+            return True, text
+        if tool_name == "vault_write":
+            res = await asyncio.to_thread(
+                vault_write_sync,
+                root,
+                str(args.get("path") or ""),
+                str(args.get("content") or ""),
+                overwrite=bool(args.get("overwrite", True)),
+            )
+            return True, f"Wrote vault note `{res['path']}` ({res['bytes']} bytes)."
+        if tool_name == "vault_add_todo":
+            res = await asyncio.to_thread(
+                vault_add_todo_sync,
+                root,
+                str(args.get("path") or ""),
+                str(args.get("item") or ""),
+            )
+            return True, f"Added todo to `{res['path']}`: - [ ] {res['added']}"
+        return False, f"Unknown vault tool: {tool_name}"
+    except (ValueError, FileNotFoundError, FileExistsError, OSError) as exc:
+        return False, str(exc)
+
+
+def build_vault_kb_router(vault_root: Path | None = None) -> APIRouter:
+    """Router control-plane endpoints for inspecting the optional Markdown Knowledge Vault."""
+    router = APIRouter(prefix="/api/vault", tags=["vault"])
+
+    @router.get("/status")
+    async def vault_status() -> dict[str, Any]:
+        root = resolve_vault_root(vault_root)
+        if root is None or not root.is_dir():
+            return {"enabled": False, "path": str(root) if root else "", "note_count": 0}
+
+        def _count() -> int:
+            return len(_iter_vault_notes(root.resolve()))
+
+        count = await asyncio.to_thread(_count)
+        return {"enabled": True, "path": str(root), "note_count": count}
+
+    @router.get("/search")
+    async def vault_search_endpoint(
+        q: str = Query(..., min_length=1, max_length=256),
+        limit: int = Query(default=10, ge=1, le=50),
+    ) -> list[dict[str, Any]]:
+        root = resolve_vault_root(vault_root)
+        if root is None or not root.is_dir():
+            raise HTTPException(
+                status_code=404,
+                detail="Markdown Knowledge Vault is not configured (set SPLITCH_VAULT_PATH)",
+            )
+        return await asyncio.to_thread(vault_search_sync, root, q, limit=limit)
+
+    return router

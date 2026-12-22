@@ -3,6 +3,7 @@ import type React from "react";
 import {
   AlertTriangle,
   AtSign,
+  Camera,
   Globe,
   ImagePlus,
   ShieldAlert,
@@ -20,6 +21,7 @@ import type {
   SwarmAgentRecord
 } from "../../types";
 import { ComposerPopover, type ComposerPopoverItem } from "./ComposerPopover";
+import { ScreenCaptureModal } from "./ScreenCaptureModal";
 import { type DraftChatConfig, fmtTokenCompact } from "./chatHelpers";
 
 export interface SamplingConfig {
@@ -126,6 +128,7 @@ export function ChatComposer({
   stopGeneration
 }: ChatComposerProps) {
   const [samplingOpen, setSamplingOpen] = useState(false);
+  const [captureOpen, setCaptureOpen] = useState(false);
   const [caretPos, setCaretPos] = useState(0);
   const [selectedIdx, setSelectedIdx] = useState(0);
   const [dismissedKey, setDismissedKey] = useState<string | null>(null);
@@ -567,6 +570,17 @@ export function ChatComposer({
               <ImagePlus size={13} aria-hidden="true" />
               Image
             </button>
+            <button
+              type="button"
+              className="btn btn--sm composer-chip"
+              data-action="capture-screen"
+              disabled={streaming}
+              onClick={() => setCaptureOpen(true)}
+              title="Capture and annotate screen/window for visual context"
+            >
+              <Camera size={13} aria-hidden="true" />
+              Capture
+            </button>
 
             <button
               type="button"
@@ -887,6 +901,15 @@ export function ChatComposer({
           </div>
         </div>
       </form>
+      {captureOpen && (
+        <ScreenCaptureModal
+          open={captureOpen}
+          onClose={() => setCaptureOpen(false)}
+          onAttachImage={(dataUrl) =>
+            setAttachedImages((prev) => (prev.length < 4 ? [...prev, dataUrl] : prev))
+          }
+        />
+      )}
       <p className="chat-disclaimer">
         Splitch is AI and can make mistakes — including in text, code, images and video. Check important output.
       </p>

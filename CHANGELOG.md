@@ -3,6 +3,20 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.71.0] - 2026-12-22
+
+### Agent & Context Features (P4.4): Vision Relay MVP, Semantic Log Compression, Markdown Knowledge Vault & HITL Screen Capture
+- **Automatic Vision Relay MVP (`backend/router/vision_relay.py`, `backend/router/chat_stream_runner.py`):**
+  - When a chat turn includes images and the selected target model is text-only, automatically relays the image(s) through the cluster's `vision` alias (or any online vision-capable model) under a `GpuSlotLease`, injects an inspectable `[Vision Context — Untrusted Image Observation]` block (keeping `turn_read_local = True` taint under P0 #2), and emits a `vision_relay` SSE event.
+- **Semantic Context & Log Compression (`backend/shared/log_compressor.py`, `backend/router/chat_stream_runner.py`, `backend/router/chat_api.py`):**
+  - Automatically prunes noisy boilerplate lines from oversized `run_command`/`grep_search`/`read_file` outputs while preserving 100% of error, traceback, `FAILED`, `AssertionError`, and warning lines.
+  - Preserves full raw outputs in a bounded ring buffer (`RawOutputStore`) retrievable via `GET /api/chat/tool-output/{output_id}`.
+- **Obsidian-Compatible Markdown Knowledge Vault (`backend/router/vault_kb.py`, `backend/router/chat_tool_schemas.py`, `backend/router/chat_builtin_tools.py`, `backend/router/chat_context.py`, `backend/router/app.py`):**
+  - Added strictly opt-in (`SPLITCH_VAULT_PATH`) scoped tools: `vault_search`, `vault_read` (tainted under `is_turn_tainted`), `vault_write`, and `vault_add_todo` (HITL approval-gated in `APPROVAL_REQUIRED_TOOLS` + secret-scrub guard blocking raw API keys/tokens/private keys + symlink/traversal confinement).
+  - Added `GET /api/vault/status` and `GET /api/vault/search?q=...` inspection endpoints.
+- **Zero-Friction HITL Screen Capture & Micro-Annotation (`dashboard/src/components/chat/ScreenCaptureModal.tsx`, `dashboard/src/components/chat/ChatComposer.tsx`, `dashboard/src/styles/chat.css`):**
+  - Added an explicit opt-in **Capture** button in the chat composer using browser-native `navigator.mediaDevices.getDisplayMedia()` with inline **Box**, **Arrow**, **Redact**, and **Undo** canvas annotation tools before attaching rasterized PNGs directly to chat.
+
 ## [0.70.0] - 2026-12-22
 
 ### Engines & Hardware (P4.3): AMD ROCm 6/7 + iGPU Discovery, Hardware Model Recommender & Colibri Engine Manager

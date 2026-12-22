@@ -100,6 +100,7 @@ from backend.router.settings_api import build_settings_router
 from backend.router.skills_api import build_skills_router
 from backend.router.strata_api import build_strata_router
 from backend.router.telemetry import VERSION, ClusterState
+from backend.router.vault_kb import build_vault_kb_router
 from backend.router.workspace_api import build_workspace_router
 from backend.shared.bench import (
     BenchReport,
@@ -551,6 +552,7 @@ app.include_router(build_strata_router(cluster))
 app.include_router(build_colibri_router(cluster))
 app.include_router(build_kv_router(cluster))
 app.include_router(build_review_router(cluster))
+app.include_router(build_vault_kb_router())
 app.include_router(build_skills_router(cluster, SKILLS_DIR))
 app.include_router(build_mcp_router(cluster, DATA_DIR, MCP_SCRIPTS_DIR))
 app.include_router(
