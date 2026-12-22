@@ -441,7 +441,10 @@ async def _chromium_session(tmp_path: Path):
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error"))
     srv_task = asyncio.create_task(server.serve())
 
-    async with httpx.AsyncClient(timeout=3.0) as client:
+    async with httpx.AsyncClient(
+        timeout=5.0,
+        limits=httpx.Limits(max_keepalive_connections=0),
+    ) as client:
         for _ in range(40):
             try:
                 r = await client.get(f"http://127.0.0.1:{port}/api/status")

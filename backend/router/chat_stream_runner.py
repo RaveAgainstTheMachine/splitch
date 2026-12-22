@@ -81,36 +81,41 @@ def _select_kv_slot(
     when an existing slot must be paged out, or None when reusing the same conversation's slot or a free slot.
     """
     slots_total = max(1, int(getattr(getattr(node, "telemetry", None), "kv_slots_total", 1) or 1))
-    slot_map: dict[str, dict[int, tuple[str, str, float]]] = (
+    slot_map: dict[str, dict[int, tuple[str, str, int]]] = (
         getattr(cluster, "_kv_slot_map", None) or {}
     )
     cluster._kv_slot_map = slot_map
     node_slots = slot_map.setdefault(node.node_id, {})
+
+    def _next_seq() -> int:
+        seq = int(getattr(cluster, "_kv_slot_seq", 0)) + 1
+        cluster._kv_slot_seq = seq
+        return seq
 
     kv_map: dict[str, tuple[str, str]] | None = getattr(cluster, "_last_kv_conv_by_node", None)
     if slots_total == 1 and kv_map and node.node_id in kv_map:
         legacy_cid, legacy_mid = kv_map[node.node_id]
         cur = node_slots.get(0)
         if cur is None or cur[0] != legacy_cid or cur[1] != legacy_mid:
-            node_slots[0] = (legacy_cid, legacy_mid, time.time())
+            node_slots[0] = (legacy_cid, legacy_mid, _next_seq())
 
     # 1. Reuse existing warm slot if this conversation is already resident on this node
-    for sid, (cid, mid, _ts) in list(node_slots.items()):
+    for sid, (cid, mid, _seq) in list(node_slots.items()):
         if sid < slots_total and cid == conv_id and mid == target_model:
-            node_slots[sid] = (conv_id, target_model, time.time())
+            node_slots[sid] = (conv_id, target_model, _next_seq())
             return sid, (cid, mid)
 
     # 2. Pick an unused slot if capacity remains
     for sid in range(slots_total):
         if sid not in node_slots:
-            node_slots[sid] = (conv_id, target_model, time.time())
+            node_slots[sid] = (conv_id, target_model, _next_seq())
             return sid, None
 
     # 3. Evict LRU slot
     valid_sids = [sid for sid in node_slots if sid < slots_total]
     lru_sid = min(valid_sids, key=lambda sid: node_slots[sid][2]) if valid_sids else 0
     prev_cid, prev_mid, _ = node_slots[lru_sid]
-    node_slots[lru_sid] = (conv_id, target_model, time.time())
+    node_slots[lru_sid] = (conv_id, target_model, _next_seq())
     return lru_sid, (prev_cid, prev_mid)
 
 
