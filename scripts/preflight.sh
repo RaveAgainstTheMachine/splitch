@@ -6,6 +6,7 @@
 # --quick skips the full dashboard vite build and headless Chromium UI E2E test.
 
 set -eu
+export PYTHONUTF8=1
 
 QUICK=0
 for arg in "$@"; do

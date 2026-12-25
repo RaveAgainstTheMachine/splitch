@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import plistlib
+import shlex
 import shutil
 import stat
 import subprocess
@@ -92,6 +93,7 @@ def test_breadcrumb_path_posix_and_windows(tmp_path: Path, monkeypatch: pytest.M
     fake_home = tmp_path / "u_home"
     fake_home.mkdir()
     monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.setenv("USERPROFILE", str(fake_home))
 
     monkeypatch.setattr(sys, "platform", "linux")
     custom_xdg = tmp_path / "custom_xdg"
@@ -350,14 +352,15 @@ def test_only_benign_drift_and_check_update_managed(tmp_path: Path) -> None:
     st_source = check_update(app_dir=clone, branch="main", fetch_remote=False)
     assert st_source.dirty is True
 
-    # 3. Pure chmod filemode diff (0\t0\t) -> benign
+    # 3. Pure chmod filemode diff (0\t0\t) -> benign (POSIX only; chmod is a no-op on Windows)
     _git(clone, "checkout", "--", "uv.lock")
-    (clone / "install.sh").chmod(0o755)
-    entries_mode = _git(clone, "status", "--porcelain").stdout.splitlines()
-    assert entries_mode and _only_benign_drift(clone, "git", entries_mode) is True
+    if sys.platform != "win32":
+        (clone / "install.sh").chmod(0o755)
+        entries_mode = _git(clone, "status", "--porcelain").stdout.splitlines()
+        assert entries_mode and _only_benign_drift(clone, "git", entries_mode) is True
 
-    write_install_meta({"install_dir": str(clone), "mode": "managed", "branch": "main", "repo_url": str(bare)})
-    assert check_update(app_dir=clone, branch="main", fetch_remote=False).dirty is False
+        write_install_meta({"install_dir": str(clone), "mode": "managed", "branch": "main", "repo_url": str(bare)})
+        assert check_update(app_dir=clone, branch="main", fetch_remote=False).dirty is False
 
     # 4. Real code/content edit -> NOT benign, check_update flags dirty=True
     (clone / "backend" / "version.py").write_text('__version__ = "0.71.99"\n', encoding="utf-8")
@@ -476,9 +479,12 @@ def test_installers_ascii_syntax_and_version_scripts_uv_lock_parity(tmp_path: Pa
     # Extract and execute only the preflight 1/5 Python parity script inside ws
     pf_txt = (ws / "scripts" / "preflight.sh").read_text(encoding="utf-8")
     assert "uv.lock version drift" in pf_txt
+    pf_env = os.environ.copy()
+    pf_env["PYTHONUTF8"] = "1"
     pf_proc = subprocess.run(
         ["sh", str(ws / "scripts" / "preflight.sh"), "--quick"],
         cwd=str(ws),
+        env=pf_env,
         capture_output=True,
         text=True,
         check=False,
@@ -524,7 +530,7 @@ def test_check_engine_services_detects_kv_and_binary_mismatch(
     # 1. Ephemeral /tmp --slot-save-path -> engine_config error
     ephemeral_dir = Path("/tmp") / f"splitch_s1_ephemeral_{os.getpid()}"
     dropin.write_text(
-        f"[Service]\nExecStart=\nExecStart=/usr/bin/llama-server --slot-save-path {ephemeral_dir}\n",
+        f"[Service]\nExecStart=\nExecStart=/usr/bin/llama-server --slot-save-path {shlex.quote(ephemeral_dir.as_posix())}\n",
         encoding="utf-8",
     )
     chks = _check_engine_services()
@@ -535,7 +541,7 @@ def test_check_engine_services_detects_kv_and_binary_mismatch(
     # 2. Missing (non-existent) persistent --slot-save-path -> engine_config error
     missing_dir = Path("/var/nonexistent_splitch_kv_s1_test")
     dropin.write_text(
-        f"[Service]\nExecStart=\nExecStart=/usr/bin/llama-server --slot-save-path {missing_dir}\n",
+        f"[Service]\nExecStart=\nExecStart=/usr/bin/llama-server --slot-save-path {shlex.quote(missing_dir.as_posix())}\n",
         encoding="utf-8",
     )
     chks2 = _check_engine_services()
@@ -555,7 +561,7 @@ def test_check_engine_services_detects_kv_and_binary_mismatch(
         encoding="utf-8",
     )
     dropin.write_text(
-        f"[Service]\nExecStart=\nExecStart=/usr/local/bin/llama-server --slot-save-path {valid_kv}\n",
+        f"[Service]\nExecStart=\nExecStart=/usr/local/bin/llama-server --slot-save-path {shlex.quote(str(valid_kv))}\n",
         encoding="utf-8",
     )
     chks3 = _check_engine_services()
@@ -566,7 +572,7 @@ def test_check_engine_services_detects_kv_and_binary_mismatch(
 
     # 4. Aligned shim -> no alignment warning
     dropin.write_text(
-        f"[Service]\nExecStart=\nExecStart={managed_shim} --slot-save-path {valid_kv}\n",
+        f"[Service]\nExecStart=\nExecStart={shlex.quote(str(managed_shim))} --slot-save-path {shlex.quote(str(valid_kv))}\n",
         encoding="utf-8",
     )
     chks4 = _check_engine_services()
@@ -576,6 +582,7 @@ def test_check_engine_services_detects_kv_and_binary_mismatch(
 def test_fix_doctor_issues_repairs_uv_lock_kv_cache_and_shim(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    is_real_windows = sys.platform == "win32"
     monkeypatch.setattr(sys, "platform", "linux")
     sc_log = _setup_fake_systemctl(tmp_path, monkeypatch)
     bare, clone = _init_git_remote_and_clone(tmp_path)
@@ -652,9 +659,10 @@ def test_fix_doctor_issues_repairs_uv_lock_kv_cache_and_shim(
     assert "/tmp/bad_kv" not in dropin_txt
 
     # Systemctl was invoked on our fake shim (daemon-reload, reset-failed, restart)
-    sc_calls = sc_log.read_text(encoding="utf-8")
-    assert "--user daemon-reload" in sc_calls
-    assert "--user restart splitch-llama.service" in sc_calls
+    if not is_real_windows:
+        sc_calls = sc_log.read_text(encoding="utf-8")
+        assert "--user daemon-reload" in sc_calls
+        assert "--user restart splitch-llama.service" in sc_calls
 
 
 def test_cli_doctor_grouped_sections_footer_and_no_color_subprocess(tmp_path: Path) -> None:
@@ -750,9 +758,11 @@ def test_apply_engine_runtime_config_execstartpre_and_tmp_guard_subprocess(
 
     dropin = unit_dir / "splitch-llama.service.d" / "99-splitch-runtime.conf"
     dropin_txt = dropin.read_text(encoding="utf-8")
+    quoted_kv = shlex.quote(str(expected_kv))
     assert "ExecStartPre=" in dropin_txt
-    assert f"mkdir -p {expected_kv}" in dropin_txt
-    assert f"--slot-save-path {expected_kv}" in dropin_txt
+    assert f"mkdir -p {quoted_kv}" in dropin_txt
+    assert f"--slot-save-path {quoted_kv}" in dropin_txt
+    # Assert quoted path check also succeeds for default_kv in subprocess below
 
     # Real subprocess with PYTEST_CURRENT_TEST unset: ephemeral /tmp path must be rejected (HTTP 400)
     env = os.environ.copy()

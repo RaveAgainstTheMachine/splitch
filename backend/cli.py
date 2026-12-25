@@ -1006,7 +1006,20 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         print(json.dumps(report.model_dump(mode="json"), indent=2))
         return 0 if report.ok else 1
 
-    icons = {"ok": "✓", "warn": "▲", "error": "✗", "info": "·"}
+    enc = getattr(sys.stdout, "encoding", None) or "ascii"
+    try:
+        "─·✓▲✗".encode(enc)
+        unicode_ok = True
+    except (UnicodeEncodeError, LookupError):
+        unicode_ok = False
+    if unicode_ok:
+        icons = {"ok": "✓", "warn": "▲", "error": "✗", "info": "·"}
+        rule = "─" * 64
+        sep = " · "
+    else:
+        icons = {"ok": "[ok]", "warn": "[!]", "error": "[ERR]", "info": "[i]"}
+        rule = "-" * 64
+        sep = " | "
     colors = {"ok": "1;32", "warn": "1;33", "error": "1;31", "info": "90"}
     use_color = (
         sys.stdout.isatty()
@@ -1029,8 +1042,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     grouped_names = {n for _, ns in groups for n in ns}
     by_name = {c.name: c for c in report.checks}
 
-    rule = "─" * 64
-    print(_c("1;35", f"Splitch v{report.version}") + _c("90", f"  ·  Environment Doctor  ·  {report.platform}/{report.arch}"))
+    print(_c("1;35", f"Splitch v{report.version}") + _c("90", f"{sep}Environment Doctor{sep}{report.platform}/{report.arch}"))
     print(_c("90", rule))
     print(f"  {_c('90', 'App dir  ')} {report.app_dir} {_c('90', f'({report.install_mode})')}")
     print(f"  {_c('90', 'Data root')} {report.data_root}")
@@ -1074,7 +1086,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     ]
     if n_info:
         parts.append(_c("90", f"{n_info} info"))
-    print("  " + _c("90", " · ").join(parts))
+    print("  " + _c("90", sep).join(parts))
     if n_warn or n_err:
         print(_c("90", "  Tip: run `splitch doctor --fix` to apply safe automated repairs."))
     return 0 if report.ok else 1

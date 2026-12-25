@@ -1698,9 +1698,9 @@ def fix_doctor_issues(
             actions.append(f"Media engine (sd.cpp) install failed: {sd_res.error}")
 
     # 1. Restore benign dirty uv.lock / filemode drift inside managed checkouts
-    git_bin = shutil.which("git")
+    git_bin = shutil.which("git") or "git"
     meta = read_install_meta()
-    if git_bin and (resolved / ".git").is_dir() and str(meta.get("mode") or "") == "managed":
+    if (resolved / ".git").is_dir() and str(meta.get("mode") or "") == "managed":
         dirty_now = _dirty_entries(resolved, git_bin)
         if dirty_now and _only_benign_drift(resolved, git_bin, dirty_now):
             restored = _restore_benign_drift(resolved, git_bin, dirty_now)
