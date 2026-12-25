@@ -717,7 +717,7 @@ def test_agent_endpoints_enforce_workspace_acl(tmp_path: Path, monkeypatch) -> N
     assert tc.get("/workspace/files", params={"subpath": "ws_ro"}, headers=auth).status_code == 200
     r_ro_file = tc.get("/workspace/file", params={"subpath": "ws_ro", "path": "README.md"}, headers=auth)
     assert r_ro_file.status_code == 200
-    assert r_ro_file.json()["content"] == "# Demo\n"
+    assert r_ro_file.json()["content"].replace("\r\n", "\n") == "# Demo\n"
 
     # 2) POST /workspace/agents-md (requires read-write)
     assert (
