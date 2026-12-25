@@ -246,7 +246,8 @@ sh -n install.sh
 sh -n scripts/preflight.sh
 sh -n scripts/bump-version.sh
 sh -n scripts/sync-wiki.sh
-echo "  ✓ install.sh, scripts/preflight.sh, scripts/bump-version.sh, and scripts/sync-wiki.sh syntax valid"
+sh -n scripts/check-release-gate.sh
+echo "  ✓ install.sh, scripts/preflight.sh, scripts/bump-version.sh, scripts/sync-wiki.sh, and scripts/check-release-gate.sh syntax valid"
 python3 - <<'PY'
 # install.ps1 must stay BOM-free and pure ASCII: Windows PowerShell 5.1's
 # parser does not treat a UTF-8 BOM (U+FEFF) as whitespace, so a BOM glues to

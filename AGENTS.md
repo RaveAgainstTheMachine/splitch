@@ -14,7 +14,7 @@ Before committing, opening a PR, or deploying code changes, run the workspace pr
 
 **`dev`-First CI Gate:** Always push release/feature commits to `dev` first and wait for all 4 GitHub Actions runners (`Linux`, `Headless Chromium`, `macos-latest`, `windows-latest`) to pass green (`gh run watch`) **before** fast-forward merging to `main`, tagging `vX.Y.Z`, or deploying to cluster nodes.
 
-**Autonomous Release Pipeline (Pre-`1.0` Only):** While pre-`1.0` (`v0.x.y`) for fast iteration, execute the full release lifecycle without stopping to ask for confirmation: once `./scripts/preflight.sh` passes, auto-commit and push to `origin dev` + `github dev`, watch CI to green, then auto-FF-merge `dev` → `main`, tag `v0.X.Y`, push `main` + tag to both remotes, switch back to `dev`, and sync docs + Obsidian vault. Starting at `v1.0.0`, stop auto-merging to `main`: push and accumulate changes on `dev` until an intentional release cut justifies fast-forwarding `main`.
+**Autonomous Release Pipeline (Pre-`1.0`, Non-Sensitive Paths Only):** While pre-`1.0` (`v0.x.y`) for fast iteration, execute the full release lifecycle without stopping to ask for confirmation **only when `./scripts/check-release-gate.sh main` passes**: once `./scripts/preflight.sh` passes, auto-commit and push to `origin dev` + `github dev`, watch CI to green, run `./scripts/check-release-gate.sh main`, then auto-FF-merge `dev` → `main`, tag `v0.X.Y`, push `main` + tag to both remotes, switch back to `dev`, and sync docs + Obsidian vault. **Human / Cross-Family Stop:** Changes to auth, approvals, sandbox, updater, installer, secrets, vault, workspace ACLs, or outbound data **wait on `dev`** for human or cross-family review (`Reviewed-By:` trailer) — no auto-merge. Starting at `v1.0.0`, stop auto-merging to `main` altogether.
 
 `scripts/preflight.sh` enforces:
 1. **Public-Repo Zero-Leak & Strict SemVer 2.0.0 Gate:** Scans all tracked files (`git ls-files`) for personal LAN IPs, private usernames, local mount paths, and secret tokens, asserts strict SemVer parity across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json`, and **enforces SemVer progression** against the latest `vX.Y.Z` git tag (`feat:` → `MINOR` bump, `fix:`/code changes → `PATCH` bump). Use `./scripts/bump-version.sh patch|minor|major` to bump all manifests atomically.
@@ -28,7 +28,7 @@ Before committing, opening a PR, or deploying code changes, run the workspace pr
 ## 2. Architecture & Cross-Boundary Schema Invariants
 
 - **Producer -> Router -> Frontend Parity:**
-  - Shared Pydantic models live in `backend/shared/models.py`.
+  - Shared Pydantic models live in `backend/shared/models/`.
   - Frontend TypeScript interfaces live in `dashboard/src/types.ts`.
   - Whenever a serialized field is added or modified on a backend response model, update `dashboard/src/types.ts` and verify all 3 layers (`backend/agent` -> `backend/router` -> `dashboard/src`).
 - **Non-Blocking Hot Paths:**
@@ -45,9 +45,13 @@ Before committing, opening a PR, or deploying code changes, run the workspace pr
 - **Browser Support:** Allow Newly Available web platform features (`<dialog closedby="any">`, Popover API, `<input type="checkbox" switch>`, CSS `light-dark()`, CSS Grid Subgrid, container scroll-state queries) with the progressive-enhancement polyfills bundled in `dashboard/src/main.tsx`.
 - **UI/UX Consistency Contract (`dashboard/DESIGN_SYSTEM.md`):** All dashboard components must use CSS tokens (`var(--...)`), follow the zero-pill (`4px–8px`) and `1.75rem`/`2rem` control-height rhythm, use `table-layout: fixed` + `truncateMiddle()` / `.code-truncate` so action buttons never clip or horizontally scroll at `1280px`, and keep layout styles in `dashboard/src/styles/*.css` rather than ad-hoc JSX `style={{ ... }}`.
 
-## 4. Independent Verification & Anti-Mock Policy
+## 4. Independent Verification, Security Invariants & Anti-Mock Policy
 
-- **Role-Split Verification:** The agent implementing a feature or fix must **not** be the sole author of its acceptance tests. Invoke an independent verifier subagent (`invoke_subagent`) given only the specification/requirements and the code diff to write adversarial & edge-case tests and verify at least one failure-injection check (deliberately break an invariant and confirm the test fails).
+- **Security Invariants:** Read [SECURITY-INVARIANTS.md](docs/SECURITY-INVARIANTS.md) before changing any feature that touches files, secrets, tools, auth, approvals, vault, updater/installer, or outbound requests.
+- **Human / Cross-Family Stop (`scripts/check-release-gate.sh` enforced):** Changes to auth, approvals, sandbox, updater, installer, secrets, vault, workspace ACLs, or outbound data wait on `dev` for human or cross-family review (`Reviewed-By:` trailer). Never auto-merge sensitive changes to `main`.
+- **Spec-First Independent Verification:** The agent implementing a feature or fix must **not** be the sole author of its acceptance tests. Invoke an independent verifier subagent (`invoke_subagent`) given **only the specification and public signatures/schemas first** to write acceptance tests before seeing the diff; then let the verifier inspect the diff for adversarial edge cases and verify at least one failure-injection check (deliberately break an invariant and confirm the test fails). Record `Verified-By:` in commit/PR metadata.
+- **Splitch Is Not an External Boundary:** Tests of router → agent calls must run against the real `backend.agent.main:app` (via `httpx.ASGITransport` or a real loopback `uvicorn` process). Never hand-write a fake of our own routes. Loopback stubs are for external binaries/services only (`llama-server`, Ollama, Hugging Face, external MCP servers).
+- **Claims Need Tests:** Every security or reliability claim in `CHANGELOG.md` must name the test file (e.g., `tests/test_vault_security.py`) that enforces it.
 - **Mandatory Coverage Contract (No Blind Spots):**
   - **Every New/Modified Route:** Every added or changed HTTP/WebSocket endpoint must have a direct test (never skip lifecycle routes like `/install`, `/pull-weights`, `/start`, or `/stop`).
   - **Background Task Execution:** Any endpoint that spawns `asyncio.create_task(...)` must be awaited/polled in tests until terminal state, asserting zero unhandled task exceptions.
