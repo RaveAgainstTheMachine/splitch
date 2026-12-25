@@ -1191,9 +1191,22 @@ def _touch_tray_restart_stamp() -> None:
 def _restart_active_services() -> list[str]:
     restarted: list[str] = []
     agent_restarted = False
-    # Signal any running tray process across Linux/macOS/Windows BEFORE restarting systemd/launchd
-    # services so even if restarting the current process tears down our cgroup, the tray reloads.
-    if not os.getenv("PYTEST_CURRENT_TEST"):
+    tray_restarted = False
+
+    # On macOS, check first if a managed LaunchAgent owns the tray so we kickstart it cleanly
+    # (fresh PID in Aqua session) instead of racing with tray_restart.ts / os.execv().
+    darwin_tray_label: str | None = None
+    if sys.platform == "darwin" and shutil.which("launchctl"):
+        uid = os.getuid()
+        for tlabel in ("com.splitch.tray", "ai.splitch.tray"):
+            rc_t, _, _ = _run(["launchctl", "print", f"gui/{uid}/{tlabel}"], timeout=4.0)
+            if rc_t == 0:
+                darwin_tray_label = tlabel
+                break
+
+    # Signal any running tray process across Linux/Windows (or unmanaged macOS tray) BEFORE
+    # restarting services so even if restarting our process tears down our cgroup, tray reloads.
+    if not os.getenv("PYTEST_CURRENT_TEST") and darwin_tray_label is None:
         _touch_tray_restart_stamp()
     if sys.platform.startswith("linux") and shutil.which("systemctl"):
         for unit in ("splitch-agent.service", "splitch-router.service"):
@@ -1222,6 +1235,8 @@ def _restart_active_services() -> list[str]:
             "ai.splitch.agent",
             "com.splitch.router",
             "ai.splitch.router",
+            "com.splitch.tray",
+            "ai.splitch.tray",
         ):
             target = f"gui/{uid}/{label}"
             rc, _, _ = _run(["launchctl", "print", target], timeout=4.0)
@@ -1231,12 +1246,14 @@ def _restart_active_services() -> list[str]:
                     restarted.append(label)
                     if label.endswith(".agent"):
                         agent_restarted = True
+                    elif label.endswith(".tray"):
+                        tray_restarted = True
 
     if not agent_restarted and _restart_detached_agent():
         restarted.append("splitch-agent")
 
-    # Also restart a running `splitch tray` process so it reloads the updated version & icon sync logic
-    if not os.getenv("PYTEST_CURRENT_TEST"):
+    # Also restart a running `splitch tray` process if not already managed/restarted via launchd
+    if not tray_restarted and not os.getenv("PYTEST_CURRENT_TEST"):
         try:
             import signal as _signal
 

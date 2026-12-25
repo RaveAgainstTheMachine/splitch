@@ -1186,9 +1186,9 @@ def test_swarm_shared_file_write_lock_conflict_and_auto_release(
 
     monkeypatch.setattr(agent_main, "WORKSPACE_ROOT", str(ws_dir))
     monkeypatch.setattr(agent_main, "ENABLE_TOOLS", True)
-    monkeypatch.setattr(agent_main, "AGENT_TOKEN", "")
+    monkeypatch.setattr(agent_main, "AGENT_TOKEN", "swarm-lock-tok")
     monkeypatch.setattr(agent_main, "ROUTER_PUBLIC_KEY", None)
-    monkeypatch.setattr(agent_main, "ALLOW_UNAUTH_TOOLS", True)
+    monkeypatch.setattr(agent_main, "ALLOW_UNAUTH_TOOLS", False)
 
     tool_calls_seen: list[dict[str, Any]] = []
     lock = threading.Lock()
@@ -1257,6 +1257,8 @@ def test_swarm_shared_file_write_lock_conflict_and_auto_release(
     try:
         url = f"http://{srv.server_address[0]}:{srv.server_address[1]}"
         cluster = ClusterState(SplitchConfig(), data_dir=tmp_path)
+        cluster.agent_token = "swarm-lock-tok"
+        cluster.router_private_key = None
         node = _make_node("pc", url, "pc-model")
         node.agent_url = _AGENT_ORIGIN
         assert node.telemetry is not None

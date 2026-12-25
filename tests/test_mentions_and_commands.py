@@ -469,7 +469,7 @@ def test_mentions_git_diff_and_git_status_loopback(
             mentions=[
                 ChatMentionRef(kind="git_status", value="git-status", label="git-status"),
                 ChatMentionRef(kind="git_diff", value="app.py", label="app.py diff"),
-                ChatMentionRef(kind="git_diff", value=".", label="workspace diff"),
+                ChatMentionRef(kind="git_diff", value="all", label="workspace diff"),
             ],
         )
     )
@@ -480,7 +480,7 @@ def test_mentions_git_diff_and_git_status_loopback(
     assert "?? new.txt" in sys_msg
     assert "### Git Diff (`app.py`)" in sys_msg
     assert "+modified_line" in sys_msg
-    assert "### Git Diff (`.`)" in sys_msg
+    assert "### Git Diff (`workspace`)" in sys_msg
     assert diff_queries == ["app.py", "."]
 
 

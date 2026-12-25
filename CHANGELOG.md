@@ -3,6 +3,23 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.72.5] - 2026-12-25
+
+### macOS Tray Update Recovery, Doctor Tray Check/Fix, `@git_diff:all` & Swarm Approval Hardening
+- **Fixed macOS Tray Disappearing After UI/Cluster Updates (`backend/desktop/tray.py`, `backend/desktop/shortcuts.py`, `backend/shared/updater.py`, `tests/test_tray_doctor_and_swarm_fixes.py`):**
+  - `_reexec_tray()` no longer calls `os.execv()` in-place on `darwin` (which orphaned `NSSceneStatusItem` / `BoardServices` scene registration inside the same PID); it now kickstarts `gui/<uid>/com.splitch.tray` or spawns a fresh PID via `start_tray_detached()` and exits cleanly.
+  - `_restart_active_services()` on `darwin` now includes `com.splitch.tray` / `ai.splitch.tray` in `launchctl kickstart -k` and skips the racing `tray_restart.ts` stamp & raw PID kill fallback when launchd manages the tray.
+  - `set_tray_autostart(True)` on `darwin` now writes `<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>` so crashes auto-recover while explicit Quit stays stopped.
+- **Added Doctor Tray Check & Auto-Fix (`backend/shared/doctor_registry.py`, `backend/cli.py`, `tests/test_tray_doctor_and_swarm_fixes.py`, `tests/test_doctor_migrations.py`):**
+  - Added declarative Rule #11 (`desktop_tray_service`, check name `desktop_tray`) to verify configured tray processes are running, detect legacy `KeepAlive=false` plists on macOS, ignore headless Linux hosts cleanly, and idempotently refresh/kickstart the tray on `splitch doctor --fix`.
+  - Grouped all declarative registry checks (`repo_origin`, `breadcrumb`, `git_drift`, `sqlite_schema`, `desktop_tray`, `desktop_tray_deps`) into `splitch doctor` sections in `backend/cli.py`.
+- **Fixed `@git_diff:all` Workspace Diff Mentions (`backend/router/chat_context.py`, `tests/test_tray_doctor_and_swarm_fixes.py`, `tests/test_mentions_and_commands.py`):**
+  - Mapped `""`, `"all"`, and `"git-diff"` mention values to `path="."` instead of `""` so `GET /workspace/git/diff` succeeds with HTTP 200 and renders `### Git Diff (\`workspace\`)`.
+- **Hardened Swarm Worker Tool Approvals (`backend/router/swarm.py`, `tests/test_tray_doctor_and_swarm_fixes.py`, `tests/test_swarm.py`):**
+  - Added `X-Splitch-Approval-Node` (`target_node_id`) binding on Ed25519 signatures and added HMAC `agent_token` fallback (`sign_tool_approval`), bringing Swarm workers to parity with Agent Chat and blocking cross-node approval replay with HTTP 403.
+- **Tightened Global Anti-Mock Gate (`scripts/preflight.sh`, `.github/workflows/ci.yml`, `tests/test_settings_multigpu_provision.py`):**
+  - Added strict `\b` word boundaries to `allowed_attr_re` and removed the last remaining internal mock (`probe_linux_drm_sysfs`).
+
 ## [0.72.4] - 2026-12-25
 
 ### Test Suite Detox (Wave 3): Zero Internal Mocks & Real Agent App Migration

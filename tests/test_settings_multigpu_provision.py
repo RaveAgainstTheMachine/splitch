@@ -483,15 +483,21 @@ async def test_collect_all_gpus_skips_vulkaninfo_when_nvidia_already_named(monke
             vk_calls += 1
         return _FakeAsyncProc(b"")
 
-    import shutil as _shutil
+    import shutil
+
+    orig_path_exists = Path.exists
 
     monkeypatch.setattr(gp.sys, "platform", "linux")
     monkeypatch.setattr(gp.platform, "system", lambda: "Linux")
     monkeypatch.setattr(
-        _shutil, "which", lambda name: f"/usr/bin/{name}" if name == "nvidia-smi" else None
+        shutil, "which", lambda name: f"/usr/bin/{name}" if name == "nvidia-smi" else None
     )
     monkeypatch.setattr(gp.asyncio, "create_subprocess_exec", _fake_exec)
-    monkeypatch.setattr(gp, "probe_linux_drm_sysfs", list)
+    monkeypatch.setattr(
+        Path,
+        "exists",
+        lambda self: False if str(self) == "/sys/class/drm" else orig_path_exists(self),
+    )
 
     gpus1, _, rec1 = await gp.collect_all_gpus()
     gpus2, _, rec2 = await gp.collect_all_gpus()

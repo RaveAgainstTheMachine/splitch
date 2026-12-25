@@ -1002,7 +1002,8 @@ async def _resolve_mentions_context(
                                 lang = str(data.get("language") or "")
                                 block = f"### File `{ref.value}`\n```{lang}\n{body}\n```{trunc}"
                     elif ref.kind == "git_diff":
-                        target_path = "" if ref.value in ("", "all", "git-diff") else ref.value
+                        is_ws_diff = ref.value in ("", "all", "git-diff")
+                        target_path = "." if is_ws_diff else ref.value
                         r = await client.get(
                             f"{exec_node.agent_url}/workspace/git/diff",
                             params={
@@ -1014,7 +1015,8 @@ async def _resolve_mentions_context(
                         )
                         if r.status_code == 200:
                             diff = str(r.json().get("diff") or "").strip() or "(no unstaged diff)"
-                            block = f"### Git Diff (`{target_path or 'workspace'}`)\n```diff\n{diff[:max_item]}\n```"
+                            label = "workspace" if is_ws_diff else target_path
+                            block = f"### Git Diff (`{label}`)\n```diff\n{diff[:max_item]}\n```"
                     elif ref.kind == "git_status":
                         r = await client.get(
                             f"{exec_node.agent_url}/workspace/git/status",

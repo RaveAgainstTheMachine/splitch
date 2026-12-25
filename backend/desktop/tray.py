@@ -837,12 +837,33 @@ def _check_tray_restart_needed(started_at: float, data_root: Path) -> bool:
 
 def _reexec_tray(router_url: str | None = None) -> None:
     """Reload the tray process inside the user's own GUI session across Linux/macOS/Windows."""
+    import shutil
+    import subprocess
+
     from backend.desktop.shortcuts import start_tray_detached
 
     pid_file = default_data_root() / "tray.pid"
     with contextlib.suppress(OSError):
         pid_file.unlink(missing_ok=True)
     if sys.platform == "win32":
+        start_tray_detached(router_url=router_url)
+        os._exit(0)
+    if sys.platform == "darwin":
+        # Never os.execv() in-place on macOS: replacing an active AppKit/NSSceneStatusItem
+        # image in the same PID orphans BoardServices scene registration and hides the icon.
+        plist = Path.home() / "Library" / "LaunchAgents" / "com.splitch.tray.plist"
+        launchctl = shutil.which("launchctl")
+        if plist.is_file() and launchctl:
+            uid = os.getuid()
+            with contextlib.suppress(OSError):
+                subprocess.Popen(
+                    [launchctl, "kickstart", "-k", f"gui/{uid}/com.splitch.tray"],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+                os._exit(0)
         start_tray_detached(router_url=router_url)
         os._exit(0)
     try:

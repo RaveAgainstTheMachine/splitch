@@ -35,6 +35,7 @@ from backend.shared.models import (
     WorkspaceMode,
 )
 from backend.shared.secrets import sign_tool_approval_ed25519
+from backend.shared.security import sign_tool_approval
 from backend.shared.tasks import spawn_bg
 
 logger = logging.getLogger("splitch.swarm")
@@ -638,9 +639,15 @@ class SwarmManager:
 
         try:
             approval_nonce = secrets.token_hex(8)
+            target_node = (
+                exec_node.telemetry.node_id
+                if (exec_node.telemetry and exec_node.telemetry.node_id)
+                else exec_node.node_id
+            )
             tool_headers: dict[str, str] = {
                 "X-Splitch-Router-Approved": "1",
                 "X-Splitch-Approval-Nonce": approval_nonce,
+                "X-Splitch-Approval-Node": target_node,
             }
             if self.cluster.router_private_key is not None:
                 ts_hdr, sig_hdr = sign_tool_approval_ed25519(
@@ -649,6 +656,18 @@ class SwarmManager:
                     parsed_args,
                     target_subpath,
                     nonce=approval_nonce,
+                    target_node_id=target_node,
+                )
+                tool_headers["X-Splitch-Approval-Ts"] = ts_hdr
+                tool_headers["X-Splitch-Approval-Sig"] = sig_hdr
+            elif self.cluster.agent_token:
+                ts_hdr, sig_hdr = sign_tool_approval(
+                    self.cluster.agent_token,
+                    t_name,
+                    parsed_args,
+                    target_subpath,
+                    nonce=approval_nonce,
+                    target_node_id=target_node,
                 )
                 tool_headers["X-Splitch-Approval-Ts"] = ts_hdr
                 tool_headers["X-Splitch-Approval-Sig"] = sig_hdr

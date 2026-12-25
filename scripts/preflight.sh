@@ -286,11 +286,11 @@ from pathlib import Path
 
 bad: list[str] = []
 allowed_attr_re = re.compile(
-    r"(?:API_KEY|API_KEY_HASH|SESSION_SECRET|AGENT_TOKEN|ROUTER_PUBLIC_KEY|"
+    r"(?:\b(?:API_KEY|API_KEY_HASH|SESSION_SECRET|AGENT_TOKEN|ROUTER_PUBLIC_KEY|"
     r"ALLOW_UNAUTH_TOOLS|WORKSPACE_ROOT|ENABLE_TOOLS|STORAGE_PATH|ENGINE_URL|MEDIA_URL|STRATA_URL|"
     r"_CMD_TIMEOUT_S|CMD_SANDBOX|data_dir|trusted_proxies|login_max_attempts|login_window_s|"
-    r"httpx|websockets|subprocess|socket|Path|sys|platform|asyncio,\s*\"sleep\"|wait_for|shutil|webbrowser|"
-    r"os\.|tempfile|time\.|NODE_ID|DEFAULT_)"
+    r"httpx|websockets|subprocess|create_subprocess_exec|socket|Path|sys|platform|wait_for|shutil|webbrowser|"
+    r"os|tempfile|time|NODE_ID)\b|asyncio,\s*\"sleep\"|\bDEFAULT_[A-Z0-9_]+\b)"
 )
 for p in sorted(Path("tests").glob("test_*.py")):
     lines = p.read_text(encoding="utf-8").splitlines()

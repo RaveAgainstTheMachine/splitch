@@ -916,7 +916,7 @@ def set_tray_autostart(enabled: bool, *, splitch_bin: str | None = None) -> Path
                 "  </array>\n"
                 "  <key>LimitLoadToSessionType</key><string>Aqua</string>\n"
                 "  <key>RunAtLoad</key><true/>\n"
-                "  <key>KeepAlive</key><false/>\n"
+                "  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>\n"
                 f"  <key>StandardOutPath</key><string>{log_dir / 'tray.log'}</string>\n"
                 f"  <key>StandardErrorPath</key><string>{log_dir / 'tray.log'}</string>\n"
                 "</dict></plist>\n",

@@ -59,6 +59,7 @@ EXPECTED_RULES: dict[str, tuple[str, str]] = {
     "missing_engine_service": ("v0.72.1", "engine_service"),
     "macos_tcc_removable_volume": ("v0.72.1", "engine_tcc"),
     "desktop_tray_deps": ("v0.72.1", "desktop_tray_deps"),
+    "desktop_tray_service": ("v0.72.5", "desktop_tray"),
 }
 
 COVERED_RULE_IDS: set[str] = {
@@ -72,6 +73,7 @@ COVERED_RULE_IDS: set[str] = {
     "missing_engine_service",
     "macos_tcc_removable_volume",
     "desktop_tray_deps",
+    "desktop_tray_service",
 }
 
 
@@ -212,7 +214,7 @@ def test_registry_version_parity_and_completeness(
     assert DOCTOR_COMPAT_VERSION == expected_compat
 
     assert isinstance(DOCTOR_REPAIRS, tuple)
-    assert len(DOCTOR_REPAIRS) == 10
+    assert len(DOCTOR_REPAIRS) == 11
 
     ctx_fields = {f.name for f in dataclasses.fields(DoctorContext)}
     assert {
@@ -241,7 +243,7 @@ def test_registry_version_parity_and_completeness(
         assert rule.check_name == exp_chk
         assert get_repair_rule(rule.id) == rule
 
-    assert len(seen_ids) == len(set(seen_ids)) == 10
+    assert len(seen_ids) == len(set(seen_ids)) == 11
     assert set(seen_ids) == set(EXPECTED_RULES.keys())
     assert set(seen_ids) == COVERED_RULE_IDS
 

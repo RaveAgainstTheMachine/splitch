@@ -756,6 +756,168 @@ def _repair_desktop_tray_deps(
 
 
 # ---------------------------------------------------------------------------
+# Rule 11 (v0.72.5): desktop_tray_service
+# ---------------------------------------------------------------------------
+
+
+def _read_desktop_json(data_root: Path) -> dict[str, Any]:
+    path = data_root / "desktop.json"
+    if not path.is_file():
+        return {}
+    try:
+        import json as _json
+
+        raw = _json.loads(path.read_text(encoding="utf-8"))
+        return raw if isinstance(raw, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _detect_desktop_tray_service(ctx: DoctorContext) -> DoctorCheck | None:
+    from backend.desktop.shortcuts import read_live_pid
+    from backend.shared.updater import DoctorCheck, _run
+
+    dcfg = _read_desktop_json(ctx.data_root)
+    autostart = bool(dcfg.get("autostart", False))
+    auto_tray = bool(dcfg.get("auto_tray", False))
+    tray_pid = read_live_pid(ctx.data_root / "tray.pid")
+
+    if sys.platform == "darwin":
+        plist = Path.home() / "Library" / "LaunchAgents" / "com.splitch.tray.plist"
+        plist_exists = plist.is_file()
+        if not plist_exists and not (autostart or auto_tray):
+            return None
+        if autostart and not plist_exists:
+            return DoctorCheck(
+                name="desktop_tray",
+                status="warn",
+                summary="macOS tray autostart is enabled, but com.splitch.tray.plist is missing",
+                detail=str(plist),
+                fix="Run `splitch doctor --fix` or `splitch desktop install --autostart`",
+            )
+        if plist_exists:
+            with contextlib.suppress(OSError, plistlib.InvalidFileException, ValueError):
+                pdata = plistlib.loads(plist.read_bytes())
+                if pdata.get("KeepAlive") is False:
+                    return DoctorCheck(
+                        name="desktop_tray",
+                        status="warn",
+                        summary=(
+                            "com.splitch.tray.plist uses legacy KeepAlive=false "
+                            "(tray will not auto-recover after crashes)"
+                        ),
+                        detail=str(plist),
+                        fix="Run `splitch doctor --fix` to update KeepAlive and reload com.splitch.tray",
+                    )
+            if shutil.which("launchctl"):
+                uid = os.getuid()
+                rc_p, out_p, _ = _run(
+                    ["launchctl", "print", f"gui/{uid}/com.splitch.tray"], timeout=4.0
+                )
+                if rc_p != 0 or "state = running" not in out_p:
+                    return DoctorCheck(
+                        name="desktop_tray",
+                        status="warn",
+                        summary="macOS menu bar tray (com.splitch.tray) is not running",
+                        detail=str(plist),
+                        fix=(
+                            f"Run `splitch doctor --fix` or "
+                            f"`launchctl kickstart -k gui/{uid}/com.splitch.tray`"
+                        ),
+                    )
+                return None
+        if tray_pid is None:
+            return DoctorCheck(
+                name="desktop_tray",
+                status="warn",
+                summary="macOS menu bar tray is not running",
+                fix="Run `splitch doctor --fix` or `splitch tray`",
+            )
+        return None
+
+    if sys.platform.startswith("linux"):
+        if not (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
+            return None
+        if not (autostart or auto_tray):
+            return None
+        if tray_pid is None:
+            return DoctorCheck(
+                name="desktop_tray",
+                status="warn",
+                summary="Desktop tray is configured but not running",
+                fix="Run `splitch doctor --fix` or `splitch tray`",
+            )
+        return None
+
+    if sys.platform == "win32":
+        if not (autostart or auto_tray):
+            return None
+        if tray_pid is None:
+            return DoctorCheck(
+                name="desktop_tray",
+                status="warn",
+                summary="Desktop tray is configured but not running",
+                fix="Run `splitch doctor --fix` or `splitch tray`",
+            )
+        return None
+
+    return None
+
+
+def _repair_desktop_tray_service(
+    ctx: DoctorContext, check: DoctorCheck | None
+) -> list[str]:
+    if check is None:
+        return []
+    from backend.desktop.shortcuts import set_tray_autostart, start_tray_detached
+    from backend.shared.updater import _run
+
+    dcfg = _read_desktop_json(ctx.data_root)
+    autostart = bool(dcfg.get("autostart", False))
+    actions: list[str] = []
+
+    if sys.platform == "darwin":
+        plist = Path.home() / "Library" / "LaunchAgents" / "com.splitch.tray.plist"
+        needs_plist_refresh = (autostart and not plist.is_file())
+        if plist.is_file():
+            with contextlib.suppress(OSError, plistlib.InvalidFileException, ValueError):
+                pdata = plistlib.loads(plist.read_bytes())
+                if pdata.get("KeepAlive") is False:
+                    needs_plist_refresh = True
+        if needs_plist_refresh:
+            updated = set_tray_autostart(True)
+            if updated is not None:
+                actions.append(f"Updated macOS tray LaunchAgent ({updated}) with crash KeepAlive")
+        if plist.is_file() and shutil.which("launchctl"):
+            uid = os.getuid()
+            target = f"gui/{uid}/com.splitch.tray"
+            rc_p, _, _ = _run(["launchctl", "print", target], timeout=4.0)
+            if rc_p != 0:
+                rc_b, _, _ = _run(["launchctl", "bootstrap", f"gui/{uid}", str(plist)], timeout=8.0)
+                if rc_b != 0:
+                    _run(["launchctl", "load", "-w", str(plist)], timeout=8.0)
+            rc_k, _, _ = _run(["launchctl", "kickstart", "-k", target], timeout=10.0)
+            if rc_k == 0:
+                actions.append("Started/reloaded macOS tray LaunchAgent (com.splitch.tray)")
+            return actions or ["Attempted macOS tray LaunchAgent reload (com.splitch.tray)"]
+        if (
+            ctx.auto_apply_service_install
+            and not os.getenv("PYTEST_CURRENT_TEST")
+            and start_tray_detached() is not None
+        ):
+            actions.append("Started Splitch system tray")
+        return actions or ["Start the macOS tray with: splitch desktop install --autostart"]
+
+    if (
+        ctx.auto_apply_service_install
+        and not os.getenv("PYTEST_CURRENT_TEST")
+        and start_tray_detached() is not None
+    ):
+        return ["Started Splitch system tray"]
+    return ["Start the desktop tray with: splitch tray"]
+
+
+# ---------------------------------------------------------------------------
 # Declarative Registry
 # ---------------------------------------------------------------------------
 
@@ -840,6 +1002,14 @@ DOCTOR_REPAIRS: tuple[DoctorRepairRule, ...] = (
         description="Verify optional pystray + Pillow dependencies are installed when desktop.json exists",
         detect=_detect_desktop_tray_deps,
         repair=_repair_desktop_tray_deps,
+    ),
+    DoctorRepairRule(
+        id="desktop_tray_service",
+        introduced_in="v0.72.5",
+        check_name="desktop_tray",
+        description="Verify configured desktop/menu-bar tray is running and LaunchAgent KeepAlive is current",
+        detect=_detect_desktop_tray_service,
+        repair=_repair_desktop_tray_service,
     ),
 )
 

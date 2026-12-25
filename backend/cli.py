@@ -1035,12 +1035,26 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         return f"\x1b[{code}m{text}\x1b[0m" if use_color else text
 
     groups: list[tuple[str, set[str]]] = [
-        ("Runtime & Source", {"python", "uv", "git", "nodejs", "dashboard_dist"}),
+        (
+            "Runtime & Source",
+            {"python", "uv", "git", "git_drift", "repo_origin", "breadcrumb", "nodejs", "dashboard_dist"},
+        ),
         (
             "Hardware & Engines",
             {"accelerator", "engine_binary", "engine_binary_alignment", "local_engine", "media_engine"},
         ),
-        ("Services & Config", {"engine_service", "engine_config", "engine_tcc", "data_dir"}),
+        (
+            "Services & Config",
+            {
+                "engine_service",
+                "engine_config",
+                "engine_tcc",
+                "desktop_tray",
+                "desktop_tray_deps",
+                "data_dir",
+                "sqlite_schema",
+            },
+        ),
         ("Security & Connectivity", {"security", "desktop_router"}),
     ]
     grouped_names = {n for _, ns in groups for n in ns}
