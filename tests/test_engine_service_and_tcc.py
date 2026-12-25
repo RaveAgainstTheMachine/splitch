@@ -93,8 +93,14 @@ def _force_health_unreachable(monkeypatch: pytest.MonkeyPatch) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _import_pystray_headless() -> Any:
+    if "pystray" not in sys.modules and sys.platform.startswith("linux") and not os.environ.get("DISPLAY"):
+        os.environ.setdefault("PYSTRAY_BACKEND", "dummy")
+    return pytest.importorskip("pystray")
+
+
 def test_build_pystray_menu_items_callbacks_toggles_and_submenus() -> None:
-    pystray = pytest.importorskip("pystray")
+    pystray = _import_pystray_headless()
 
     clicked: list[str] = []
     items = [
@@ -175,7 +181,7 @@ def test_build_pystray_menu_items_callbacks_toggles_and_submenus() -> None:
 
 
 def test_build_pystray_menu_from_tray_controller(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    pystray = pytest.importorskip("pystray")
+    pystray = _import_pystray_headless()
     monkeypatch.setenv("SPLITCH_DATA_ROOT", str(tmp_path))
 
     ctrl = TrayController(router_url="http://127.0.0.1:8080")

@@ -273,7 +273,7 @@ def test_second_opinion_n_family_verify_outranks_consensus_and_trace_provenance(
                 "prompt": "Review backend/router/auth.py CSRF check",
                 "models": ["Qwen3-27B", "Llama-3.3-8B", "Gemma-3-12B"],
                 "mode": "security_review",
-                "verify_command": "false",
+                "verify_command": "exit 1",
                 "exec_node": "pc",
                 "synthesize": True,
             },
