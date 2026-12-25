@@ -164,9 +164,9 @@ def _detect_legacy_placeholder_repo_url(ctx: DoctorContext) -> DoctorCheck | Non
         _run,
     )
 
-    git_bin = shutil.which("git")
+    git_bin = shutil.which("git") or shutil.which("git.exe") or "git"
     origin_url = ""
-    if git_bin and (ctx.app_dir / ".git").is_dir():
+    if (ctx.app_dir / ".git").is_dir():
         rc, out, _ = _run([git_bin, "remote", "get-url", "origin"], cwd=ctx.app_dir)
         if rc == 0:
             origin_url = out.strip()
@@ -195,8 +195,8 @@ def _repair_legacy_placeholder_repo_url(
     )
 
     actions: list[str] = []
-    git_bin = shutil.which("git")
-    if git_bin and (ctx.app_dir / ".git").is_dir():
+    git_bin = shutil.which("git") or shutil.which("git.exe") or "git"
+    if (ctx.app_dir / ".git").is_dir():
         rc, out, _ = _run([git_bin, "remote", "get-url", "origin"], cwd=ctx.app_dir)
         if rc == 0 and out.strip() in LEGACY_PLACEHOLDER_REPO_URLS:
             rc_set, _, _ = _run(
@@ -339,8 +339,8 @@ def _detect_benign_uv_lock_drift(ctx: DoctorContext) -> DoctorCheck | None:
     from backend.shared.updater import DoctorCheck, _dirty_entries, _only_benign_drift
 
     mode = str(ctx.meta.get("mode") or ctx.install_mode or "")
-    git_bin = shutil.which("git")
-    if mode != "managed" or not git_bin or not (ctx.app_dir / ".git").is_dir():
+    git_bin = shutil.which("git") or shutil.which("git.exe") or "git"
+    if mode != "managed" or not (ctx.app_dir / ".git").is_dir():
         return None
     dirty_now = _dirty_entries(ctx.app_dir, git_bin)
     if dirty_now and _only_benign_drift(ctx.app_dir, git_bin, dirty_now):
@@ -362,8 +362,8 @@ def _repair_benign_uv_lock_drift(ctx: DoctorContext, _check: DoctorCheck | None)
     )
 
     mode = str(ctx.meta.get("mode") or ctx.install_mode or "")
-    git_bin = shutil.which("git")
-    if mode != "managed" or not git_bin or not (ctx.app_dir / ".git").is_dir():
+    git_bin = shutil.which("git") or shutil.which("git.exe") or "git"
+    if mode != "managed" or not (ctx.app_dir / ".git").is_dir():
         return []
     dirty_now = _dirty_entries(ctx.app_dir, git_bin)
     if dirty_now and _only_benign_drift(ctx.app_dir, git_bin, dirty_now):

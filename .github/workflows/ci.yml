@@ -142,17 +142,40 @@ jobs:
           data = json.loads(proc.stdout) if proc.stdout.strip().startswith("{") else {"dependencies": []}
           blocking, warnings = [], []
           for dep in data.get("dependencies", []):
-              for vuln in dep.get("vulns", []):
+              pkg_name = dep.get("name", "")
+              pkg_ver = dep.get("version", "")
+              vulns = dep.get("vulns", [])
+              if not vulns:
+                  continue
+              osv_vulns = []
+              try:
+                  req = urllib.request.Request(
+                      "https://api.osv.dev/v1/query",
+                      data=json.dumps(
+                          {"package": {"name": pkg_name, "ecosystem": "PyPI"}, "version": pkg_ver}
+                      ).encode("utf-8"),
+                      headers={"Content-Type": "application/json"},
+                  )
+                  with urllib.request.urlopen(req, timeout=8) as resp:
+                      osv_vulns = json.loads(resp.read().decode("utf-8")).get("vulns", [])
+              except Exception:
+                  osv_vulns = []
+              for vuln in vulns:
                   vid = vuln.get("id", "unknown")
                   sev = ""
-                  # Check OSV advisory metadata if present
-                  try:
-                      with urllib.request.urlopen(f"https://api.osv.dev/v1/vulns/{vid}", timeout=5) as resp:
-                          osv = json.loads(resp.read().decode("utf-8"))
-                          sev = str(osv.get("database_specific", {}).get("severity", "")).upper()
-                  except Exception:
-                      sev = "UNKNOWN"
-                  entry = f"{dep.get('name')}=={dep.get('version')} {vid} (severity={sev or 'UNKNOWN'})"
+                  for ov in osv_vulns:
+                      ids = {ov.get("id", ""), *(ov.get("aliases") or [])}
+                      if vid in ids:
+                          sev = str(ov.get("database_specific", {}).get("severity", "")).upper()
+                          break
+                  if not sev:
+                      try:
+                          with urllib.request.urlopen(f"https://api.osv.dev/v1/vulns/{vid}", timeout=5) as resp:
+                              osv = json.loads(resp.read().decode("utf-8"))
+                              sev = str(osv.get("database_specific", {}).get("severity", "")).upper()
+                      except Exception:
+                          sev = "UNKNOWN"
+                  entry = f"{pkg_name}=={pkg_ver} {vid} (severity={sev or 'UNKNOWN'})"
                   if sev in ("LOW", "MODERATE", "MEDIUM"):
                       warnings.append(entry)
                   else:
