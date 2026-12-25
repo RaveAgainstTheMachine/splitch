@@ -12,6 +12,7 @@ import {
   Trash2
 } from "lucide-react";
 import type { ConversationSummary } from "../../types";
+import { truncateMiddle } from "../../utils/paths";
 import { WorkspaceExplorer, type WorkspaceExplorerProps } from "./WorkspaceExplorer";
 import { fmtShortDate } from "./chatHelpers";
 
@@ -370,12 +371,17 @@ export function ChatSidebar({
                     onChange={(e) => handleSelectChange(idx, c.id, e.target.checked)}
                   />
                   <label htmlFor={cbId} className="chat-conv-item__label">
-                    <span className="chat-conv-item__title">
+                    <span className="chat-conv-item__title" title={c.title}>
                       {c.pinned && sidebarView === "chats" && (
                         <Pin size={11} aria-hidden="true" className="chat-pin-badge" />
                       )}
-                      {c.title}
+                      <span className="chat-conv-item__text">{c.title}</span>
                     </span>
+                    {wsKeyOf(c) !== "__general__" && (
+                      <span className="chat-conv-item__ws" title={`Bound workspace: ${wsKeyOf(c)}`}>
+                        {truncateMiddle(wsKeyOf(c), 26)}
+                      </span>
+                    )}
                     <span className="chat-conv-item__meta">
                       <code>{c.model}</code>
                       <span>
@@ -412,6 +418,7 @@ export function ChatSidebar({
                   <button
                     type="button"
                     className="chat-conv-item__btn"
+                    title={wk !== "__general__" ? `${c.title} — ${wk}` : c.title}
                     onClick={() => !streaming && setActiveId(c.id)}
                   >
                     <span className="chat-conv-item__title">
@@ -423,7 +430,7 @@ export function ChatSidebar({
                     </span>
                     {wk !== "__general__" && (
                       <span className="chat-conv-item__ws" title={`Bound workspace: ${wk}`}>
-                        {wk}
+                        {truncateMiddle(wk, 26)}
                       </span>
                     )}
                   </button>

@@ -255,13 +255,13 @@ export function ChatTab({
   const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
     try {
       const saved = Number(localStorage.getItem("splitch_chat_sidebar_width"));
-      if (Number.isFinite(saved) && saved >= 180 && saved <= 520) {
+      if (Number.isFinite(saved) && saved >= 172 && saved <= 360) {
         return Math.round(saved);
       }
     } catch {
       // ignore storage errors
     }
-    return 236;
+    return 210;
   });
   const [isResizingSidebar, setIsResizingSidebar] = useState(false);
 
@@ -291,8 +291,8 @@ export function ChatTab({
     const rightOpen = Boolean(inspectedArtifact || workspaceInspect || inspectedSwarm);
     const rightW = rightOpen ? paneWidth + 6 : 0;
     const minChatW = 340;
-    const maxW = Math.max(200, Math.min(520, totalWidth - rightW - minChatW));
-    return Math.max(180, Math.min(maxW, Math.round(rawW)));
+    const maxW = Math.max(196, Math.min(360, totalWidth - rightW - minChatW));
+    return Math.max(172, Math.min(maxW, Math.round(rawW)));
   };
 
   const clampPaneWidth = (rawW: number) => {
@@ -1269,7 +1269,7 @@ export function ChatTab({
           aria-valuenow={sidebarWidth}
           title="Drag to resize • Double-click to reset width"
           onPointerDown={startSidebarResize}
-          onDoubleClick={() => setSidebarWidth(236)}
+          onDoubleClick={() => setSidebarWidth(210)}
           onKeyDown={(e) => {
             if (e.key === "ArrowRight") {
               e.preventDefault();

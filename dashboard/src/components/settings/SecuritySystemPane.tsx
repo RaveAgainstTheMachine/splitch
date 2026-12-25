@@ -209,13 +209,18 @@ export function SecuritySystemPane({
 
   const startPollingJob = () => {
     if (pollTimerRef.current !== null) window.clearInterval(pollTimerRef.current);
+    const pollStartedAt = Date.now();
     pollTimerRef.current = window.setInterval(async () => {
       try {
         const res = await fetch("/api/system/update-cluster/status", { cache: "no-store" });
         if (!res.ok) return;
         const job = (await res.json()) as ClusterUpdateJob;
         setClusterJob(job);
-        if (job.status !== "running") {
+        const workersStillRestarting =
+          job.status === "done" &&
+          job.nodes.some((n) => n.node_id !== "router" && n.status === "restarting") &&
+          Date.now() - pollStartedAt < 30000;
+        if (job.status !== "running" && !workersStillRestarting) {
           if (pollTimerRef.current !== null) {
             window.clearInterval(pollTimerRef.current);
             pollTimerRef.current = null;
@@ -888,16 +893,30 @@ export function SecuritySystemPane({
                 {clusterJob.rolled_back && <span className="pill pill--warn">Rolled back</span>}
               </div>
               {clusterJob.error && <div className="muted">{clusterJob.error}</div>}
-              {clusterJob.nodes.map((nodeRes) => (
-                <div key={nodeRes.node_id} className="probe-row">
-                  <span>{nodeRes.display_name}</span>
-                  {nodeRes.current_sha && <code>{nodeRes.current_sha}</code>}
-                  <span className={`pill ${stepPillClass(nodeRes.status)}`}>
-                    {stepLabel(nodeRes.status)}
-                  </span>
-                  {nodeRes.error && <span className="muted">{nodeRes.error}</span>}
-                </div>
-              ))}
+              {clusterJob.nodes.map((nodeRes) => {
+                const liveNode = (snapshot?.nodes ?? []).find((n) => n.node_id === nodeRes.node_id);
+                const liveSynced = Boolean(
+                  nodeRes.node_id !== "router" &&
+                    nodeRes.status === "restarting" &&
+                    nodeRes.ok &&
+                    clusterJob.status === "done" &&
+                    liveNode?.online &&
+                    liveNode.telemetry?.version &&
+                    routerVersion &&
+                    liveNode.telemetry.version === routerVersion
+                );
+                const effectiveStatus: NodeUpdateStepStatus = liveSynced ? "done" : nodeRes.status;
+                return (
+                  <div key={nodeRes.node_id} className="probe-row">
+                    <span>{nodeRes.display_name}</span>
+                    {nodeRes.current_sha && <code>{nodeRes.current_sha}</code>}
+                    <span className={`pill ${stepPillClass(effectiveStatus)}`}>
+                      {stepLabel(effectiveStatus)}
+                    </span>
+                    {nodeRes.error && <span className="muted">{nodeRes.error}</span>}
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>

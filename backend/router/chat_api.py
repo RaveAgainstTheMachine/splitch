@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import re
 import time
 import uuid
 from pathlib import Path
@@ -88,6 +89,33 @@ from backend.shared.models import (
     WorktreeActionResponse,
     WorktreeDiffResponse,
 )
+
+
+def make_short_chat_title(text: str, max_len: int = 38) -> str:
+    """Derive a compact, word-boundary-safe conversation title from the first prompt."""
+    first_line = ""
+    for raw in (text or "").splitlines():
+        stripped = raw.strip()
+        if stripped:
+            first_line = stripped
+            break
+    if not first_line:
+        return "New Chat"
+    # Strip leading markdown heading, list, or blockquote prefixes
+    cleaned = re.sub(r"^(?:[#>*+\-]+\s*)+", "", first_line)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    if not cleaned:
+        return "New Chat"
+    if len(cleaned) <= max_len:
+        return cleaned
+    budget = max(1, max_len - 1)
+    cut = cleaned[:budget]
+    last_space = cut.rfind(" ")
+    if last_space >= max(1, budget // 3):
+        cut = cut[:last_space].rstrip(" ,;:-")
+    else:
+        cut = cut.rstrip()
+    return f"{cut}…"
 
 
 def build_chat_router(
@@ -664,7 +692,7 @@ def build_chat_router(
 
         # Auto-title new conversations from first user message
         if conv.title == "New Chat" and req.content.strip():
-            short_title = req.content.strip().splitlines()[0][:54]
+            short_title = make_short_chat_title(req.content)
             await asyncio.to_thread(
                 store.update_conversation, conv_id, ConversationUpdate(title=short_title)
             )

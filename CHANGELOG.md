@@ -3,6 +3,19 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.72.6] - 2026-12-25
+
+### Chat Sidebar Layout, Compact Auto-Titles & Worker Update Reconciliation
+- **Chat Sidebar 2-Line Workspace Layout & Compact Width (`dashboard/src/components/chat/ChatSidebar.tsx`, `dashboard/src/components/ChatTab.tsx`, `dashboard/src/styles/chat.css`, `tests/test_ui_e2e.py`):**
+  - Switched `.chat-conv-item__btn` to a vertical flex stack (`flex-direction: column`) so bound workspace info (`node:subpath`, middle-truncated via `truncateMiddle(..., 26)`) renders cleanly on a second line directly below the chat title in both normal and multi-select modes.
+  - Reduced default left sidebar width from `236px` (max `520px`) to a compact `210px` (clamped `172px–360px`), tightened header button spacing for zero horizontal overflow, and aligned workspace badge colors to design tokens (`var(--muted)`, `var(--surface)`, `var(--warn)`).
+  - Verified bounding boxes (`wsTop >= titleBottom - 1`, `sidebarWidth <= 225`, `0px` overflow) in Headless Chromium E2E (`tests/test_ui_e2e.py`).
+- **Compact Word-Boundary Chat Titles (`backend/router/chat_api.py`, `tests/test_sidebar_titles_and_update_reconcile.py`):**
+  - Added `make_short_chat_title(text, max_len=38)` to strip leading markdown markers, collapse whitespace, and truncate cleanly at word boundaries with `"…"` instead of raw 54-char mid-word slices.
+- **Fixed Worker Node Stuck on `Restarting…` After Cluster Update (`backend/router/app.py`, `dashboard/src/components/settings/SecuritySystemPane.tsx`, `tests/test_sidebar_titles_and_update_reconcile.py`):**
+  - Added `reconcile_cluster_update_job()` wired into `_run_cluster_update_job()` and `GET /api/system/update-cluster/status` to transition `"restarting"` worker entries to `"done"` once the worker reports online with fresh post-restart telemetry or matching router version.
+  - Extended `SecuritySystemPane` polling (up to 30s) while workers finish restarting and reconciled live version-synced nodes in the UI so completed worker updates flip cleanly to **`Done`**.
+
 ## [0.72.5] - 2026-12-25
 
 ### macOS Tray Update Recovery, Doctor Tray Check/Fix, `@git_diff:all` & Swarm Approval Hardening

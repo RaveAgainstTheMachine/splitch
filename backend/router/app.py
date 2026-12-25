@@ -960,6 +960,26 @@ async def _call_worker_agent_system(
     return resp.json()
 
 
+def reconcile_cluster_update_job(
+    job: ClusterUpdateJob,
+    nodes: dict[str, NodeStatus],
+    *,
+    router_version: str = VERSION,
+) -> ClusterUpdateJob:
+    """Transition `"restarting"` worker entries to `"done"` once live telemetry confirms recovery."""
+    for entry in job.nodes:
+        if entry.node_id == "router" or entry.status != "restarting" or not entry.ok:
+            continue
+        node = nodes.get(entry.node_id)
+        if node is None or not node.online or node.telemetry is None:
+            continue
+        fresh_heartbeat = node.telemetry.timestamp > job.started_at
+        synced_done = job.status == "done" and bool(router_version) and node.telemetry.version == router_version
+        if fresh_heartbeat or synced_done:
+            entry.status = "done"
+    return job
+
+
 async def _run_cluster_update_job(job: ClusterUpdateJob, req: ClusterUpdateRequest) -> None:
     online_nodes = [n for n in cluster.nodes.values() if n.online]
     remote_workers = [n for n in online_nodes if not _is_colocated_agent(n)]
@@ -1092,6 +1112,7 @@ async def _run_cluster_update_job(job: ClusterUpdateJob, req: ClusterUpdateReque
             router_entry.status = "done"
             job.status = "done"
             job.finished_at = time.time()
+            reconcile_cluster_update_job(job, cluster.nodes)
 
 
 async def _run_cluster_rollback_job(
@@ -1227,7 +1248,7 @@ async def start_cluster_rollback(
 async def get_cluster_update_status() -> ClusterUpdateJob:
     if _cluster_update_job is None:
         return ClusterUpdateJob(id="", status="idle")
-    return _cluster_update_job
+    return reconcile_cluster_update_job(_cluster_update_job, cluster.nodes)
 
 
 @app.get("/api/bench/history", response_model=list[BenchReport])

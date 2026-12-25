@@ -1,7 +1,7 @@
 /* ── Agent Chat 3-Column IDE Workspace ────────────────────────────────────── */
 
 .chat-layout {
-  --sidebar-width: 236px;
+  --sidebar-width: 210px;
   --artifact-pane-width: 470px;
   display: grid;
   grid-template-columns: var(--sidebar-width) 6px minmax(0, 1fr);
@@ -83,10 +83,10 @@
   background: var(--bg);
   border-inline-end: 0;
   border-radius: 0;
-  padding: 0.7rem 0.65rem;
+  padding: 0.55rem 0.5rem;
   display: flex;
   flex-direction: column;
-  gap: 0.5rem;
+  gap: 0.4rem;
   min-block-size: 0;
   overflow: hidden;
 }
@@ -100,13 +100,15 @@
 .chat-new-btn {
   width: 100%;
   justify-content: flex-start;
-  padding: 0.42rem 0.7rem;
+  padding: 0.36rem 0.5rem;
   border-radius: 8px;
   border: 1px solid var(--border);
   background: var(--surface);
   color: var(--text);
-  font-size: 0.81rem;
+  font-size: 0.76rem;
   font-weight: 500;
+  white-space: nowrap;
+  min-inline-size: 0;
 }
 
 .chat-new-btn:hover:not(:disabled) {
@@ -115,7 +117,7 @@
 }
 
 .chat-icon-btn {
-  padding: 0.42rem 0.5rem;
+  padding: 0.36rem 0.42rem;
   border-radius: 8px;
 }
 
@@ -186,9 +188,11 @@
   color: var(--muted);
   text-align: left;
   cursor: pointer;
-  padding: 0.32rem 0.35rem;
+  padding: 0.3rem 0.32rem;
   display: flex;
-  align-items: center;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.14rem;
   min-inline-size: 0;
 }
 
@@ -198,12 +202,14 @@
 }
 
 .chat-conv-item__title {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: 0.45rem;
+  gap: 0.4rem;
+  max-inline-size: 100%;
   min-inline-size: 0;
-  font-size: 0.81rem;
+  font-size: 0.79rem;
   font-weight: 500;
+  line-height: 1.25;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1259,12 +1265,19 @@ progress.ctx-bar--err {
 .chat-sidebar__head {
   display: flex;
   align-items: center;
-  gap: 0.4rem;
+  gap: 0.26rem;
+  min-inline-size: 0;
 }
 
 .chat-sidebar__head .chat-new-btn {
   flex: 1 1 auto;
   width: auto;
+  min-inline-size: 0;
+}
+
+.chat-sidebar__head .btn--sm {
+  padding-inline: 0.42rem;
+  white-space: nowrap;
 }
 
 .chat-bulk-bar {
@@ -1921,7 +1934,7 @@ progress.ctx-bar--err {
 
 /* S3: Workspace filter & bound workspace badge (zero-pill 4px–6px tokens) */
 .chat-sidebar__ws-filter {
-  padding: 0 0.5rem 0.4rem;
+  padding: 0;
 }
 .chat-sidebar__ws-select {
   width: 100%;
@@ -1929,22 +1942,24 @@ progress.ctx-bar--err {
   font-size: 0.72rem;
   border-radius: 6px;
   border: 1px solid var(--border);
-  background: var(--bg-panel);
-  color: var(--fg-muted);
+  background: var(--surface);
+  color: var(--muted);
   padding: 0 0.45rem;
 }
 .chat-conv-item__ws {
   display: block;
-  font-size: 0.66rem;
+  max-inline-size: 100%;
+  font-size: 0.65rem;
   font-family: var(--font-mono, monospace);
-  color: var(--fg-muted);
+  color: var(--muted);
   opacity: 0.85;
+  line-height: 1.2;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  padding-left: 0.8rem;
+  padding-inline-start: 0.72rem;
 }
 .toolbar-pill--warn {
-  border-color: var(--warn, #e5a93c);
-  color: var(--warn, #e5a93c);
+  border-color: var(--warn);
+  color: var(--warn);
 }

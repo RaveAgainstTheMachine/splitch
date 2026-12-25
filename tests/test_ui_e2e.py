@@ -710,8 +710,8 @@ async def test_ui_confirm_delete_trash_bulk_and_pin_e2e(tmp_path: Path) -> None:
                 )
                 assert splitter_rect is not None
                 assert splitter_rect["w"] > 0 and splitter_rect["h"] > 0
-                assert splitter_rect["valuenow"] == "236"
-                assert splitter_rect["varWidth"] == "236px"
+                assert splitter_rect["valuenow"] == "210"
+                assert splitter_rect["varWidth"] == "210px"
 
                 # Drag splitter right by +84px using real browser mouse events
                 sx, sy = splitter_rect["x"], splitter_rect["y"]
@@ -767,7 +767,7 @@ async def test_ui_confirm_delete_trash_bulk_and_pin_e2e(tmp_path: Path) -> None:
                     == str(expected_after_key)
                 )
 
-                # Double-click splitter to reset width back to 236
+                # Double-click splitter to reset width back to 210
                 new_rect = await eval_js(
                     "(() => {"
                     "  const r = document.querySelector('.chat-splitter--left').getBoundingClientRect();"
@@ -785,15 +785,15 @@ async def test_ui_confirm_delete_trash_bulk_and_pin_e2e(tmp_path: Path) -> None:
                         {"type": "mouseReleased", "x": nx, "y": ny, "button": "left", "clickCount": count},
                     )
                 await wait_until(
-                    "document.querySelector('.chat-splitter--left')?.getAttribute('aria-valuenow') === '236'"
+                    "document.querySelector('.chat-splitter--left')?.getAttribute('aria-valuenow') === '210'"
                 )
                 assert (
                     await eval_js(
                         "document.querySelector('.chat-layout').style.getPropertyValue('--sidebar-width')"
                     )
-                    == "236px"
+                    == "210px"
                 )
-                assert await eval_js("localStorage.getItem('splitch_chat_sidebar_width')") == "236"
+                assert await eval_js("localStorage.getItem('splitch_chat_sidebar_width')") == "210"
 
                 # Collapse sidebar -> splitter hides; expand -> splitter returns
                 await eval_js("document.querySelector('.chat-sidebar-toggle').click()")
@@ -1912,10 +1912,14 @@ async def _run_ui_runtime_checkbox_and_kv_save_path_e2e(tmp_path: Path) -> None:
 async def test_ui_e2e_chat_fork_branch_workflow(tmp_path: Path) -> None:
     """Headless Chromium E2E: clicking 'Fork' on a message creates a forked branch & renders banner."""
     async with _chromium_session(tmp_path) as (port, client, _cdp, eval_js, wait_until, _app, _media_state):
-        # Seed a conversation + 2 messages via real API + SQLite store
+        # Seed a conversation + 2 messages via real API + SQLite store (bound to workspace)
         c_resp = await client.post(
             f"http://127.0.0.1:{port}/api/chat/conversations",
-            json={"title": "E2E Fork Parent"},
+            json={
+                "title": "E2E Fork Parent with an excessively long title that should ellipsize cleanly",
+                "exec_node": "pc",
+                "workspace_subpath": "AntiGravity/ai_orchestrator",
+            },
         )
         assert c_resp.status_code == 200
         conv_id = c_resp.json()["id"]
@@ -1941,6 +1945,31 @@ async def test_ui_e2e_chat_fork_branch_workflow(tmp_path: Path) -> None:
             "Array.from(document.querySelectorAll('.chat-sidebar__item, .conv-item, aside button')).some("
             "el => (el.textContent || '').includes('E2E Fork Parent'))"
         )
+        # Verify workspace info renders on a second line below chat title and sidebar stays compact
+        sidebar_metrics = await eval_js("""(() => {
+            const aside = document.querySelector('aside.chat-sidebar');
+            const btn = Array.from(document.querySelectorAll('.chat-conv-item__btn'))
+              .find(el => (el.textContent || '').includes('E2E Fork Parent'));
+            const titleEl = btn?.querySelector('.chat-conv-item__title');
+            const wsEl = btn?.querySelector('.chat-conv-item__ws');
+            if (!aside || !btn || !titleEl || !wsEl) return null;
+            const tr = titleEl.getBoundingClientRect();
+            const wr = wsEl.getBoundingClientRect();
+            return {
+              sidebarWidth: aside.getBoundingClientRect().width,
+              titleBottom: tr.bottom,
+              wsTop: wr.top,
+              wsText: (wsEl.textContent || '').trim(),
+              sidebarOverflow: aside.scrollWidth - aside.clientWidth,
+            };
+        })()""")
+        assert sidebar_metrics is not None
+        assert sidebar_metrics["sidebarWidth"] <= 225, f"Sidebar too wide: {sidebar_metrics}"
+        assert sidebar_metrics["wsTop"] >= sidebar_metrics["titleBottom"] - 1, (
+            f"Workspace label must sit on a 2nd line below title: {sidebar_metrics}"
+        )
+        assert sidebar_metrics["sidebarOverflow"] <= 1, f"Sidebar overflowed: {sidebar_metrics}"
+        assert "pc:" in sidebar_metrics["wsText"]
         await eval_js("""(() => {
             const item = Array.from(document.querySelectorAll('.chat-sidebar__item, .conv-item, aside button'))
               .find(el => (el.textContent || '').includes('E2E Fork Parent'));
