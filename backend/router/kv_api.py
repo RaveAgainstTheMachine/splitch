@@ -5,6 +5,7 @@ Router control-plane endpoints for Tiered KV-Prefix Paging (`/api/kv/*`).
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import time
 
 import httpx
@@ -64,12 +65,21 @@ async def migrate_kv_snapshot(
 
     src_build = (src.telemetry.engine_build or "").strip()
     dst_build = (dst.telemetry.engine_build or "").strip()
-    if src_build and dst_build and src_build != dst_build:
+    if not src_build or not dst_build:
+        return _fail(
+            f"Missing engine build metadata: source='{src_build or 'missing'}', "
+            f"target='{dst_build or 'missing'}'"
+        )
+    if src_build != dst_build:
         return _fail(f"Engine build mismatch: source '{src_build}' != target '{dst_build}'")
 
     src_ctx = int(src.telemetry.context_length or 0)
     dst_ctx = int(dst.telemetry.context_length or 0)
-    if src_ctx > 0 and dst_ctx > 0 and src_ctx != dst_ctx:
+    if src_ctx <= 0 or dst_ctx <= 0:
+        return _fail(
+            f"Missing context length metadata: source={src_ctx}, target={dst_ctx}"
+        )
+    if src_ctx != dst_ctx:
         return _fail(f"Context length mismatch: source {src_ctx} != target {dst_ctx}")
 
     if model and dst.telemetry.models and not any(m.id == model for m in dst.telemetry.models):
@@ -88,14 +98,30 @@ async def migrate_kv_snapshot(
                 return _fail(f"Source export failed (HTTP {r_get.status_code}): {r_get.text[:240]}")
 
             blob_model = (r_get.headers.get("x-splitch-kv-model") or model).strip()
-            if (
-                blob_model
-                and dst.telemetry.models
-                and not any(m.id == blob_model for m in dst.telemetry.models)
-            ):
+            if not blob_model:
+                return _fail("Missing KV snapshot model metadata")
+            if dst.telemetry.models and not any(m.id == blob_model for m in dst.telemetry.models):
                 return _fail(
                     f"Model '{blob_model}' is not available on target node '{target_node_id}'"
                 )
+
+            export_sha = (r_get.headers.get("x-splitch-kv-sha256") or "").strip().lower()
+            if len(export_sha) != 64 or any(c not in "0123456789abcdef" for c in export_sha):
+                return _fail("Missing or invalid SHA-256 header from source KV export")
+            actual_sha = hashlib.sha256(r_get.content).hexdigest()
+            if actual_sha != export_sha:
+                return _fail("KV snapshot SHA-256 mismatch during router relay")
+
+            export_build = (r_get.headers.get("x-splitch-kv-build") or "").strip()
+            if not export_build:
+                return _fail("Missing engine build metadata from source KV export")
+
+            try:
+                export_ctx = int((r_get.headers.get("x-splitch-kv-context") or "").strip())
+            except ValueError:
+                export_ctx = 0
+            if export_ctx <= 0:
+                return _fail("Missing context length metadata from source KV export")
 
             import_headers = {
                 "X-Splitch-KV-Key": eff_target_key,
@@ -103,9 +129,9 @@ async def migrate_kv_snapshot(
                 "X-Splitch-KV-Kind": r_get.headers.get("x-splitch-kv-kind", ""),
                 "X-Splitch-KV-Tokens": r_get.headers.get("x-splitch-kv-tokens", "0"),
                 "X-Splitch-KV-Prefix-Hash": r_get.headers.get("x-splitch-kv-prefix-hash", ""),
-                "X-Splitch-KV-Build": r_get.headers.get("x-splitch-kv-build", src_build),
-                "X-Splitch-KV-Context": r_get.headers.get("x-splitch-kv-context", str(src_ctx)),
-                "X-Splitch-KV-Sha256": r_get.headers.get("x-splitch-kv-sha256", ""),
+                "X-Splitch-KV-Build": export_build,
+                "X-Splitch-KV-Context": str(export_ctx),
+                "X-Splitch-KV-Sha256": export_sha,
             }
             r_put = await client.post(
                 f"{dst.agent_url}/kv/import",

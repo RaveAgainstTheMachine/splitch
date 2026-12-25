@@ -12,8 +12,10 @@ Security invariants:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import re
+import secrets
 from pathlib import Path
 from typing import Any
 
@@ -178,6 +180,46 @@ def vault_read_sync(vault_root: Path, rel_path: str, *, max_chars: int = 24_000)
     return text
 
 
+def _atomic_write_note_sync(vault_root: Path, note_path: Path, content: str) -> int:
+    """Atomically write UTF-8 note text via a unique O_CREAT|O_EXCL temp file without following symlinks."""
+    root_resolved = vault_root.resolve()
+    rel_parts = note_path.relative_to(root_resolved).parts
+    # Re-verify and create parent dirs without crossing symlinks
+    cur = root_resolved
+    for part in rel_parts[:-1]:
+        cur = cur / part
+        if cur.is_symlink():
+            raise ValueError(f"Symlink access blocked in vault: '{note_path.relative_to(root_resolved)}'")
+        cur.mkdir(exist_ok=True)
+    if note_path.is_symlink():
+        raise ValueError(f"Symlink access blocked in vault: '{note_path.relative_to(root_resolved)}'")
+
+    data = content.encode("utf-8")
+    flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_EXCL
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_BINARY", 0)
+    )
+    tmp = note_path.parent / f".{note_path.name}.{secrets.token_hex(8)}.tmp"
+    fd = os.open(str(tmp), flags, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            with contextlib.suppress(OSError):
+                os.fsync(fh.fileno())
+        if note_path.is_symlink():
+            raise ValueError(f"Symlink access blocked in vault: '{note_path.relative_to(root_resolved)}'")
+        os.replace(tmp, note_path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            tmp.unlink(missing_ok=True)
+        raise
+    return len(data)
+
+
 def vault_write_sync(vault_root: Path, rel_path: str, content: str, *, overwrite: bool = True) -> dict[str, Any]:
     violations = find_secret_violations(content)
     if violations:
@@ -188,12 +230,9 @@ def vault_write_sync(vault_root: Path, rel_path: str, content: str, *, overwrite
     note_path = _safe_note_path(vault_root, rel_path)
     if note_path.exists() and not overwrite:
         raise FileExistsError(f"Vault note '{rel_path}' already exists and overwrite=False")
-    note_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = note_path.with_suffix(".md.tmp")
-    tmp.write_text(content, encoding="utf-8")
-    tmp.replace(note_path)
+    nbytes = _atomic_write_note_sync(vault_root, note_path, content)
     rel = note_path.relative_to(vault_root.resolve()).as_posix()
-    return {"ok": True, "path": rel, "bytes": len(content.encode("utf-8"))}
+    return {"ok": True, "path": rel, "bytes": nbytes}
 
 
 def vault_add_todo_sync(vault_root: Path, rel_path: str, item: str) -> dict[str, Any]:
@@ -206,14 +245,11 @@ def vault_add_todo_sync(vault_root: Path, rel_path: str, item: str) -> dict[str,
             f"Secret-scrub guard blocked vault todo ({', '.join(violations)} detected)."
         )
     note_path = _safe_note_path(vault_root, rel_path)
-    note_path.parent.mkdir(parents=True, exist_ok=True)
     existing = note_path.read_text(encoding="utf-8", errors="replace") if note_path.is_file() else ""
     prefix = "" if not existing or existing.endswith("\n") else "\n"
     line = f"- [ ] {clean_item}\n"
     updated = f"{existing}{prefix}{line}"
-    tmp = note_path.with_suffix(".md.tmp")
-    tmp.write_text(updated, encoding="utf-8")
-    tmp.replace(note_path)
+    _atomic_write_note_sync(vault_root, note_path, updated)
     rel = note_path.relative_to(vault_root.resolve()).as_posix()
     return {"ok": True, "path": rel, "added": clean_item}
 

@@ -54,8 +54,8 @@ _SECRET_KEY_SUBSTRINGS = (
     "AUTH",
     "BEARER",
     "PRIVATE",
-    "PAT",
 )
+_PAT_TOKEN_RE = re.compile(r"(?:^|_)PAT(?:_|$)")
 _SECRET_KEY_PREFIXES = (
     "GITHUB_",
     "BRAVE_",
@@ -641,6 +641,8 @@ def is_secret_env_key(key: str) -> bool:
     if not ku:
         return False
     if ku.startswith(_SECRET_KEY_PREFIXES):
+        return True
+    if _PAT_TOKEN_RE.search(ku):
         return True
     return any(tok in ku for tok in _SECRET_KEY_SUBSTRINGS)
 

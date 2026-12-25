@@ -379,34 +379,58 @@ def test_sign_csr_and_ca_bundle_routes_auth_and_hygiene(
         unauth = client.post("/api/system/tls/sign-csr", json={"csr_pem": csr_pem})
         assert unauth.status_code == 401
 
-        signed = client.post(
+        # Unregistered node_id must fail closed
+        unreg = client.post(
             "/api/system/tls/sign-csr",
             headers=headers,
             json={"csr_pem": csr_pem, "node_id": "csr-endpoint-node"},
         )
-        assert signed.status_code == 200, signed.text
-        body = signed.json()
-        assert body["ok"] is True
-        assert body["cert_pem"]
-        assert body["ca_bundle_pem"].strip() == ca_cert_path.read_text(encoding="utf-8").strip()
-        assert body["not_after"]
-        leaf = x509.load_pem_x509_certificate(body["cert_pem"].encode("utf-8"))
-        ca_cert = x509.load_pem_x509_certificate(ca_cert_path.read_bytes())
-        _verify_signed_by(leaf, ca_cert)
+        assert unreg.status_code == 400
 
-        invalid = client.post(
-            "/api/system/tls/sign-csr",
+        # Register the node first, then sign its CSR bound to registered URLs
+        reg = client.post(
+            "/api/nodes",
             headers=headers,
-            json={"csr_pem": _build_wildcard_csr()},
+            json={
+                "id": "csr-endpoint-node",
+                "display_name": "CSR Endpoint Node",
+                "role": "gpu",
+                "agent_url": "http://127.0.0.1:18092",
+                "engine_url": "http://127.0.0.1:18083",
+            },
         )
-        assert invalid.status_code == 400
+        assert reg.status_code == 200, reg.text
+        try:
+            signed = client.post(
+                "/api/system/tls/sign-csr",
+                headers=headers,
+                json={"csr_pem": csr_pem, "node_id": "csr-endpoint-node"},
+            )
+            assert signed.status_code == 200, signed.text
+            body = signed.json()
+            assert body["ok"] is True
+            assert body["cert_pem"]
+            assert body["ca_bundle_pem"].strip() == ca_cert_path.read_text(encoding="utf-8").strip()
+            assert body["not_after"]
+            leaf = x509.load_pem_x509_certificate(body["cert_pem"].encode("utf-8"))
+            ca_cert = x509.load_pem_x509_certificate(ca_cert_path.read_bytes())
+            _verify_signed_by(leaf, ca_cert)
 
-        tampered = client.post(
-            "/api/system/tls/sign-csr",
-            headers=headers,
-            json={"csr_pem": _tamper_csr_signature(csr_pem)},
-        )
-        assert tampered.status_code == 400
+            invalid = client.post(
+                "/api/system/tls/sign-csr",
+                headers=headers,
+                json={"csr_pem": _build_wildcard_csr(), "node_id": "csr-endpoint-node"},
+            )
+            assert invalid.status_code == 400
+
+            tampered = client.post(
+                "/api/system/tls/sign-csr",
+                headers=headers,
+                json={"csr_pem": _tamper_csr_signature(csr_pem), "node_id": "csr-endpoint-node"},
+            )
+            assert tampered.status_code == 400
+        finally:
+            client.delete("/api/nodes/csr-endpoint-node", headers=headers)
 
         bundle_unauth = client.get("/api/system/tls/ca-bundle")
         assert bundle_unauth.status_code == 401

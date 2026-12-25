@@ -1348,7 +1348,10 @@ async def register_node(
 
         try:
             agent_cert_pem, ca_bundle_pem, _ = await asyncio.to_thread(
-                sign_agent_csr, req.csr_pem
+                sign_agent_csr,
+                req.csr_pem,
+                node_id=slug,
+                allowed_urls=[req.agent_url],
             )
         except (ValueError, TypeError, OSError) as exc:
             raise HTTPException(status_code=400, detail=f"Invalid agent CSR: {exc}") from exc

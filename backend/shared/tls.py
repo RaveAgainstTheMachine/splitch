@@ -24,8 +24,10 @@ import shutil
 import socket
 import subprocess
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import urlparse
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -374,14 +376,91 @@ def _sanitize_csr_sans(csr: x509.CertificateSigningRequest) -> list[x509.General
     return san_list
 
 
+def build_node_san_list(
+    *,
+    node_id: str = "",
+    urls: Sequence[str] = (),
+    extra_hosts: Sequence[str] = (),
+) -> tuple[str, list[x509.GeneralName]]:
+    """Build server-authoritative certificate `(subject_cn, san_list)` bound to a node's URLs and ID."""
+    dns_entries: list[str] = []
+    ip_entries: list[str] = []
+    include_loopback = False
+
+    def _add_host(raw_host: str) -> None:
+        nonlocal include_loopback
+        val = (raw_host or "").strip().lower()
+        if not val:
+            return
+        if "*" in val or re.search(r"[\r\n,=\s@]", val):
+            raise ValueError(f"Rejected invalid or wildcard host SAN: {raw_host!r}")
+        if val.startswith("[") and val.endswith("]"):
+            val = val[1:-1]
+        try:
+            ip_obj = ipaddress.ip_address(val)
+        except ValueError:
+            if not SAFE_DNS_RE.fullmatch(val):
+                raise ValueError(f"Rejected invalid DNS host SAN: {raw_host!r}") from None
+            if val == "localhost":
+                include_loopback = True
+            if val not in dns_entries:
+                dns_entries.append(val)
+        else:
+            if ip_obj.is_loopback:
+                include_loopback = True
+            norm_ip = str(ip_obj)
+            if norm_ip not in ip_entries:
+                ip_entries.append(norm_ip)
+
+    for raw_url in urls:
+        cleaned = (raw_url or "").strip()
+        if not cleaned:
+            continue
+        parsed = urlparse(cleaned)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            raise ValueError(f"Invalid node URL for SAN binding: {raw_url!r}")
+        _add_host(parsed.hostname)
+
+    for raw_host in extra_hosts:
+        _add_host(raw_host)
+
+    clean_node_id = (node_id or "").strip().lower()
+    if clean_node_id:
+        if "*" in clean_node_id or not SAFE_DNS_RE.fullmatch(clean_node_id):
+            raise ValueError(f"Rejected invalid node_id for SAN binding: {node_id!r}")
+        if clean_node_id == "localhost":
+            include_loopback = True
+        if clean_node_id not in dns_entries:
+            dns_entries.append(clean_node_id)
+
+    if include_loopback:
+        if "localhost" not in dns_entries:
+            dns_entries.insert(0, "localhost")
+        for lb_ip in ("127.0.0.1", "::1"):
+            if lb_ip not in ip_entries:
+                ip_entries.append(lb_ip)
+
+    san_list: list[x509.GeneralName] = [x509.DNSName(d) for d in dns_entries]
+    san_list.extend(x509.IPAddress(ipaddress.ip_address(ip)) for ip in ip_entries)
+    if not san_list:
+        raise ValueError("Node SAN list must contain at least one valid DNS or IP SAN")
+    cn = (clean_node_id or (dns_entries[0] if dns_entries else ip_entries[0]))[:64]
+    return cn, san_list
+
+
 def sign_agent_csr(
     csr_pem: str,
     *,
     certs_dir: Path | None = None,
     days: int = 825,
+    node_id: str = "",
+    allowed_urls: Sequence[str] | None = None,
+    allowed_hosts: Sequence[str] | None = None,
 ) -> tuple[str, str, str]:
     """Validate a worker PKCS#10 CSR and sign it with the Cluster Root CA.
 
+    When `allowed_urls` or `allowed_hosts` is provided, caller-claimed CSR SANs/CN are
+    ignored and replaced strictly with server-authoritative node-bound SANs.
     Returns `(agent_cert_pem, ca_bundle_pem, not_after_iso)`.
     """
     raw = csr_pem.strip().encode("utf-8")
@@ -391,13 +470,23 @@ def sign_agent_csr(
     if not csr.is_signature_valid:
         raise ValueError("CSR signature verification failed")
 
-    san_list = _sanitize_csr_sans(csr)
-    cn = "splitch-agent"
-    for attr in csr.subject.get_attributes_for_oid(NameOID.COMMON_NAME):
-        cand = str(attr.value).strip()
-        if cand and not re.search(r"[\r\n]", cand):
-            cn = cand[:64]
-            break
+    if allowed_urls is not None or allowed_hosts is not None:
+        # Always reject malformed/wildcard CSR SANs before substituting server-authoritative SANs
+        _sanitize_csr_sans(csr)
+        cn, san_list = build_node_san_list(
+            node_id=node_id,
+            urls=allowed_urls or (),
+            extra_hosts=allowed_hosts or (),
+        )
+    else:
+        san_list = _sanitize_csr_sans(csr)
+        cn = node_id.strip()[:64] or "splitch-agent"
+        if not node_id.strip():
+            for attr in csr.subject.get_attributes_for_oid(NameOID.COMMON_NAME):
+                cand = str(attr.value).strip()
+                if cand and not re.search(r"[\r\n]", cand):
+                    cn = cand[:64]
+                    break
 
     ca_cert_path, ca_key_path, _ = ensure_cluster_ca(certs_dir)
     ca_key, ca_cert = _load_key_and_cert(ca_key_path, ca_cert_path)

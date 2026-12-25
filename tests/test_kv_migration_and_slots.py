@@ -206,6 +206,9 @@ def test_agent_kv_blob_export_import_and_compatibility_guards(
         content=payload,
         headers={
             "X-Splitch-KV-Key": "conv_corrupt",
+            "X-Splitch-KV-Model": "Qwen3-8B",
+            "X-Splitch-KV-Build": "b13581",
+            "X-Splitch-KV-Context": "32768",
             "X-Splitch-KV-Sha256": "0" * 64,
         },
     )
@@ -217,7 +220,9 @@ def test_agent_kv_blob_export_import_and_compatibility_guards(
         content=payload,
         headers={
             "X-Splitch-KV-Key": "conv_badbuild",
+            "X-Splitch-KV-Model": "Qwen3-8B",
             "X-Splitch-KV-Build": "b99999",
+            "X-Splitch-KV-Context": "32768",
             "X-Splitch-KV-Sha256": expected_sha,
         },
     )
@@ -231,6 +236,7 @@ def test_agent_kv_blob_export_import_and_compatibility_guards(
         content=payload,
         headers={
             "X-Splitch-KV-Key": "conv_badctx",
+            "X-Splitch-KV-Model": "Qwen3-8B",
             "X-Splitch-KV-Build": "b13581",
             "X-Splitch-KV-Context": "65536",
             "X-Splitch-KV-Sha256": expected_sha,
@@ -407,17 +413,33 @@ def test_agent_kv_import_empty_oversized_traversal_and_header_fallbacks(
     assert r_over.status_code == 413
     assert not (tmp_path / ".splitch_kv_cache" / "conv_huge.kv").exists()
 
-    # Invalid numeric/kind headers fall back safely while valid payload+SHA succeeds
+    # Invalid kind/tokens headers fall back safely when required metadata (model/build/ctx/SHA) is valid
     payload = b"VALID-KV-PAYLOAD-" * 16
     sha = hashlib.sha256(payload).hexdigest()
+    r_bad_ctx = client.post(
+        "/kv/import",
+        content=payload,
+        headers={
+            "X-Splitch-KV-Key": "conv_badctx_hdr",
+            "X-Splitch-KV-Model": "Qwen3-8B",
+            "X-Splitch-KV-Build": "b13581",
+            "X-Splitch-KV-Context": "bad-ctx",
+            "X-Splitch-KV-Sha256": sha,
+        },
+    )
+    assert r_bad_ctx.status_code == 200
+    assert r_bad_ctx.json()["ok"] is False
+
     r_fallback = client.post(
         "/kv/import",
         content=payload,
         headers={
             "X-Splitch-KV-Key": "conv_fallback",
+            "X-Splitch-KV-Model": "Qwen3-8B",
+            "X-Splitch-KV-Build": "b13581",
+            "X-Splitch-KV-Context": "32768",
             "X-Splitch-KV-Kind": "not-a-valid-kind",
             "X-Splitch-KV-Tokens": "not-an-int",
-            "X-Splitch-KV-Context": "bad-ctx",
             "X-Splitch-KV-Sha256": sha,
         },
     )

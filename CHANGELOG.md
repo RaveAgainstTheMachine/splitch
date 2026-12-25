@@ -3,6 +3,26 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.72.8] - 2026-12-25
+
+### R1 Security Hardening: Symlink-Safe Vault Writes, Approval Gates, Sandbox Env Scrub, Node-Bound Certs & Fail-Closed KV/Windows Sandbox
+- **Atomic Symlink-Safe Vault Writes (`backend/router/vault_kb.py`, `tests/test_r1_security_hardening.py`):**
+  - Added `_atomic_write_note_sync()` using unique random temp files opened with `O_WRONLY | O_CREAT | O_EXCL` (+ `O_NOFOLLOW`/`O_BINARY`, mode `0600`) and parent/target symlink re-checks before `os.replace()`.
+- **Vault Write & Tainted `web_search` Approval Gates (`backend/router/chat_context.py`, `tests/test_r1_security_hardening.py`):**
+  - Required HITL approval for `vault_write` and `vault_add_todo` even under `auto_edits` and `turbo_safe` (auto-allowed only under `conv_auto_approve` or `full_auto`).
+  - Added `web_search` to `_TAINTING_TOOL_NAMES` and required approval for `web_search` once `turn_tainted` or `has_local_file_reads` is true (unless `conv_auto_approve` or `full_auto`).
+- **Cross-OS Sandboxed Command Environment Scrubbing (`backend/agent/tools.py`, `backend/agent/win_sandbox.py`, `backend/shared/secrets.py`, `tests/test_r1_security_hardening.py`):**
+  - Added `build_scrubbed_sandbox_env()` stripping Splitch/cloud/SCM secrets, `is_secret_env_key()` matches, and any URL userinfo credentials (`://...@`, including password-less tokens), applied to Linux `bwrap`, macOS `seatbelt`, Windows AppContainer (`_build_win32_env_block` + `CREATE_UNICODE_ENVIRONMENT`), `wsl-bwrap`, and host fallback.
+  - Tightened `PAT` matching in `is_secret_env_key()` to token boundaries (`(?:^|_)PAT(?:_|$)`) so `PATH`, `PATHEXT`, and `PYTHONPATH` are no longer falsely classified as secrets.
+- **Node-Bound Agent Certificate SANs (`backend/shared/tls.py`, `backend/router/app.py`, `backend/router/settings_api.py`, `tests/test_r1_security_hardening.py`, `tests/test_cluster_ca.py`):**
+  - Added `build_node_san_list()` and updated `sign_agent_csr()` to validate CSR signatures/reject wildcards while binding issued leaf cert SANs/CN strictly to the enrolled node's `agent_url` and `node_id` (excluding loopback unless `agent_url` targets loopback).
+  - Required registered `node_id` on `POST /api/system/tls/sign-csr`.
+- **Fail-Closed KV Import & Migration Verification (`backend/agent/kv_routes.py`, `backend/router/kv_api.py`, `tests/test_r1_security_hardening.py`, `tests/test_kv_migration_and_slots.py`):**
+  - Refused `POST /kv/import` and `migrate_kv_snapshot()` when `model`, `sha256` (must be 64-char hex), `engine_build`, or `context_length` is missing/invalid/mismatched (checking payload size limits first so oversized uploads still return HTTP `413`), independently verifying SHA-256 on router relay, and using unique `O_EXCL` temp files on import.
+- **Windows AppContainer Fail-Closed `icacls` & Job Object Setup (`backend/agent/win_sandbox.py`, `tests/test_r1_security_hardening.py`):**
+  - Checked `icacls` exit codes and timeouts for both `/grant` and `.git` `/deny` without caching failed workspaces; guarded `creationflags` for cross-OS shim tests.
+  - Checked return values of `SetInformationJobObject`, `AssignProcessToJobObject`, `TerminateProcess`, and `ResumeThread` with fail-closed cleanup so orphan processes cannot leak.
+
 ## [0.72.7] - 2026-12-25
 
 ### R0 Security & Correctness Hardening: Secret Host Binding, Structured Truncation, Probe `block` Preservation & Full Router Sweep

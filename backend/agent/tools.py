@@ -24,12 +24,78 @@ import signal
 import subprocess
 import sys
 import tomllib
+from collections.abc import Mapping
 from pathlib import Path
 
 from fastapi import HTTPException
 
 from backend.router.config import default_data_root
 from backend.shared.models import ToolExecRequest, ToolExecResponse, WorkspaceDirListing
+from backend.shared.secrets import is_secret_env_key
+
+_SANDBOX_ENV_DENYLIST = frozenset(
+    {
+        "SPLITCH_API_KEY",
+        "SPLITCH_API_KEY_HASH",
+        "SPLITCH_AGENT_TOKEN",
+        "SPLITCH_MASTER_KEY",
+        "SPLITCH_MASTER_KEY_FILE",
+        "SPLITCH_SESSION_SECRET",
+        "SPLITCH_ROUTER_PUBLIC_KEY",
+        "SPLITCH_VAULT_PATH",
+        "CREDENTIALS_DIRECTORY",
+        "AWS_ACCESS_KEY_ID",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_SESSION_TOKEN",
+        "GOOGLE_APPLICATION_CREDENTIALS",
+        "GH_TOKEN",
+        "NPM_TOKEN",
+        "WSLENV",
+    }
+)
+_SANDBOX_ENV_SAFE_RUNTIME = frozenset(
+    {
+        "PATH",
+        "PATHEXT",
+        "PYTHONPATH",
+        "VIRTUAL_ENV",
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "LANG",
+        "TERM",
+        "SHELL",
+        "PWD",
+        "OLDPWD",
+        "TMPDIR",
+        "TEMP",
+        "TMP",
+        "SYSTEMROOT",
+        "COMSPEC",
+        "WINDIR",
+        "LD_LIBRARY_PATH",
+        "DYLD_LIBRARY_PATH",
+    }
+)
+_URL_CRED_RE = re.compile(r"://[^/\s@]+@")
+
+
+def build_scrubbed_sandbox_env(base_env: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Return a copy of `base_env` (default `os.environ`) stripped of tokens, keys, and URL credentials."""
+    source = os.environ if base_env is None else base_env
+    cleaned: dict[str, str] = {}
+    for k, v in source.items():
+        ku = k.strip().upper()
+        if not ku:
+            continue
+        if _URL_CRED_RE.search(v or ""):
+            continue
+        if ku in _SANDBOX_ENV_DENYLIST:
+            continue
+        if ku not in _SANDBOX_ENV_SAFE_RUNTIME and not ku.startswith("LC_") and is_secret_env_key(ku):
+            continue
+        cleaned[k] = v
+    return cleaned
 
 IGNORED_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "target"}
 MUTATING_WORKSPACE_TOOLS = frozenset({"write_file", "edit_file", "run_command"})
@@ -784,10 +850,12 @@ async def run_sandboxed_shell_command(
     truncated = False
     flood_killed = False
     try:
+        child_env = build_scrubbed_sandbox_env()
         if argv is not None:
             proc = await asyncio.create_subprocess_exec(
                 *argv,
                 cwd=str(cwd),
+                env=child_env,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
                 start_new_session=(os.name != "nt"),
@@ -796,6 +864,7 @@ async def run_sandboxed_shell_command(
             proc = await asyncio.create_subprocess_shell(
                 cmd,
                 cwd=str(cwd),
+                env=child_env,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
                 start_new_session=(os.name != "nt"),

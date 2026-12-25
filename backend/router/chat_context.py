@@ -250,6 +250,7 @@ _TAINTING_TOOL_NAMES = frozenset(
         "list_agents",
         "board_read",
         "web_fetch",
+        "web_search",
     }
 )
 _URL_RE = re.compile(r"https?://[^\s<>\"'`\)\]]+", re.IGNORECASE)
@@ -329,10 +330,12 @@ def requires_tool_approval(
         if turn_tainted or has_local_file_reads or ("?" in url_str):
             return True
         return user_mentioned_urls is not None and url_str not in user_mentioned_urls
-    if tool_name in ("vault_read", "vault_search"):
+    if tool_name in ("vault_read", "vault_search", "web_search"):
         if conv_auto_approve or policy == "full_auto":
             return False
         return bool(turn_tainted or has_local_file_reads)
+    if tool_name in ("vault_write", "vault_add_todo"):
+        return not (conv_auto_approve or policy == "full_auto")
     if tool_name not in APPROVAL_REQUIRED_TOOLS:
         return False
     if tool_name == "run_command":

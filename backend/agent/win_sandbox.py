@@ -22,6 +22,7 @@ import re
 import shutil
 import subprocess
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 
 from backend.shared.models import ToolExecResponse
@@ -134,6 +135,7 @@ def probe_wsl_bwrap_works() -> bool:
 
 _PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES = 0x00020009
 _EXTENDED_STARTUPINFO_PRESENT = 0x00080000
+_CREATE_UNICODE_ENVIRONMENT = 0x00000400
 _CREATE_NO_WINDOW = 0x08000000
 _CREATE_SUSPENDED = 0x00000004
 _STARTF_USESTDHANDLES = 0x00000100
@@ -144,6 +146,16 @@ _SE_GROUP_ENABLED = 0x00000004
 _WIN_CAPABILITY_INTERNET_CLIENT_SID = 78
 _WAIT_TIMEOUT = 0x00000102
 _ERROR_ALREADY_EXISTS_HRESULT = -2147024713  # 0x800700B7
+
+
+def _build_win32_env_block(env: Mapping[str, str]) -> ctypes.Array[ctypes.c_wchar]:
+    """Encode a scrubbed environment mapping as a sorted, double-null-terminated Win32 block."""
+    from backend.agent.tools import build_scrubbed_sandbox_env
+
+    scrubbed = build_scrubbed_sandbox_env(env)
+    items = sorted(scrubbed.items(), key=lambda kv: kv[0].casefold())
+    raw = "".join(f"{k}={v}\0" for k, v in items) + "\0"
+    return ctypes.create_unicode_buffer(raw, len(raw))
 
 
 class _SID_AND_ATTRIBUTES(ctypes.Structure):
@@ -323,30 +335,47 @@ def probe_appcontainer_works() -> bool:
 
 
 def _ensure_workspace_acl(ws_root: Path, sid_str: str) -> None:
-    """Grant AppContainer SID modify access only on `ws_root`, keeping `.git` read-only."""
+    """Grant AppContainer SID modify access only on `ws_root`, keeping `.git` read-only. Fail closed."""
     ws_str = str(ws_root.resolve())
     cache_key = f"{sid_str}:{ws_str.lower()}"
     if cache_key in _GRANTED_WORKSPACES:
         return
     icacls = shutil.which("icacls") or "icacls.exe"
-    subprocess.run(
-        [icacls, ws_str, "/grant", f"*{sid_str}:(OI)(CI)M", "/Q"],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        timeout=10.0,
-        check=False,
-        creationflags=_CREATE_NO_WINDOW,
-    )
-    git_dir = ws_root.resolve() / ".git"
-    if git_dir.exists():
-        subprocess.run(
-            [icacls, str(git_dir), "/deny", f"*{sid_str}:(OI)(CI)W", "/Q"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+    cflags = _CREATE_NO_WINDOW if sys.platform == "win32" else 0
+    try:
+        grant_proc = subprocess.run(
+            [icacls, ws_str, "/grant", f"*{sid_str}:(OI)(CI)M", "/Q"],
+            capture_output=True,
+            text=True,
             timeout=10.0,
             check=False,
-            creationflags=_CREATE_NO_WINDOW,
+            creationflags=cflags,
         )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise OSError(f"icacls /grant failed for '{ws_str}': {exc}") from exc
+    if grant_proc.returncode != 0:
+        err = (grant_proc.stderr or grant_proc.stdout or "").strip()[:300]
+        raise OSError(
+            f"icacls /grant failed (exit {grant_proc.returncode}) for '{ws_str}': {err}"
+        )
+    git_dir = ws_root.resolve() / ".git"
+    if git_dir.exists():
+        try:
+            deny_proc = subprocess.run(
+                [icacls, str(git_dir), "/deny", f"*{sid_str}:(OI)(CI)W", "/Q"],
+                capture_output=True,
+                text=True,
+                timeout=10.0,
+                check=False,
+                creationflags=cflags,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise OSError(f"icacls /deny failed for '{git_dir}': {exc}") from exc
+        if deny_proc.returncode != 0:
+            err = (deny_proc.stderr or deny_proc.stdout or "").strip()[:300]
+            raise OSError(
+                f"icacls /deny failed (exit {deny_proc.returncode}) for '{git_dir}': {err}"
+            )
     _GRANTED_WORKSPACES.add(cache_key)
 
 
@@ -442,6 +471,8 @@ def run_in_appcontainer(
     kernel32.WaitForSingleObject.restype = wt.DWORD
     kernel32.TerminateJobObject.argtypes = [wt.HANDLE, wt.UINT]
     kernel32.TerminateJobObject.restype = wt.BOOL
+    kernel32.TerminateProcess.argtypes = [wt.HANDLE, wt.UINT]
+    kernel32.TerminateProcess.restype = wt.BOOL
     kernel32.GetExitCodeProcess.argtypes = [wt.HANDLE, ctypes.POINTER(wt.DWORD)]
     kernel32.GetExitCodeProcess.restype = wt.BOOL
     kernel32.CloseHandle.argtypes = [wt.HANDLE]
@@ -521,9 +552,10 @@ def run_in_appcontainer(
             raise OSError(f"CreateJobObjectW failed: {ctypes.get_last_error()}")
         jinfo = _JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
         jinfo.BasicLimitInformation.LimitFlags = _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-        kernel32.SetInformationJobObject(
+        if not kernel32.SetInformationJobObject(
             h_job, _JOB_OBJECT_EXTENDED_LIMIT_INFO, ctypes.byref(jinfo), ctypes.sizeof(jinfo)
-        )
+        ):
+            raise OSError(f"SetInformationJobObject failed: {ctypes.get_last_error()}")
 
         si = _STARTUPINFOEXW()
         si.StartupInfo.cb = ctypes.sizeof(_STARTUPINFOEXW)
@@ -532,6 +564,8 @@ def run_in_appcontainer(
         si.StartupInfo.hStdOutput = h_write
         si.StartupInfo.hStdError = h_write
         si.lpAttributeList = ctypes.cast(attr_buf, ctypes.c_void_p)
+
+        env_block = _build_win32_env_block(os.environ)
 
         comspec = os.environ.get("COMSPEC", r"C:\Windows\System32\cmd.exe")
         cmd_line = ctypes.create_unicode_buffer(f'"{comspec}" /d /s /c "{cmd}"')
@@ -542,8 +576,11 @@ def run_in_appcontainer(
             None,
             None,
             True,
-            _EXTENDED_STARTUPINFO_PRESENT | _CREATE_NO_WINDOW | _CREATE_SUSPENDED,
-            None,
+            _EXTENDED_STARTUPINFO_PRESENT
+            | _CREATE_NO_WINDOW
+            | _CREATE_SUSPENDED
+            | _CREATE_UNICODE_ENVIRONMENT,
+            ctypes.cast(env_block, ctypes.c_void_p),
             str(cwd.resolve()),
             ctypes.byref(si),
             ctypes.byref(pi),
@@ -551,8 +588,18 @@ def run_in_appcontainer(
         if not ok:
             raise OSError(f"CreateProcessW (AppContainer) failed: {ctypes.get_last_error()}")
 
-        kernel32.AssignProcessToJobObject(h_job, pi.hProcess)
-        kernel32.ResumeThread(pi.hThread)
+        if not kernel32.AssignProcessToJobObject(h_job, pi.hProcess):
+            term_err = ""
+            if not kernel32.TerminateProcess(pi.hProcess, 1):
+                term_err = f" (cleanup terminate failed: {ctypes.get_last_error()})"
+            raise OSError(f"AssignProcessToJobObject failed: {ctypes.get_last_error()}{term_err}")
+        if kernel32.ResumeThread(pi.hThread) == 0xFFFFFFFF:
+            term_err = ""
+            if not kernel32.TerminateJobObject(h_job, 1) and not kernel32.TerminateProcess(
+                pi.hProcess, 1
+            ):
+                term_err = f" (cleanup terminate failed: {ctypes.get_last_error()})"
+            raise OSError(f"ResumeThread failed: {ctypes.get_last_error()}{term_err}")
 
         # Close write end in parent so pipe EOF occurs when child exits
         kernel32.CloseHandle(h_write)

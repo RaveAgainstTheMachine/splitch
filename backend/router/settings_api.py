@@ -506,8 +506,17 @@ def build_settings_router(
 
         try:
             parsed = SignCsrRequest.model_validate(req)
+            target_node_id = (parsed.node_id or "").strip().lower()
+            if not target_node_id or target_node_id not in cluster.nodes:
+                raise ValueError(
+                    "Unknown node_id; register the node via POST /api/nodes before signing a CSR"
+                )
+            node = cluster.nodes[target_node_id]
             cert_pem, ca_pem, not_after = await asyncio.to_thread(
-                sign_agent_csr, parsed.csr_pem
+                sign_agent_csr,
+                parsed.csr_pem,
+                node_id=node.node_id,
+                allowed_urls=[node.agent_url],
             )
         except (ValueError, TypeError, OSError) as exc:
             raise HTTPException(status_code=400, detail=f"Invalid CSR: {exc}") from exc
