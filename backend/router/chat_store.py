@@ -108,8 +108,6 @@ class ChatStore:
                     FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
                 );
                 CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id, created_at);
-                CREATE INDEX IF NOT EXISTS idx_conversations_list
-                    ON conversations(deleted_at, pinned DESC, updated_at DESC);
                 CREATE TABLE IF NOT EXISTS swarm_runs (
                     id TEXT PRIMARY KEY,
                     conversation_id TEXT NOT NULL,
@@ -290,6 +288,10 @@ class ChatStore:
                 conn.execute(
                     "ALTER TABLE artifacts ADD COLUMN owner TEXT NOT NULL DEFAULT 'local'"
                 )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_conversations_list "
+                "ON conversations(deleted_at, pinned DESC, updated_at DESC)"
+            )
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_conversations_owner ON conversations(owner, updated_at DESC)"
             )

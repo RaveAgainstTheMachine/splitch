@@ -206,6 +206,14 @@ if broken:
 
 # API route & SplitchConfig parity against docs/wiki/
 from backend.router.app import app as _router_app
+from backend.shared.doctor_registry import DOCTOR_COMPAT_VERSION
+if DOCTOR_COMPAT_VERSION != ".".join(ver.split(".")[:2]):
+    print(
+        f"[preflight] ERROR: DOCTOR_COMPAT_VERSION drift: {DOCTOR_COMPAT_VERSION} "
+        f"!= {'.'.join(ver.split('.')[:2])} (v{ver})",
+        file=sys.stderr,
+    )
+    sys.exit(1)
 api_ref = Path("docs/wiki/API-Reference.md").read_text(encoding="utf-8")
 cfg_doc = Path("docs/wiki/Configuration-and-Routing.md").read_text(encoding="utf-8")
 ex_toml = Path("splitch.example.toml").read_text(encoding="utf-8")

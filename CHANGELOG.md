@@ -3,6 +3,20 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.72.2] - 2026-12-25
+
+### CI Integrity & Version-Synced Doctor Registry (Wave 2)
+- **Version-Synced Doctor Repair Registry (`backend/shared/doctor_registry.py`, `backend/shared/updater.py`, `tests/test_doctor_migrations.py`):**
+  - Centralized 10 declarative diagnose-and-repair rules (`DOCTOR_COMPAT_VERSION = "0.72"`) covering historical install eras `v0.44`–`v0.72` (`legacy_placeholder_repo_url`, `legacy_http_desktop_url`, `legacy_install_meta_to_breadcrumb`, `benign_uv_lock_drift`, `ephemeral_or_missing_kv_path`, `engine_binary_alignment`, `sqlite_schema_migrations`, `missing_engine_service`, `macos_tcc_removable_volume`, `desktop_tray_deps`).
+  - Wired `run_registry_checks()` and `run_registry_repairs()` into `run_doctor()` and `fix_doctor_issues()`, removing duplicated repair blocks from `updater.py`.
+  - Verified idempotency, non-benign dirty-tree safety, rule completeness, and `DOCTOR_COMPAT_VERSION` parity across 6 era snapshot fixtures in `tests/test_doctor_migrations.py`.
+- **Fixed Legacy `chats.db` Index Ordering Bug (`backend/router/chat_store.py`, `tests/test_doctor_migrations.py`):**
+  - Moved `CREATE INDEX IF NOT EXISTS idx_conversations_list ON conversations(deleted_at, pinned DESC, updated_at DESC)` after the `ALTER TABLE conversations` migrations so legacy pre-`deleted_at` SQLite databases migrate cleanly instead of failing with `OperationalError: no such column: deleted_at`.
+- **Permanent Router → Agent Contract Gate (`tests/test_router_agent_contract.py`):**
+  - Added AST + Starlette `Route.matches()` contract test auditing all 101 raw router → agent HTTP calls (73 distinct `(method, path)` pairs) against `backend.agent.main:app.router.routes` (0 phantom routes, plus failure-injection check rejecting `POST /workspace/run_command`).
+- **Closed 7 CI Blind Spots (`.github/workflows/ci.yml`, `scripts/preflight.sh`):**
+  - Enabled `--extra desktop` on `macos-latest` and `windows-latest`, set `PYSTRAY_BACKEND=dummy` for headless Linux tests, enforced `uv.lock` and `DOCTOR_COMPAT_VERSION` parity, added `check-release-gate.sh` on PRs targeting `main`, added global anti-`unittest.mock` gate, added `npm audit --audit-level=high` + `pip-audit` (High/Critical blocking), and added an isolated POSIX `install.sh --local --no-ui-build --engine none` temp-HOME smoke test.
+
 ## [0.72.1] - 2026-12-25
 
 ### Live Bug Fixes (Wave 1): macOS/Windows `pystray` Crash, Second-Opinion Verification Route & macOS Engine Stability

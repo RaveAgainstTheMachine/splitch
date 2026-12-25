@@ -17,6 +17,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Astral uv
         uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
@@ -48,7 +50,29 @@ jobs:
           sh -n install.sh
           sh -n scripts/preflight.sh
           sh -n scripts/bump-version.sh
-          uv run --no-sync python -c "import json, tomllib; from pathlib import Path; from backend.version import __version__, is_valid_semver; assert is_valid_semver(__version__); assert __version__ == tomllib.loads(Path('pyproject.toml').read_text())['project']['version'] == json.loads(Path('dashboard/package.json').read_text())['version']"
+          sh -n scripts/sync-wiki.sh
+          sh -n scripts/check-release-gate.sh
+          uv run --no-sync python - <<'PY'
+          import json, re, tomllib
+          from pathlib import Path
+          from backend.version import __version__, is_valid_semver
+          assert is_valid_semver(__version__)
+          proj_ver = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+          dash_ver = json.loads(Path("dashboard/package.json").read_text(encoding="utf-8"))["version"]
+          assert __version__ == proj_ver == dash_ver, f"Version drift: {__version__} vs {proj_ver} vs {dash_ver}"
+          ul_path = Path("uv.lock")
+          if ul_path.is_file():
+              m_ul = re.search(
+                  r'\[\[package\]\]\s*\nname = "splitch"\s*\nversion = "([^"]+)"',
+                  ul_path.read_text(encoding="utf-8"),
+              )
+              assert m_ul and m_ul.group(1) == __version__, f"uv.lock drift: {m_ul.group(1) if m_ul else 'missing'} vs {__version__}"
+          print("SemVer + uv.lock parity verified: v" + __version__)
+          PY
+
+      - name: Check sensitive-path release gate (PR -> main)
+        if: github.event_name == 'pull_request' && github.base_ref == 'main'
+        run: sh scripts/check-release-gate.sh "origin/${{ github.base_ref }}"
 
       - name: Verify docs, wiki & splitch.example.toml parity
         run: |
@@ -57,7 +81,12 @@ jobs:
           from pathlib import Path
           from backend.router.app import app
           from backend.router.config import SplitchConfig
+          from backend.shared.doctor_registry import DOCTOR_COMPAT_VERSION
           from backend.version import __version__ as ver
+
+          assert DOCTOR_COMPAT_VERSION == ".".join(ver.split(".")[:2]), (
+              f"DOCTOR_COMPAT_VERSION drift: {DOCTOR_COMPAT_VERSION} vs v{ver}"
+          )
 
           SplitchConfig.model_validate(tomllib.loads(Path("splitch.example.toml").read_text(encoding="utf-8")))
           assert f"v{ver}" in Path("AGENTS.md").read_text(encoding="utf-8"), "AGENTS.md version drift"
@@ -83,11 +112,81 @@ jobs:
           print("Docs & API parity verified for v" + ver)
           PY
 
+      - name: Enforce anti-internal-mock gate on tests/
+        run: |
+          uv run --no-sync python - <<'PY'
+          import re, subprocess, sys
+          from pathlib import Path
+          bad = []
+          for p in sorted(Path("tests").glob("test_*.py")):
+              for idx, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
+                  if re.search(r"\b(unittest\.mock|MagicMock|AsyncMock)\b", line):
+                      bad.append(f"  {p}:{idx}: forbidden unittest.mock usage: {line.strip()}")
+          if bad:
+              print("ERROR: Forbidden unittest.mock usage in tests/:\n" + "\n".join(bad), file=sys.stderr)
+              sys.exit(1)
+          print("Anti-internal-mock gate passed (0 unittest.mock usages).")
+          PY
+
+      - name: Run dependency security audits (High/Critical only)
+        run: |
+          (cd dashboard && npm audit --audit-level=high --omit=dev)
+          uv run --no-sync --with pip-audit python - <<'PY'
+          import json, subprocess, sys, urllib.request
+          proc = subprocess.run(
+              ["pip-audit", "--skip-editable", "--format", "json"],
+              capture_output=True,
+              text=True,
+              check=False,
+          )
+          data = json.loads(proc.stdout) if proc.stdout.strip().startswith("{") else {"dependencies": []}
+          blocking, warnings = [], []
+          for dep in data.get("dependencies", []):
+              for vuln in dep.get("vulns", []):
+                  vid = vuln.get("id", "unknown")
+                  sev = ""
+                  # Check OSV advisory metadata if present
+                  try:
+                      with urllib.request.urlopen(f"https://api.osv.dev/v1/vulns/{vid}", timeout=5) as resp:
+                          osv = json.loads(resp.read().decode("utf-8"))
+                          sev = str(osv.get("database_specific", {}).get("severity", "")).upper()
+                  except Exception:
+                      sev = "UNKNOWN"
+                  entry = f"{dep.get('name')}=={dep.get('version')} {vid} (severity={sev or 'UNKNOWN'})"
+                  if sev in ("LOW", "MODERATE", "MEDIUM"):
+                      warnings.append(entry)
+                  else:
+                      blocking.append(entry)
+          for w in warnings:
+              print(f"::warning::pip-audit non-blocking advisory: {w}")
+          if blocking:
+              print("ERROR: High/Critical/unrated Python advisories found:\n  " + "\n  ".join(blocking), file=sys.stderr)
+              sys.exit(1)
+          if proc.returncode not in (0, 1):
+              print(proc.stderr, file=sys.stderr)
+              sys.exit(proc.returncode)
+          print("Dependency audit passed (0 High/Critical Python advisories).")
+          PY
+
       - name: Run Ruff static analysis
         run: uv run --no-sync ruff check backend tests
 
       - name: Run unit & integration pytest suite
+        env:
+          PYSTRAY_BACKEND: dummy
         run: uv run --no-sync pytest --ignore=tests/test_ui_e2e.py -q
+
+      - name: Smoke test POSIX install.sh in isolated temp HOME
+        run: |
+          TMP_HOME="$(mktemp -d)"
+          trap 'rm -rf "$TMP_HOME"' EXIT
+          mkdir -p "$TMP_HOME/run"
+          HOME="$TMP_HOME" XDG_CONFIG_HOME="$TMP_HOME/.config" XDG_DATA_HOME="$TMP_HOME/.local/share" XDG_RUNTIME_DIR="$TMP_HOME/run" \
+            SPLITCH_NO_DESKTOP=1 sh install.sh --local --no-ui-build --engine none
+          test -f "$TMP_HOME/.config/splitch/install.json"
+          test -z "$(git status --porcelain)"
+          HOME="$TMP_HOME" XDG_CONFIG_HOME="$TMP_HOME/.config" XDG_DATA_HOME="$TMP_HOME/.local/share" XDG_RUNTIME_DIR="$TMP_HOME/run" \
+            "$TMP_HOME/.local/bin/splitch" doctor --json | uv run --no-sync python -c "import json, sys; d = json.load(sys.stdin); assert isinstance(d.get('checks'), list) and len(d['checks']) >= 5; print('install.sh smoke OK:', len(d['checks']), 'doctor checks')"
 
   ui-e2e:
     name: Browser UI E2E (Headless Chromium)
@@ -96,6 +195,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Astral uv
         uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
@@ -140,6 +241,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Astral uv
         uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
@@ -150,7 +253,7 @@ jobs:
         run: uv python install 3.12
 
       - name: Sync Python dependencies
-        run: uv sync --python 3.12
+        run: uv sync --python 3.12 --extra desktop
 
       - name: Validate install.ps1 under Windows PowerShell 5.1 (irm | iex AST parse)
         if: matrix.os == 'windows-latest'
@@ -188,6 +291,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Astral uv
         uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5

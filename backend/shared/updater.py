@@ -850,6 +850,26 @@ def run_doctor(
                     )
                 )
 
+    # 9. Version-synced declarative doctor repair registry checks
+    from backend.shared.doctor_registry import DoctorContext, run_registry_checks
+
+    reg_ctx = DoctorContext(
+        app_dir=resolved_app,
+        data_root=data_root,
+        data_dir=data_dir,
+        meta=dict(meta),
+        install_mode=str(meta.get("mode") or "source"),
+    )
+    existing_by_name = {c.name: c for c in checks}
+    for rchk in run_registry_checks(reg_ctx):
+        prev = existing_by_name.get(rchk.name)
+        if prev is not None and prev.status in ("warn", "error"):
+            continue
+        if prev is not None and rchk.status == "ok":
+            continue
+        checks.append(rchk)
+        existing_by_name[rchk.name] = rchk
+
     overall_ok = all(c.status != "error" for c in checks)
     return DoctorReport(
         version=VERSION,
@@ -1750,169 +1770,44 @@ def fix_doctor_issues(
         else:
             actions.append(f"Media engine (sd.cpp) install failed: {sd_res.error}")
 
-    # 1. Restore benign dirty uv.lock / filemode drift inside managed checkouts
-    git_bin = shutil.which("git") or "git"
+    # Run all declarative version-synced repair rules idempotently
+    from backend.shared.doctor_registry import DoctorContext, run_registry_repairs
+
+    data_root = default_data_root()
+    data_dir = Path(os.getenv("SPLITCH_DATA_DIR", str(data_root / "data")))
     meta = read_install_meta()
-    if (resolved / ".git").is_dir() and str(meta.get("mode") or "") == "managed":
-        dirty_now = _dirty_entries(resolved, git_bin)
-        if dirty_now and _only_benign_drift(resolved, git_bin, dirty_now):
-            restored = _restore_benign_drift(resolved, git_bin, dirty_now)
-            if restored:
-                actions.append(f"Restored benign managed checkout drift: {', '.join(restored)}")
+    reg_ctx = DoctorContext(
+        app_dir=resolved,
+        data_root=data_root,
+        data_dir=data_dir,
+        meta=dict(meta),
+        install_mode=str(meta.get("mode") or "source"),
+        auto_apply_service_install=True,
+    )
+    reg_actions = run_registry_repairs(reg_ctx)
+    actions.extend(reg_actions)
 
-    # 2. Repair missing/ephemeral --slot-save-path, binary mismatch, or crash-looping engine service
+    # Restart failing engine service if not already restarted by a registry rule
     svc_chk = by_name.get("engine_service")
-    cfg_chk = by_name.get("engine_config")
-    align_chk = by_name.get("engine_binary_alignment")
-    if (cfg_chk and cfg_chk.status == "error") or (align_chk and align_chk.status == "warn") or (
-        svc_chk and svc_chk.status in ("error", "warn")
-    ):
-        kind, llama_unit, cfg_path, exec_args = _read_active_llama_exec_args()
-        if kind == "systemd" and cfg_path is not None and exec_args:
-            import shlex
-
-            from backend.agent.engine_config_routes import strip_llama_managed_flags
-
-            storage_root = (
-                os.getenv("SPLITCH_STORAGE_PATH", "").strip()
-                or str(meta.get("storage_path") or "").strip()
-                or str(default_data_root() / "models")
+    already_restarted = any(
+        a.startswith(("Restarted ", "Installed persistent llama-server")) for a in reg_actions
+    )
+    if svc_chk and svc_chk.status in ("error", "warn") and not already_restarted:
+        kind, llama_unit, _cfg_path, _exec_args = _read_active_llama_exec_args()
+        if kind == "systemd" and shutil.which("systemctl"):
+            _run(["systemctl", "--user", "daemon-reload"], timeout=8.0)
+            _run(["systemctl", "--user", "reset-failed", llama_unit], timeout=5.0)
+            rc_r, _, _ = _run(["systemctl", "--user", "restart", llama_unit], timeout=12.0)
+            if rc_r == 0:
+                actions.append(f"Restarted {llama_unit}")
+        elif kind == "launchd" and shutil.which("launchctl"):
+            uid = os.getuid()
+            rc_k, _, _ = _run(
+                ["launchctl", "kickstart", "-k", f"gui/{uid}/{llama_unit}"],
+                timeout=10.0,
             )
-            eng_meta = read_engine_meta()
-            managed_shim = str(eng_meta.get("shim_path") or "").strip()
-            new_exec = list(exec_args)
-            if managed_shim and Path(managed_shim).is_file() and new_exec[0] != managed_shim:
-                new_exec[0] = managed_shim
-            if cfg_chk and cfg_chk.status == "error":
-                # Replace broken/ephemeral --slot-save-path with persistent default
-                cleaned = strip_llama_managed_flags(new_exec)
-                # Preserve existing non-slot-save-path managed flags from exec_args
-                keep_flags: list[str] = []
-                i = 0
-                while i < len(exec_args):
-                    tok = exec_args[i]
-                    if tok == "--slot-save-path":
-                        i += 2
-                        continue
-                    if tok.startswith("--slot-save-path="):
-                        i += 1
-                        continue
-                    if tok in (
-                        "--ctx-size", "-c", "--cache-type-k", "-ctk", "--cache-type-v", "-ctv",
-                        "--flash-attn", "-fa", "--models-max", "--sleep-idle-seconds",
-                        "--parallel", "-np", "--cache-ram", "-cram",
-                    ) and i + 1 < len(exec_args):
-                        keep_flags.extend([tok, exec_args[i + 1]])
-                        i += 2
-                        continue
-                    i += 1
-                default_kv = Path(storage_root) / ".splitch_kv_cache"
-                default_kv.mkdir(parents=True, exist_ok=True)
-                new_exec = cleaned + keep_flags + ["--slot-save-path", str(default_kv)]
-                mkdir_bin = shutil.which("mkdir") or "/usr/bin/mkdir"
-                dropin_dir = Path.home() / ".config" / "systemd" / "user" / f"{llama_unit}.d"
-                dropin_dir.mkdir(parents=True, exist_ok=True)
-                dropin_file = dropin_dir / "99-splitch-runtime.conf"
-                dropin_file.write_text(
-                    f"[Service]\nExecStartPre={shlex.quote(mkdir_bin)} -p {shlex.quote(str(default_kv))}\n"
-                    f"ExecStart=\nExecStart={' '.join(shlex.quote(a) for a in new_exec)}\n",
-                    encoding="utf-8",
-                )
-                actions.append(f"Restored persistent --slot-save-path to {default_kv} in {dropin_file}")
-            elif align_chk and align_chk.status == "warn" and managed_shim and Path(managed_shim).is_file():
-                dropin_dir = Path.home() / ".config" / "systemd" / "user" / f"{llama_unit}.d"
-                dropin_dir.mkdir(parents=True, exist_ok=True)
-                dropin_file = dropin_dir / "99-splitch-runtime.conf"
-                slot_val = _extract_slot_save_path_from_args(new_exec)
-                mkdir_line = ""
-                if slot_val:
-                    mkdir_bin = shutil.which("mkdir") or "/usr/bin/mkdir"
-                    mkdir_line = f"ExecStartPre={shlex.quote(mkdir_bin)} -p {shlex.quote(slot_val)}\n"
-                dropin_file.write_text(
-                    f"[Service]\n{mkdir_line}ExecStart=\nExecStart={' '.join(shlex.quote(a) for a in new_exec)}\n",
-                    encoding="utf-8",
-                )
-                actions.append(f"Aligned {llama_unit} ExecStart to managed {managed_shim}")
-
-            if shutil.which("systemctl"):
-                _run(["systemctl", "--user", "daemon-reload"], timeout=8.0)
-                _run(["systemctl", "--user", "reset-failed", llama_unit], timeout=5.0)
-                rc_r, _, _ = _run(["systemctl", "--user", "restart", llama_unit], timeout=12.0)
-                if rc_r == 0:
-                    actions.append(f"Restarted {llama_unit}")
-        elif kind == "launchd" and cfg_path is not None and exec_args:
-            import plistlib
-
-            from backend.agent.engine_config_routes import strip_llama_managed_flags
-
-            storage_root = (
-                os.getenv("SPLITCH_STORAGE_PATH", "").strip()
-                or str(meta.get("storage_path") or "").strip()
-                or str(default_data_root() / "models")
-            )
-            eng_meta = read_engine_meta()
-            managed_shim = str(eng_meta.get("shim_path") or "").strip()
-            new_exec = list(exec_args)
-            changed = False
-            if managed_shim and Path(managed_shim).is_file() and new_exec[0] != managed_shim:
-                new_exec[0] = managed_shim
-                changed = True
-            if cfg_chk and cfg_chk.status == "error":
-                cleaned = strip_llama_managed_flags(new_exec)
-                keep_flags = []
-                i = 0
-                while i < len(exec_args):
-                    tok = exec_args[i]
-                    if tok == "--slot-save-path":
-                        i += 2
-                        continue
-                    if tok.startswith("--slot-save-path="):
-                        i += 1
-                        continue
-                    if tok in (
-                        "--ctx-size", "-c", "--cache-type-k", "-ctk", "--cache-type-v", "-ctv",
-                        "--flash-attn", "-fa", "--models-max", "--sleep-idle-seconds",
-                        "--parallel", "-np", "--cache-ram", "-cram",
-                    ) and i + 1 < len(exec_args):
-                        keep_flags.extend([tok, exec_args[i + 1]])
-                        i += 2
-                        continue
-                    i += 1
-                default_kv = Path(storage_root) / ".splitch_kv_cache"
-                default_kv.mkdir(parents=True, exist_ok=True)
-                new_exec = cleaned + keep_flags + ["--slot-save-path", str(default_kv)]
-                changed = True
-                actions.append(f"Restored persistent --slot-save-path to {default_kv} in {cfg_path}")
-            if changed:
-                with contextlib.suppress(OSError, plistlib.InvalidFileException, ValueError):
-                    plist_data = plistlib.loads(cfg_path.read_bytes())
-                    plist_data["ProgramArguments"] = new_exec
-                    cfg_path.write_bytes(plistlib.dumps(plist_data))
-            if shutil.which("launchctl"):
-                uid = os.getuid()
-                rc_k, _, _ = _run(
-                    ["launchctl", "kickstart", "-k", f"gui/{uid}/{llama_unit}"],
-                    timeout=10.0,
-                )
-                if rc_k == 0:
-                    actions.append(f"Restarted LaunchAgent {llama_unit}")
-
-    desk_chk = by_name.get("desktop_router")
-    if desk_chk and desk_chk.status == "warn" and "uses http://" in desk_chk.summary:
-        with contextlib.suppress(ImportError, OSError, ValueError):
-            from backend.desktop.shortcuts import (
-                _check_router_healthy,
-                load_desktop_config,
-                save_desktop_config,
-            )
-
-            dcfg = load_desktop_config()
-            if dcfg.router_url.startswith("http://"):
-                https_url = "https://" + dcfg.router_url.removeprefix("http://").rstrip("/")
-                if _check_router_healthy(https_url, timeout=1.5):
-                    dcfg.router_url = https_url
-                    save_desktop_config(dcfg)
-                    actions.append(f"Upgraded desktop.json router_url to {https_url}")
+            if rc_k == 0:
+                actions.append(f"Restarted LaunchAgent {llama_unit}")
 
     if not actions:
         actions.append("Nothing to fix — all auto-remediable checks are already healthy")
