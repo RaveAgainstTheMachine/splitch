@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import re
+import secrets
 import time
 import uuid
 from typing import Any
@@ -35,6 +36,8 @@ from backend.shared.models import (
     TraceEntry,
     VerificationProbeResult,
 )
+from backend.shared.secrets import sign_tool_approval_ed25519
+from backend.shared.security import sign_tool_approval
 
 _FAMILY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("qwen", re.compile(r"(?:^|[^a-z])qwen|qwq", re.IGNORECASE)),
@@ -520,13 +523,49 @@ async def _run_verification_probe(
         )
 
     try:
+        parsed_args: dict[str, Any] = {"command": command, "timeout_s": 30}
+        approval_nonce = secrets.token_hex(8)
+        target_node = (
+            node.telemetry.node_id
+            if node.telemetry and node.telemetry.node_id
+            else node.node_id
+        )
+        tool_headers: dict[str, str] = {
+            "X-Splitch-Router-Approved": "1",
+            "X-Splitch-Approval-Nonce": approval_nonce,
+            "X-Splitch-Approval-Node": target_node,
+        }
+        if cluster.router_private_key is not None:
+            ts_hdr, sig_hdr = sign_tool_approval_ed25519(
+                cluster.router_private_key,
+                "run_command",
+                parsed_args,
+                workspace_subpath,
+                nonce=approval_nonce,
+                target_node_id=target_node,
+            )
+            tool_headers["X-Splitch-Approval-Ts"] = ts_hdr
+            tool_headers["X-Splitch-Approval-Sig"] = sig_hdr
+        elif cluster.agent_token:
+            ts_hdr, sig_hdr = sign_tool_approval(
+                cluster.agent_token,
+                "run_command",
+                parsed_args,
+                workspace_subpath,
+                nonce=approval_nonce,
+                target_node_id=target_node,
+            )
+            tool_headers["X-Splitch-Approval-Ts"] = ts_hdr
+            tool_headers["X-Splitch-Approval-Sig"] = sig_hdr
+
         resp = await cluster.proxy_client.post(
-            f"{node.agent_url}/workspace/run_command",
+            f"{node.agent_url}/tools/execute",
             json={
-                "command": command,
-                "subpath": workspace_subpath,
-                "timeout_s": 30,
+                "tool": "run_command",
+                "arguments": parsed_args,
+                "workspace_subpath": workspace_subpath,
             },
+            headers=tool_headers,
             auth=cluster.agent_auth(),
             timeout=35.0,
         )
@@ -542,13 +581,15 @@ async def _run_verification_probe(
                 detail=f"Verification command rejected (HTTP {resp.status_code}): {resp.text[:240]}",
             )
         body = resp.json()
-        exit_code = int(body.get("exit_code", 1))
-        stdout = str(body.get("stdout") or "")[:1200]
-        stderr = str(body.get("stderr") or "")[:1200]
+        raw_exit = body.get("exit_code")
+        exit_code = int(raw_exit) if raw_exit is not None else (0 if body.get("ok") else 1)
+        output_text = str(body.get("output") or "")
+        stdout = output_text[:1200] if exit_code == 0 else ""
+        stderr = "" if exit_code == 0 else output_text[:1200]
         return VerificationProbeResult(
             command=command,
             ran=True,
-            ok=(exit_code == 0),
+            ok=bool(body.get("ok", exit_code == 0)),
             exit_code=exit_code,
             sandbox=str(body.get("sandbox") or sandbox),
             node_id=node.node_id,

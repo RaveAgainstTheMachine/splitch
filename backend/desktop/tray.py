@@ -853,6 +853,64 @@ def _reexec_tray(router_url: str | None = None) -> None:
         os._exit(0)
 
 
+def _make_pystray_action(fn: Callable[[], Any]) -> Callable[[Any, Any], None]:
+    """2-parameter action wrapper required by pystray.MenuItem._assert_action()."""
+
+    def _act(_icon: Any, _item: Any) -> None:
+        fn()
+
+    return _act
+
+
+def _make_pystray_checked(is_checked: bool) -> Callable[[Any], bool]:
+    """1-parameter checked wrapper required by pystray.MenuItem()."""
+
+    def _chk(_item: Any) -> bool:
+        return is_checked
+
+    return _chk
+
+
+def build_pystray_menu(items: list[TrayMenuItem]) -> Any:
+    """Convert TrayMenuItem list into a real pystray.Menu (headless-testable)."""
+    import pystray
+
+    def _convert(menu_items: list[TrayMenuItem]) -> list[Any]:
+        out: list[Any] = []
+        for it in menu_items:
+            if it.is_separator:
+                out.append(pystray.Menu.SEPARATOR)
+                continue
+            if it.children:
+                out.append(
+                    pystray.MenuItem(
+                        it.label,
+                        pystray.Menu(*_convert(it.children)),
+                        enabled=it.enabled,
+                    )
+                )
+                continue
+            cb = it.on_click
+            checked = (
+                _make_pystray_checked(it.toggle_state == 1)
+                if it.toggle_type in ("checkmark", "radio")
+                else None
+            )
+            out.append(
+                pystray.MenuItem(
+                    it.label,
+                    _make_pystray_action(cb) if cb else None,
+                    enabled=it.enabled,
+                    checked=checked,
+                    radio=(it.toggle_type == "radio"),
+                    default=(it.label == "Open Web App"),
+                )
+            )
+        return out
+
+    return pystray.Menu(*_convert(items))
+
+
 def _run_pystray_tray(ctrl: TrayController) -> None:
     import pystray
     from PIL import Image
@@ -871,41 +929,8 @@ def _run_pystray_tray(ctrl: TrayController) -> None:
             img_cache[key] = img
         return img_cache[key]
 
-    def _to_pystray_items(items: list[TrayMenuItem]) -> list[Any]:
-        out: list[Any] = []
-        for it in items:
-            if it.is_separator:
-                out.append(pystray.Menu.SEPARATOR)
-                continue
-            if it.children:
-                out.append(
-                    pystray.MenuItem(
-                        it.label,
-                        pystray.Menu(*_to_pystray_items(it.children)),
-                        enabled=it.enabled,
-                    )
-                )
-                continue
-            cb = it.on_click
-            checked = (
-                (lambda _item, _st=it.toggle_state: _st == 1)
-                if it.toggle_type in ("checkmark", "radio")
-                else None
-            )
-            out.append(
-                pystray.MenuItem(
-                    it.label,
-                    (lambda _icon, _item, _cb=cb: _cb()) if cb else None,
-                    enabled=it.enabled,
-                    checked=checked,
-                    radio=(it.toggle_type == "radio"),
-                    default=(it.label == "Open Web App"),
-                )
-            )
-        return out
-
     def _build_menu() -> Any:
-        return pystray.Menu(*_to_pystray_items(ctrl.build_menu()))
+        return build_pystray_menu(ctrl.build_menu())
 
     icon = pystray.Icon("splitch", _get_image(), "Splitch", menu=_build_menu())
 

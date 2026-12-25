@@ -11,6 +11,7 @@ Powers:
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -868,6 +869,24 @@ def install_llama_from_archives(
                         shutil.copy2(lib, dst)
 
         rel_bin = bin_in_stage.relative_to(staging)
+        # On macOS, stabilize the binary path under `<managed_dir>/current/`
+        # so TCC Removable Volumes permissions persist across `bNNNNN` engine updates.
+        if sys.platform == "darwin":
+            cur_dir = staging / "current"
+            if len(rel_bin.parts) == 1:
+                # Flat archive layout: move all unpacked files/libs into staging/current/
+                cur_dir.mkdir(parents=True, exist_ok=True)
+                for item in list(staging.iterdir()):
+                    if item == cur_dir:
+                        continue
+                    item.rename(cur_dir / item.name)
+                rel_bin = Path("current") / bin_in_stage.name
+            elif rel_bin.parts[0] != "current":
+                # Versioned folder layout (e.g. llama-b10001/build/bin/llama-server):
+                # rename top-level folder so sibling lib/*.dylib remain intact.
+                top_dir = staging / rel_bin.parts[0]
+                top_dir.rename(cur_dir)
+                rel_bin = Path("current").joinpath(*rel_bin.parts[1:])
         if managed_dir.exists():
             backup = managed_dir.parent / f".llama-backup-{int(time.time())}"
             if backup.exists():
@@ -942,6 +961,166 @@ def install_llama_from_archives(
             backend=backend,
             error=str(exc),
         )
+
+
+def install_llama_service(
+    *,
+    storage_path: str = "",
+    host: str = "0.0.0.0",
+    port: int = 8081,
+    ctx_size: int = 32768,
+    flash_attn: bool = True,
+    models_max: int = 1,
+    sleep_idle_seconds: int = 600,
+    bin_dir: Path | None = None,
+    start_now: bool = True,
+) -> EngineActionResult:
+    """Create/update a persistent llama-server user service (systemd on Linux, LaunchAgent on macOS)."""
+    import plistlib
+    import shlex
+
+    data_root = default_data_root()
+    meta = read_engine_meta()
+    target_bin_dir = bin_dir or (
+        data_root / "bin" if sys.platform == "win32" else Path.home() / ".local" / "bin"
+    )
+    default_shim = target_bin_dir / ("llama-server.cmd" if sys.platform == "win32" else "llama-server")
+    meta_shim = str(meta.get("shim_path") or "").strip()
+    if bin_dir is not None and default_shim.is_file():
+        llama_bin = str(default_shim)
+    elif meta_shim and Path(meta_shim).is_file():
+        llama_bin = meta_shim
+    elif default_shim.is_file():
+        llama_bin = str(default_shim)
+    else:
+        llama_bin = shutil.which("llama-server") or ""
+    if not llama_bin:
+        return EngineActionResult(
+            ok=False,
+            engine="llama.cpp",
+            action="install",
+            error="No llama-server binary found. Run `splitch engine install llama.cpp` first.",
+        )
+
+    eff_storage = (
+        storage_path.strip()
+        or os.getenv("SPLITCH_STORAGE_PATH", "").strip()
+        or str(data_root / "models")
+    )
+    storage_dir = Path(eff_storage).expanduser()
+    kv_dir = storage_dir / ".splitch_kv_cache"
+    cache_dir = data_root / "cache"
+    log_dir = data_root / "logs"
+    for d in (storage_dir, kv_dir, cache_dir, log_dir):
+        d.mkdir(parents=True, exist_ok=True)
+
+    exec_args = [
+        llama_bin,
+        "--host",
+        host,
+        "--port",
+        str(port),
+        "--models-dir",
+        str(storage_dir),
+        "--slot-save-path",
+        str(kv_dir),
+        "--models-max",
+        str(models_max),
+        "--sleep-idle-seconds",
+        str(sleep_idle_seconds),
+        "--ctx-size",
+        str(ctx_size),
+        "--flash-attn",
+        "on" if flash_attn else "off",
+    ]
+    steps: list[str] = []
+
+    if sys.platform.startswith("linux"):
+        unit_dir = Path.home() / ".config" / "systemd" / "user"
+        unit_dir.mkdir(parents=True, exist_ok=True)
+        unit_file = unit_dir / "splitch-llama.service"
+        mkdir_bin = shutil.which("mkdir") or "/usr/bin/mkdir"
+        unit_txt = (
+            "[Unit]\n"
+            "Description=Splitch llama-server\n"
+            "After=network-online.target\n\n"
+            "[Service]\n"
+            "Type=simple\n"
+            f'Environment="LLAMA_CACHE={cache_dir}"\n'
+            f"ExecStartPre={shlex.quote(mkdir_bin)} -p {shlex.quote(str(kv_dir))}\n"
+            f"ExecStart={' '.join(shlex.quote(a) for a in exec_args)}\n"
+            "Restart=on-failure\n"
+            "RestartSec=5\n\n"
+            "[Install]\n"
+            "WantedBy=default.target\n"
+        )
+        unit_file.write_text(unit_txt, encoding="utf-8")
+        steps.append(f"Wrote systemd user unit -> {unit_file}")
+        if start_now and shutil.which("systemctl"):
+            _run_cmd(["systemctl", "--user", "daemon-reload"], timeout=8.0)
+            rc_en, _, err_en = _run_cmd(
+                ["systemctl", "--user", "enable", "--now", "splitch-llama.service"],
+                timeout=12.0,
+            )
+            if rc_en == 0:
+                steps.append("Enabled and started splitch-llama.service")
+            else:
+                steps.append(f"systemctl enable --now returned {rc_en}: {err_en}")
+        return EngineActionResult(
+            ok=True,
+            engine="llama.cpp",
+            action="install",
+            binary_path=llama_bin,
+            shim_path=llama_bin,
+            steps=steps,
+        )
+
+    if sys.platform == "darwin":
+        agents_dir = Path.home() / "Library" / "LaunchAgents"
+        agents_dir.mkdir(parents=True, exist_ok=True)
+        plist_file = agents_dir / "com.splitch.llama.plist"
+        plist_data = {
+            "Label": "com.splitch.llama",
+            "ProgramArguments": exec_args,
+            "EnvironmentVariables": {
+                "PATH": f"{target_bin_dir}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+                "LLAMA_CACHE": str(cache_dir),
+            },
+            "RunAtLoad": True,
+            "KeepAlive": True,
+            "StandardOutPath": str(log_dir / "com.splitch.llama.out.log"),
+            "StandardErrorPath": str(log_dir / "com.splitch.llama.err.log"),
+        }
+        plist_file.write_bytes(plistlib.dumps(plist_data))
+        with contextlib.suppress(OSError):
+            plist_file.chmod(0o600)
+        steps.append(f"Wrote LaunchAgent plist -> {plist_file}")
+        if start_now and shutil.which("launchctl"):
+            uid = os.getuid()
+            _run_cmd(["launchctl", "bootout", f"gui/{uid}/com.splitch.llama"], timeout=6.0)
+            rc_bs, _, err_bs = _run_cmd(
+                ["launchctl", "bootstrap", f"gui/{uid}", str(plist_file)], timeout=8.0
+            )
+            if rc_bs == 0:
+                _run_cmd(["launchctl", "kickstart", "-k", f"gui/{uid}/com.splitch.llama"], timeout=8.0)
+                steps.append("Loaded and started com.splitch.llama")
+            else:
+                steps.append(f"launchctl bootstrap returned {rc_bs}: {err_bs}")
+        return EngineActionResult(
+            ok=True,
+            engine="llama.cpp",
+            action="install",
+            binary_path=llama_bin,
+            shim_path=llama_bin,
+            steps=steps,
+        )
+
+    return EngineActionResult(
+        ok=False,
+        engine="llama.cpp",
+        action="install",
+        error=f"install-service is not supported on platform '{sys.platform}' (use systemd on Linux or launchd on macOS).",
+    )
 
 
 def sha256_file(path: Path) -> str:

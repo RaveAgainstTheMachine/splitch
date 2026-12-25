@@ -58,7 +58,11 @@ from backend.router.config import default_data_root, load_config
 from backend.router.telemetry import VERSION
 from backend.shared.bench import BenchRunRequest, format_bench_table, run_benchmark_suite
 from backend.shared.cluster_join import convert_standalone_to_worker
-from backend.shared.engines import get_engine_status, install_or_update_engine
+from backend.shared.engines import (
+    get_engine_status,
+    install_llama_service,
+    install_or_update_engine,
+)
 from backend.shared.progress import TerminalProgress
 from backend.shared.secrets import (
     SecretVault,
@@ -1036,7 +1040,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             "Hardware & Engines",
             {"accelerator", "engine_binary", "engine_binary_alignment", "local_engine", "media_engine"},
         ),
-        ("Services & Config", {"engine_service", "engine_config", "data_dir"}),
+        ("Services & Config", {"engine_service", "engine_config", "engine_tcc", "data_dir"}),
         ("Security & Connectivity", {"security", "desktop_router"}),
     ]
     grouped_names = {n for _, ns in groups for n in ns}
@@ -1128,6 +1132,25 @@ def _cmd_engine(args: argparse.Namespace) -> int:
                 print(f"       CUDA runtime asset: {st.matched_cudart_asset}")
         if st.error:
             print(f"  [!]  {st.error}", file=sys.stderr)
+        return 0
+
+    if args.engine_cmd == "install-service":
+        res = install_llama_service(
+            storage_path=str(getattr(args, "models_dir", "") or ""),
+            host=str(getattr(args, "host", "0.0.0.0") or "0.0.0.0"),
+            port=int(getattr(args, "port", 8081) or 8081),
+            ctx_size=int(getattr(args, "ctx_size", 32768) or 32768),
+            flash_attn=not bool(getattr(args, "no_flash_attn", False)),
+            models_max=int(getattr(args, "models_max", 1) or 1),
+            sleep_idle_seconds=int(getattr(args, "sleep_idle_seconds", 600) or 600),
+            bin_dir=Path(args.bin_dir).expanduser() if getattr(args, "bin_dir", None) else None,
+            start_now=not bool(getattr(args, "no_start", False)),
+        )
+        for step in res.steps:
+            print(f"  ✓ {step}")
+        if not res.ok:
+            print(f"[splitch] engine install-service failed: {res.error}", file=sys.stderr)
+            return 1
         return 0
 
     progress = TerminalProgress()
@@ -1584,6 +1607,21 @@ def main() -> None:
     p_eng_up.add_argument("--force", action="store_true", help="Force reinstall even if up to date")
     p_eng_up.add_argument("--dry-run", action="store_true", help="Show resolved update without downloading")
     p_eng_up.set_defaults(func=_cmd_engine)
+
+    p_eng_svc = eng_sub.add_parser(
+        "install-service",
+        help="Install/update persistent llama-server user service (systemd on Linux, LaunchAgent on macOS)",
+    )
+    p_eng_svc.add_argument("--models-dir", default="", help="Override model storage directory")
+    p_eng_svc.add_argument("--host", default="0.0.0.0")
+    p_eng_svc.add_argument("--port", type=int, default=8081)
+    p_eng_svc.add_argument("--ctx-size", type=int, default=32768)
+    p_eng_svc.add_argument("--models-max", type=int, default=1)
+    p_eng_svc.add_argument("--sleep-idle-seconds", type=int, default=600)
+    p_eng_svc.add_argument("--no-flash-attn", action="store_true")
+    p_eng_svc.add_argument("--bin-dir", default=None, help="Directory containing llama-server shim")
+    p_eng_svc.add_argument("--no-start", action="store_true", help="Write unit/plist without starting")
+    p_eng_svc.set_defaults(func=_cmd_engine)
 
     p_upd = sub.add_parser(
         "update",

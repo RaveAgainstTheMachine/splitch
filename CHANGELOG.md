@@ -3,6 +3,18 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.72.1] - 2026-12-25
+
+### Live Bug Fixes (Wave 1): macOS/Windows `pystray` Crash, Second-Opinion Verification Route & macOS Engine Stability
+- **Fixed `pystray` startup crash on macOS & Windows (`backend/desktop/tray.py`, `tests/test_engine_service_and_tcc.py`):**
+  - Replaced 3-arg `lambda _icon, _item, _cb=cb: _cb()` and 2-arg `checked` lambda (rejected by `pystray.MenuItem._assert_action()`) with strict 2-arg / 1-arg closure factories and extracted headless-testable `build_pystray_menu(items)`.
+- **Fixed phantom `/workspace/run_command` 404 in Second Opinion Verification (`backend/router/review_api.py`, `tests/test_second_opinion.py`):**
+  - Replaced the non-existent `POST {agent_url}/workspace/run_command` call with real signed `POST {agent_url}/tools/execute` (`tool="run_command"`, node-bound Ed25519/HMAC approval headers) and migrated `test_second_opinion.py` verification probe tests onto the real `backend.agent.main:app` via `httpx.ASGITransport`.
+- **Stable macOS engine path, `install-service` & TCC hang detector (`backend/shared/engines.py`, `backend/cli.py`, `backend/shared/updater.py`, `tests/test_engine_service_and_tcc.py`):**
+  - On macOS (`darwin`), `install_llama_from_archives()` now installs into `<managed_dir>/current/llama-server` so Removable Volumes TCC approval persists across `bNNNNN` updates.
+  - Added `splitch engine install-service` to generate/reload `splitch-llama.service` (Linux systemd user) or `~/Library/LaunchAgents/com.splitch.llama.plist` (macOS, with `LLAMA_CACHE=~/.local/share/splitch/cache`).
+  - Added `engine_tcc` doctor warning when macOS `com.splitch.llama` is running, `:8081` is unreachable, and `--models-dir` / `~/.cache/huggingface` points under `/Volumes/`.
+
 ## [0.72.0] - 2026-12-25
 
 ### Security & Workspaces (S3): First-Class Workspace-Tied Chats, Hard Node Binding, Node-Bound Approvals & Agent Workspace ACLs

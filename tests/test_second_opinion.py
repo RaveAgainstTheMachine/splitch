@@ -10,9 +10,12 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from backend.agent import main as agent_main
+from backend.agent import tools as agent_tools
 from backend.router.chat_context import compute_static_prefix_hash
 from backend.router.config import SplitchConfig
 from backend.router.review_api import (
@@ -37,10 +40,9 @@ from backend.shared.secrets import SecretVault
 def _start_review_loopback(
     model_replies: dict[str, str],
     *,
-    probe_exit_code: int = 0,
     kv_restore_ok: bool = True,
 ) -> tuple[str, ThreadingHTTPServer, list[dict[str, Any]]]:
-    """Real loopback HTTP server simulating OpenAI /v1/chat/completions, /workspace/run_command & /kv/restore."""
+    """Real loopback HTTP server simulating external OpenAI /v1/chat/completions & /kv/restore."""
     calls: list[dict[str, Any]] = []
 
     class _Handler(BaseHTTPRequestHandler):
@@ -74,17 +76,6 @@ def _start_review_loopback(
                         "id": "chatcmpl-test",
                         "choices": [{"message": {"role": "assistant", "content": reply}}],
                         "usage": {"prompt_tokens": 64, "completion_tokens": 32},
-                    },
-                )
-                return
-            if self.path == "/workspace/run_command":
-                self._send_json(
-                    200,
-                    {
-                        "exit_code": probe_exit_code,
-                        "stdout": "1 passed" if probe_exit_code == 0 else "",
-                        "stderr": "" if probe_exit_code == 0 else "AssertionError: auth bypass",
-                        "sandbox": "bwrap",
                     },
                 )
                 return
@@ -204,20 +195,54 @@ def test_same_family_downweighting_in_consensus() -> None:
     assert any("same-family" in d.lower() for d in dis2)
 
 
+def _make_hybrid_client(agent_origin: str) -> httpx.AsyncClient:
+    """Route `agent_origin` to the real `backend.agent.main:app`; send external URLs over real HTTP."""
+    asgi_tx = httpx.ASGITransport(app=agent_main.app)
+    http_tx = httpx.AsyncHTTPTransport()
+
+    class _DispatchTransport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            port_part = f":{request.url.port}" if request.url.port is not None else ""
+            if f"{request.url.scheme}://{request.url.host}{port_part}" == agent_origin:
+                return await asgi_tx.handle_async_request(request)
+            return await http_tx.handle_async_request(request)
+
+        async def aclose(self) -> None:
+            await http_tx.aclose()
+
+    return httpx.AsyncClient(transport=_DispatchTransport())
+
+
+def _real_sandbox_or_skip() -> str:
+    mode = agent_tools.detect_effective_sandbox()
+    if mode not in ("bwrap", "seatbelt", "appcontainer", "wsl-bwrap"):
+        pytest.skip(f"No OS command sandbox available in this environment (got {mode!r})")
+    return mode
+
+
 def test_second_opinion_n_family_verify_outranks_consensus_and_trace_provenance(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    sandbox = _real_sandbox_or_skip()
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    monkeypatch.setattr(agent_main, "WORKSPACE_ROOT", str(ws))
+    monkeypatch.setattr(agent_main, "ENABLE_TOOLS", True)
+    monkeypatch.setattr(agent_main, "AGENT_TOKEN", "rev-tok-1")
+    monkeypatch.setattr(agent_main, "ROUTER_PUBLIC_KEY", None)
+
     replies = {
         "Qwen3-27B": "Looks reasonable.\nVERDICT: approve",
         "Llama-3.3-8B": "Looks good to me.\nVERDICT: approve",
         "Gemma-3-12B": "Wait, check edge case.\nVERDICT: caution",
     }
-    base_url, srv, _calls = _start_review_loopback(replies, probe_exit_code=1)
+    base_url, srv, _calls = _start_review_loopback(replies)
     try:
         cluster = ClusterState(SplitchConfig(), data_dir=tmp_path)
+        cluster.agent_token = "rev-tok-1"
         cluster.trace_store = TraceStore(tmp_path / "traces.db")
-        cluster._proxy_client = httpx.AsyncClient()
-        cluster.nodes["pc"] = _make_node(
+        cluster._proxy_client = _make_hybrid_client("http://127.0.0.1:8090")
+        node = _make_node(
             "pc",
             base_url=base_url,
             models=[
@@ -225,7 +250,12 @@ def test_second_opinion_n_family_verify_outranks_consensus_and_trace_provenance(
                 LoadedModel(id="Llama-3.3-8B", status="loaded"),
                 LoadedModel(id="Gemma-3-12B", status="loaded"),
             ],
+            cmd_sandbox=sandbox,
         )
+        node.agent_url = "http://127.0.0.1:8090"
+        assert node.telemetry is not None
+        node.telemetry.node_id = agent_main.NODE_ID
+        cluster.nodes["pc"] = node
 
         app = FastAPI()
         app.include_router(build_review_router(cluster))
@@ -236,14 +266,14 @@ def test_second_opinion_n_family_verify_outranks_consensus_and_trace_provenance(
         assert len(cand["candidates"]) == 3
         assert len(cand["recommended"]) == 3
 
-        # Run 3-family review + failing sandboxed verification probe -> execution outranks consensus
+        # Run 3-family review + real failing sandboxed verification probe -> execution outranks consensus
         r = client.post(
             "/api/review/run",
             json={
                 "prompt": "Review backend/router/auth.py CSRF check",
                 "models": ["Qwen3-27B", "Llama-3.3-8B", "Gemma-3-12B"],
                 "mode": "security_review",
-                "verify_command": "pytest tests/test_auth_matrix.py -q",
+                "verify_command": "false",
                 "exec_node": "pc",
                 "synthesize": True,
             },
@@ -533,8 +563,8 @@ def test_verification_probe_tools_disabled_and_unknown_sandbox_refuse_fail_close
         assert "refused verification probe" in b2["verification"]["detail"].lower()
         assert b2["outranked_by_verification"] is False
 
-        # Ensure /workspace/run_command was never called
-        probe_calls = [c for c in calls if c["path"] == "/workspace/run_command"]
+        # Ensure /tools/execute and /workspace/run_command were never called
+        probe_calls = [c for c in calls if c["path"] in ("/workspace/run_command", "/tools/execute")]
         assert probe_calls == []
     finally:
         srv.shutdown()
@@ -542,17 +572,26 @@ def test_verification_probe_tools_disabled_and_unknown_sandbox_refuse_fail_close
 
 
 def test_verification_probe_exit_zero_overrides_unanimous_block_consensus(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    sandbox = _real_sandbox_or_skip()
+    ws = tmp_path / "ws_ok"
+    ws.mkdir()
+    monkeypatch.setattr(agent_main, "WORKSPACE_ROOT", str(ws))
+    monkeypatch.setattr(agent_main, "ENABLE_TOOLS", True)
+    monkeypatch.setattr(agent_main, "AGENT_TOKEN", "rev-tok-2")
+    monkeypatch.setattr(agent_main, "ROUTER_PUBLIC_KEY", None)
+
     replies = {
         "Qwen3-27B": "Potential race condition.\nVERDICT: block",
         "Llama-3.3-8B": "Likely unsafe.\nVERDICT: block",
     }
-    base_url, srv, calls = _start_review_loopback(replies, probe_exit_code=0)
+    base_url, srv, calls = _start_review_loopback(replies)
     try:
         cluster = ClusterState(SplitchConfig(), data_dir=tmp_path)
-        cluster._proxy_client = httpx.AsyncClient()
-        cluster.nodes["pc"] = _make_node(
+        cluster.agent_token = "rev-tok-2"
+        cluster._proxy_client = _make_hybrid_client("http://127.0.0.1:8090")
+        node = _make_node(
             "pc",
             base_url=base_url,
             models=[
@@ -560,8 +599,12 @@ def test_verification_probe_exit_zero_overrides_unanimous_block_consensus(
                 LoadedModel(id="Llama-3.3-8B", status="loaded"),
             ],
             tools_enabled=True,
-            cmd_sandbox="bwrap",
+            cmd_sandbox=sandbox,
         )
+        node.agent_url = "http://127.0.0.1:8090"
+        assert node.telemetry is not None
+        node.telemetry.node_id = agent_main.NODE_ID
+        cluster.nodes["pc"] = node
 
         app = FastAPI()
         app.include_router(build_review_router(cluster))
@@ -572,7 +615,7 @@ def test_verification_probe_exit_zero_overrides_unanimous_block_consensus(
             json={
                 "prompt": "Review lock handling",
                 "models": ["Qwen3-27B", "Llama-3.3-8B"],
-                "verify_command": "pytest tests/test_lock.py -q",
+                "verify_command": "echo verified_ok",
                 "exec_node": "pc",
                 "synthesize": False,
             },
@@ -584,9 +627,10 @@ def test_verification_probe_exit_zero_overrides_unanimous_block_consensus(
         assert body["verification"]["ran"] is True
         assert body["verification"]["ok"] is True
         assert body["verification"]["exit_code"] == 0
+        assert "verified_ok" in body["verification"]["stdout_excerpt"]
         assert body["outranked_by_verification"] is True
         assert body["overall_verdict"] == "approve"
-        assert any(c["path"] == "/workspace/run_command" for c in calls)
+        assert not any(c["path"] == "/workspace/run_command" for c in calls)
     finally:
         srv.shutdown()
         srv.server_close()

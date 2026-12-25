@@ -497,6 +497,59 @@ def _check_engine_services() -> list[DoctorCheck]:
                     fix="Run `splitch doctor --fix` or point ExecStart to the managed shim",
                 )
             )
+
+        # macOS TCC Removable Volumes hang detector
+        if sys.platform == "darwin" and kind == "launchd" and shutil.which("launchctl"):
+            uid = os.getuid()
+            rc_p, p_out, _ = _run(["launchctl", "print", f"gui/{uid}/{llama_unit}"], timeout=4.0)
+            is_running = rc_p == 0 and "state = running" in p_out
+            if is_running:
+                models_arg = ""
+                for idx, tok in enumerate(exec_args):
+                    if tok == "--models-dir" and idx + 1 < len(exec_args):
+                        models_arg = exec_args[idx + 1]
+                        break
+                    if tok.startswith("--models-dir="):
+                        models_arg = tok.split("=", 1)[1]
+                        break
+                hf_cache = Path.home() / ".cache" / "huggingface"
+                hf_under_volumes = False
+                if hf_cache.exists() or hf_cache.is_symlink():
+                    with contextlib.suppress(OSError):
+                        hf_under_volumes = str(hf_cache.resolve()).startswith("/Volumes/")
+                if models_arg.startswith("/Volumes/") or hf_under_volumes:
+                    svc_port = 8081
+                    for idx, tok in enumerate(exec_args):
+                        if tok == "--port" and idx + 1 < len(exec_args):
+                            with contextlib.suppress(ValueError):
+                                svc_port = int(exec_args[idx + 1])
+                            break
+                        if tok.startswith("--port="):
+                            with contextlib.suppress(ValueError):
+                                svc_port = int(tok.split("=", 1)[1])
+                            break
+                    healthy_port = False
+                    try:
+                        r = httpx.get(f"http://127.0.0.1:{svc_port}/health", timeout=0.6)
+                        healthy_port = r.status_code == 200
+                    except httpx.HTTPError:
+                        healthy_port = False
+                    if not healthy_port:
+                        checks.append(
+                            DoctorCheck(
+                                name="engine_tcc",
+                                status="warn",
+                                summary=(
+                                    f"{llama_unit} is running but :{svc_port} is unreachable while accessing /Volumes/ "
+                                    "(likely awaiting macOS TCC Removable Volumes permission)"
+                                ),
+                                detail=models_arg or str(hf_cache),
+                                fix=(
+                                    "Click Allow on the macOS prompt or grant access in "
+                                    "System Settings -> Privacy & Security -> Files & Folders."
+                                ),
+                            )
+                        )
     return checks
 
 
