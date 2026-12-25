@@ -3,6 +3,13 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.72.3] - 2026-12-25
+
+### macOS Tray Fix: Marshal AppKit `NSStatusItem` Updates to Cocoa Main Thread
+- **Fixed `SIGTRAP` (`BSServiceMainRunLoopQueue assertBarrierOnQueue`) crash on macOS (`backend/desktop/tray.py`, `tests/test_engine_service_and_tcc.py`):**
+  - `_run_pystray_tray()` previously mutated `icon.menu` / `icon.icon` / `icon.title` (calling `-[NSStatusItem setMenu:]`) directly from the background WebSocket thread, triggering an immediate `SIGTRAP` crash on macOS.
+  - Added coalescing `_make_tray_sync_scheduler()` and `_darwin_main_thread_dispatch()` (`PyObjCTools.AppHelper.callAfter`), removed the redundant duplicate `icon.update_menu()` call, marshaled `icon.stop()` onto the main thread, and started `_bg_ws()` inside `icon.run(setup=...)` after Cocoa initializes the RunLoop.
+
 ## [0.72.2] - 2026-12-25
 
 ### CI Integrity & Version-Synced Doctor Registry (Wave 2)

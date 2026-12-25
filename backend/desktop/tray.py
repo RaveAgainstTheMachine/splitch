@@ -911,6 +911,49 @@ def build_pystray_menu(items: list[TrayMenuItem]) -> Any:
     return pystray.Menu(*_convert(items))
 
 
+def _make_tray_sync_scheduler(
+    apply_fn: Callable[[], None],
+    dispatch_fn: Callable[[Callable[[], None]], None] | None = None,
+) -> Callable[[], None]:
+    """Return a thread-safe, coalescing scheduler for tray UI/menu updates.
+
+    On macOS (`darwin`), AppKit's `-[NSStatusItem setMenu:]` crashes with
+    `SIGTRAP` (`BSServiceMainRunLoopQueue assertBarrierOnQueue`) when called
+    from a background WebSocket thread. Callers pass `AppHelper.callAfter` as
+    `dispatch_fn` so updates execute strictly on the Cocoa main RunLoop.
+    """
+    lock = threading.Lock()
+    state = {"pending": False}
+
+    def _run_coalesced() -> None:
+        with lock:
+            state["pending"] = False
+        apply_fn()
+
+    def _schedule() -> None:
+        if dispatch_fn is None:
+            apply_fn()
+            return
+        with lock:
+            if state["pending"]:
+                return
+            state["pending"] = True
+        dispatch_fn(_run_coalesced)
+
+    return _schedule
+
+
+def _darwin_main_thread_dispatch() -> Callable[[Callable[[], None]], None] | None:
+    """Return `PyObjCTools.AppHelper.callAfter` on macOS when available."""
+    if sys.platform != "darwin":
+        return None
+    try:
+        from PyObjCTools import AppHelper
+    except ImportError:
+        return None
+    return AppHelper.callAfter
+
+
 def _run_pystray_tray(ctrl: TrayController) -> None:
     import pystray
     from PIL import Image
@@ -933,24 +976,33 @@ def _run_pystray_tray(ctrl: TrayController) -> None:
         return build_pystray_menu(ctrl.build_menu())
 
     icon = pystray.Icon("splitch", _get_image(), "Splitch", menu=_build_menu())
+    dispatch = _darwin_main_thread_dispatch()
 
-    def _sync_icon() -> None:
+    def _apply_sync() -> None:
         title, _ = ctrl.tooltip_summary()
         icon.icon = _get_image()
         icon.title = title[:127]
+        # Setting `icon.menu` invokes `pystray` `_update_menu()` once on the current thread.
         icon.menu = _build_menu()
-        with contextlib.suppress(Exception):
-            icon.update_menu()
 
-    ctrl.on_change(_sync_icon)
-    ctrl.on_quit(icon.stop)
+    def _stop_icon() -> None:
+        if dispatch is not None:
+            dispatch(icon.stop)
+        else:
+            icon.stop()
 
-    # Background asyncio WebSocket thread
+    ctrl.on_change(_make_tray_sync_scheduler(_apply_sync, dispatch))
+    ctrl.on_quit(_stop_icon)
+
+    # Start background WebSocket loop only after pystray initializes the GUI RunLoop
     def _bg_ws() -> None:
         asyncio.run(ctrl.watch_status_loop())
 
-    threading.Thread(target=_bg_ws, daemon=True).start()
-    icon.run()
+    def _setup(ic: Any) -> None:
+        ic.visible = True
+        threading.Thread(target=_bg_ws, daemon=True).start()
+
+    icon.run(setup=_setup)
 
 
 def run_tray(router_url: str | None = None, api_key: str | None = None) -> int:

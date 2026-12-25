@@ -21,7 +21,13 @@ import httpx
 import pytest
 
 from backend.desktop.shortcuts import DesktopConfig
-from backend.desktop.tray import TrayController, TrayMenuItem, build_pystray_menu
+from backend.desktop.tray import (
+    TrayController,
+    TrayMenuItem,
+    _darwin_main_thread_dispatch,
+    _make_tray_sync_scheduler,
+    build_pystray_menu,
+)
 from backend.router.config import default_data_root
 from backend.shared.engines import install_llama_from_archives, install_llama_service
 from backend.shared.updater import _check_engine_services
@@ -219,6 +225,48 @@ def test_build_pystray_menu_from_tray_controller(tmp_path: Path, monkeypatch: py
     assert routing_menu_item.submenu is not None
     sub_items = list(routing_menu_item.submenu.items)
     assert any(si.text == "Auto Split" and si.checked is True for si in sub_items)
+
+
+def test_tray_sync_scheduler_coalesces_and_dispatches_to_main_queue() -> None:
+    import threading
+
+    applied = 0
+    queued: list[Any] = []
+
+    def _apply() -> None:
+        nonlocal applied
+        applied += 1
+
+    sched = _make_tray_sync_scheduler(_apply, dispatch_fn=queued.append)
+
+    # Multiple rapid background calls coalesce into a single main-thread dispatch
+    t = threading.Thread(target=lambda: [sched() for _ in range(5)])
+    t.start()
+    t.join(timeout=5)
+    assert applied == 0
+    assert len(queued) == 1
+
+    # Draining executes apply_fn once and re-arms scheduler for subsequent updates
+    queued.pop(0)()
+    assert applied == 1
+    sched()
+    assert len(queued) == 1
+    queued.pop(0)()
+    assert applied == 2
+
+    # Without a dispatcher, updates apply synchronously
+    sync_sched = _make_tray_sync_scheduler(_apply, dispatch_fn=None)
+    sync_sched()
+    assert applied == 3
+
+
+def test_darwin_main_thread_dispatch_none_outside_darwin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert _darwin_main_thread_dispatch() is None
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert _darwin_main_thread_dispatch() is None
 
 
 # ---------------------------------------------------------------------------
