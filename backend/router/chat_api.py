@@ -464,6 +464,27 @@ def build_chat_router(
     async def update_conversation(
         conv_id: str, patch: ConversationUpdate
     ) -> ConversationSummary:
+        existing = await asyncio.to_thread(store.get_conversation, conv_id)
+        if not existing:
+            raise HTTPException(status_code=404, detail="Conversation not found")
+        changing_node = (
+            patch.exec_node is not None and patch.exec_node.strip() != existing.exec_node.strip()
+        )
+        changing_subpath = (
+            patch.workspace_subpath is not None
+            and patch.workspace_subpath.strip() != existing.workspace_subpath.strip()
+        )
+        is_bound = bool(existing.exec_node.strip() or existing.workspace_subpath.strip())
+        if (changing_node or changing_subpath) and is_bound:
+            msg_count = await asyncio.to_thread(store.count_messages, conv_id)
+            if msg_count > 0:
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        "Workspace binding is locked after the first message. "
+                        "Fork this chat into another workspace instead."
+                    ),
+                )
         res = await asyncio.to_thread(store.update_conversation, conv_id, patch)
         if not res:
             raise HTTPException(status_code=404, detail="Conversation not found")
@@ -526,7 +547,12 @@ def build_chat_router(
         conv_id: str, req: ForkConversationRequest
     ) -> ForkConversationResponse:
         forked = await asyncio.to_thread(
-            store.fork_conversation, conv_id, req.from_message_id, req.title
+            store.fork_conversation,
+            conv_id,
+            req.from_message_id,
+            req.title,
+            exec_node=req.exec_node,
+            workspace_subpath=req.workspace_subpath,
         )
         if not forked:
             raise HTTPException(status_code=404, detail="Conversation or message not found")

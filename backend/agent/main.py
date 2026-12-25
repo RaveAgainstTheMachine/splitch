@@ -147,6 +147,7 @@ from backend.agent.tools import (
     run_post_edit_verification,
     run_sandboxed_shell_command,
 )
+from backend.agent.workspace_acl import require_workspace_acl, required_level_for_tool
 from backend.agent.workspace_git import (
     create_git_worktree,
     get_git_commit_detail,
@@ -1278,6 +1279,7 @@ def _require_tools_enabled() -> None:
 @app.get("/workspace/tree", response_model=WorkspaceTreeListing)
 async def get_workspace_tree(subpath: str = "", dir_path: str = "") -> WorkspaceTreeListing:
     _require_tools_enabled()
+    require_workspace_acl(subpath, "read-only")
     return await asyncio.to_thread(list_workspace_tree, WORKSPACE_ROOT, subpath, dir_path)
 
 
@@ -1286,18 +1288,21 @@ async def get_workspace_files(
     subpath: str = "", q: str = "", limit: int = 30
 ) -> WorkspaceFileSearchResponse:
     _require_tools_enabled()
+    require_workspace_acl(subpath, "read-only")
     return await asyncio.to_thread(search_workspace_files, WORKSPACE_ROOT, subpath, q, limit)
 
 
 @app.get("/workspace/file", response_model=WorkspaceFileContent)
 async def get_workspace_file(subpath: str = "", path: str = "") -> WorkspaceFileContent:
     _require_tools_enabled()
+    require_workspace_acl(subpath, "read-only")
     return await asyncio.to_thread(read_workspace_file, WORKSPACE_ROOT, subpath, path)
 
 
 @app.post("/workspace/agents-md", response_model=AgentsMdPayload)
 async def write_workspace_agents_md(req: AgentsMdWriteRequest) -> AgentsMdPayload:
     _require_tools_enabled()
+    require_workspace_acl(req.subpath, "read-write")
 
     def _write() -> AgentsMdPayload:
         base = Path(WORKSPACE_ROOT).expanduser().resolve()
@@ -1317,6 +1322,7 @@ async def write_workspace_agents_md(req: AgentsMdWriteRequest) -> AgentsMdPayloa
 @app.get("/workspace/git/status", response_model=GitStatusResponse)
 async def get_workspace_git_status(subpath: str = "") -> GitStatusResponse:
     _require_tools_enabled()
+    require_workspace_acl(subpath, "read-only")
     return await asyncio.to_thread(get_git_status, WORKSPACE_ROOT, subpath)
 
 
@@ -1325,54 +1331,63 @@ async def get_workspace_git_diff(
     subpath: str = "", path: str = "", staged: bool = False
 ) -> GitDiffResponse:
     _require_tools_enabled()
+    require_workspace_acl(subpath, "read-only")
     return await asyncio.to_thread(get_git_diff, WORKSPACE_ROOT, subpath, path, staged)
 
 
 @app.post("/workspace/git/stage", response_model=GitActionResponse)
 async def post_workspace_git_stage(req: GitPathsRequest) -> GitActionResponse:
     _require_tools_enabled()
+    require_workspace_acl(req.subpath, "read-write")
     return await asyncio.to_thread(git_stage_paths, WORKSPACE_ROOT, req.subpath, req.paths)
 
 
 @app.post("/workspace/git/unstage", response_model=GitActionResponse)
 async def post_workspace_git_unstage(req: GitPathsRequest) -> GitActionResponse:
     _require_tools_enabled()
+    require_workspace_acl(req.subpath, "read-write")
     return await asyncio.to_thread(git_unstage_paths, WORKSPACE_ROOT, req.subpath, req.paths)
 
 
 @app.post("/workspace/git/discard", response_model=GitActionResponse)
 async def post_workspace_git_discard(req: GitPathsRequest) -> GitActionResponse:
     _require_tools_enabled()
+    require_workspace_acl(req.subpath, "read-write")
     return await asyncio.to_thread(git_discard_paths, WORKSPACE_ROOT, req.subpath, req.paths)
 
 
 @app.post("/workspace/git/commit", response_model=GitActionResponse)
 async def post_workspace_git_commit(req: GitCommitRequest) -> GitActionResponse:
     _require_tools_enabled()
+    require_workspace_acl(req.subpath, "read-write")
     return await asyncio.to_thread(git_commit, WORKSPACE_ROOT, req.subpath, req.message)
 
 
 @app.get("/workspace/git/graph", response_model=GitGraphResponse)
 async def get_workspace_git_graph(subpath: str = "", limit: int = 40) -> GitGraphResponse:
     _require_tools_enabled()
+    require_workspace_acl(subpath, "read-only")
     return await asyncio.to_thread(get_git_graph, WORKSPACE_ROOT, subpath, limit)
 
 
 @app.get("/workspace/git/commit", response_model=GitCommitDetailResponse)
 async def get_workspace_git_commit(subpath: str = "", hash: str = "") -> GitCommitDetailResponse:
     _require_tools_enabled()
+    require_workspace_acl(subpath, "read-only")
     return await asyncio.to_thread(get_git_commit_detail, WORKSPACE_ROOT, subpath, hash)
 
 
 @app.post("/workspace/git/sync", response_model=GitActionResponse)
 async def post_workspace_git_sync(req: GitSyncRequest) -> GitActionResponse:
     _require_tools_enabled()
+    require_workspace_acl(req.subpath, "read-write")
     return await asyncio.to_thread(run_git_sync, WORKSPACE_ROOT, req.subpath, req.action)
 
 
 @app.post("/workspace/worktree/create", response_model=WorktreeActionResponse)
 async def post_workspace_worktree_create(req: WorktreeCreateRequest) -> WorktreeActionResponse:
     _require_tools_enabled()
+    require_workspace_acl(req.subpath, "read-write")
     return await asyncio.to_thread(
         create_git_worktree, WORKSPACE_ROOT, req.subpath, req.agent_id, req.run_id
     )
@@ -1383,12 +1398,14 @@ async def get_workspace_worktree_diff(
     subpath: str = "", agent_id: str = ""
 ) -> WorktreeDiffResponse:
     _require_tools_enabled()
+    require_workspace_acl(subpath, "read-only")
     return await asyncio.to_thread(get_worktree_diff, WORKSPACE_ROOT, subpath, agent_id)
 
 
 @app.post("/workspace/worktree/merge", response_model=WorktreeActionResponse)
 async def post_workspace_worktree_merge(req: WorktreeMergeRequest) -> WorktreeActionResponse:
     _require_tools_enabled()
+    require_workspace_acl(req.subpath, "read-write")
     return await asyncio.to_thread(
         merge_git_worktree, WORKSPACE_ROOT, req.subpath, req.agent_id, req.strategy
     )
@@ -1397,6 +1414,7 @@ async def post_workspace_worktree_merge(req: WorktreeMergeRequest) -> WorktreeAc
 @app.delete("/workspace/worktree/{agent_id}", response_model=WorktreeActionResponse)
 async def delete_workspace_worktree(agent_id: str, subpath: str = "") -> WorktreeActionResponse:
     _require_tools_enabled()
+    require_workspace_acl(subpath, "read-write")
     return await asyncio.to_thread(remove_git_worktree, WORKSPACE_ROOT, subpath, agent_id)
 
 
@@ -1410,6 +1428,15 @@ def _require_tool_approval(
         ts_hdr = request.headers.get("x-splitch-approval-ts", "")
         sig_hdr = request.headers.get("x-splitch-approval-sig", "")
         nonce_hdr = request.headers.get("x-splitch-approval-nonce", "")
+        node_hdr = request.headers.get("x-splitch-approval-node", "").strip()
+        if node_hdr and NODE_ID and node_hdr != NODE_ID:
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    f"Tool approval targets node '{node_hdr}', "
+                    f"but this agent is '{NODE_ID}' (cross-node replay blocked)."
+                ),
+            )
         ok_ed25519 = bool(
             ROUTER_PUBLIC_KEY is not None
             and verify_tool_approval_ed25519(
@@ -1420,6 +1447,7 @@ def _require_tool_approval(
                 arguments,
                 workspace_subpath,
                 nonce=nonce_hdr,
+                target_node_id=node_hdr,
                 replay_cache=DEFAULT_TOOL_NONCE_CACHE,
             )
         )
@@ -1433,6 +1461,7 @@ def _require_tool_approval(
                 arguments,
                 workspace_subpath,
                 nonce=nonce_hdr,
+                target_node_id=node_hdr,
                 replay_cache=DEFAULT_TOOL_NONCE_CACHE,
             )
         )
@@ -1468,6 +1497,7 @@ async def execute_workspace_tool(req: ToolExecRequest, request: Request) -> Tool
             status_code=403,
             detail="Workspace tools are disabled on this node (start with --enable-tools or SPLITCH_ENABLE_TOOLS=1)",
         )
+    require_workspace_acl(req.workspace_subpath, required_level_for_tool(req.tool))
     if req.tool in _MUTATING_WORKSPACE_TOOLS:
         _require_tool_approval(request, req.tool, req.arguments, req.workspace_subpath)
     if req.tool != "run_command":
@@ -1507,6 +1537,7 @@ async def execute_agent_mcp(req: AgentMcpExecRequest, request: Request) -> Agent
         )
     if not req.command.strip():
         raise HTTPException(status_code=400, detail="MCP server missing command")
+    require_workspace_acl(req.workspace_subpath, "exec")
     _require_tool_approval(
         request,
         "mcp_execute",

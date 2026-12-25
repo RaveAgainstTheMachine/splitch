@@ -161,12 +161,27 @@ async def _execute_workspace_agent_tool(
     """Sign and dispatch a workspace tool call to the target splitch-agent node."""
     exec_node = resolve_exec_node(cluster, active_conv.exec_node)
     if not exec_node or not exec_node.online:
-        return False, f"Execution node '{conv.exec_node or 'auto'}' is offline.", None, None, None
+        bound_id = (active_conv.exec_node or conv.exec_node or "").strip()
+        if bound_id:
+            return (
+                False,
+                f"Bound workspace node '{bound_id}' is offline — tool execution paused (no cross-node fallback).",
+                None,
+                None,
+                None,
+            )
+        return False, "No online workspace node is available.", None, None, None
     try:
         approval_nonce = secrets.token_hex(8)
+        target_node = (
+            exec_node.telemetry.node_id
+            if exec_node.telemetry and exec_node.telemetry.node_id
+            else exec_node.node_id
+        )
         tool_headers: dict[str, str] = {
             "X-Splitch-Router-Approved": "1",
             "X-Splitch-Approval-Nonce": approval_nonce,
+            "X-Splitch-Approval-Node": target_node,
         }
         if cluster.router_private_key is not None:
             ts_hdr, sig_hdr = sign_tool_approval_ed25519(
@@ -175,6 +190,7 @@ async def _execute_workspace_agent_tool(
                 parsed_args,
                 conv.workspace_subpath,
                 nonce=approval_nonce,
+                target_node_id=target_node,
             )
             tool_headers["X-Splitch-Approval-Ts"] = ts_hdr
             tool_headers["X-Splitch-Approval-Sig"] = sig_hdr
@@ -185,6 +201,7 @@ async def _execute_workspace_agent_tool(
                 parsed_args,
                 conv.workspace_subpath,
                 nonce=approval_nonce,
+                target_node_id=target_node,
             )
             tool_headers["X-Splitch-Approval-Ts"] = ts_hdr
             tool_headers["X-Splitch-Approval-Sig"] = sig_hdr

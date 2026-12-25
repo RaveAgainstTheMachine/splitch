@@ -1918,3 +1918,33 @@ progress.ctx-bar--err {
   border-radius: 4px;
 }
 
+
+/* S3: Workspace filter & bound workspace badge (zero-pill 4px–6px tokens) */
+.chat-sidebar__ws-filter {
+  padding: 0 0.5rem 0.4rem;
+}
+.chat-sidebar__ws-select {
+  width: 100%;
+  height: 1.75rem;
+  font-size: 0.72rem;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+  color: var(--fg-muted);
+  padding: 0 0.45rem;
+}
+.chat-conv-item__ws {
+  display: block;
+  font-size: 0.66rem;
+  font-family: var(--font-mono, monospace);
+  color: var(--fg-muted);
+  opacity: 0.85;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding-left: 0.8rem;
+}
+.toolbar-pill--warn {
+  border-color: var(--warn, #e5a93c);
+  color: var(--warn, #e5a93c);
+}

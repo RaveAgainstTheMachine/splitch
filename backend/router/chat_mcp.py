@@ -30,13 +30,19 @@ if TYPE_CHECKING:
 
 
 def _mcp_approval_headers(
-    cluster: ClusterState | None, payload: AgentMcpExecRequest
+    cluster: ClusterState | None,
+    payload: AgentMcpExecRequest,
+    *,
+    target_node_id: str = "",
 ) -> dict[str, str]:
     nonce = secrets.token_hex(8)
     headers: dict[str, str] = {
         "X-Splitch-Router-Approved": "1",
         "X-Splitch-Approval-Nonce": nonce,
     }
+    node_tag = target_node_id.strip()
+    if node_tag:
+        headers["X-Splitch-Approval-Node"] = node_tag
     if cluster is None:
         return headers
     args = {
@@ -55,6 +61,7 @@ def _mcp_approval_headers(
             args,
             payload.workspace_subpath,
             nonce=nonce,
+            target_node_id=node_tag,
         )
         headers["X-Splitch-Approval-Ts"] = ts_hdr
         headers["X-Splitch-Approval-Sig"] = sig_hdr
@@ -65,6 +72,7 @@ def _mcp_approval_headers(
             args,
             payload.workspace_subpath,
             nonce=nonce,
+            target_node_id=node_tag,
         )
         headers["X-Splitch-Approval-Ts"] = ts_hdr
         headers["X-Splitch-Approval-Sig"] = sig_hdr
@@ -72,10 +80,17 @@ def _mcp_approval_headers(
 
 
 def resolve_exec_node(cluster: ClusterState, requested_node_id: str) -> NodeStatus | None:
-    """Resolve the workspace/MCP execution node (explicit online node, else first tools-enabled node)."""
-    node = cluster.nodes.get(requested_node_id) if requested_node_id else None
-    if node is not None and node.online:
-        return node
+    """Resolve the workspace/MCP execution node.
+
+    STRICT BINDING: when `requested_node_id` is explicitly set, NEVER silently fall back
+    to another node if it is offline or unknown — return None so callers fail loudly.
+    """
+    req_id = (requested_node_id or "").strip()
+    if req_id:
+        node = cluster.nodes.get(req_id)
+        if node is not None and node.online:
+            return node
+        return None
     return next(
         (
             n
@@ -148,7 +163,15 @@ async def call_mcp_tool(
             arguments=arguments,
         )
         try:
-            headers = _mcp_approval_headers(cluster, payload)
+            headers = _mcp_approval_headers(
+                cluster,
+                payload,
+                target_node_id=(
+                    exec_node.telemetry.node_id
+                    if exec_node.telemetry and exec_node.telemetry.node_id
+                    else exec_node.node_id
+                ),
+            )
             if cluster is not None:
                 r = await cluster.proxy_client.post(
                     f"{exec_node.agent_url}/mcp/execute",
@@ -239,7 +262,15 @@ async def fetch_mcp_tools(
             action="list_tools",
         )
         try:
-            headers = _mcp_approval_headers(cluster, payload)
+            headers = _mcp_approval_headers(
+                cluster,
+                payload,
+                target_node_id=(
+                    exec_node.telemetry.node_id
+                    if exec_node.telemetry and exec_node.telemetry.node_id
+                    else exec_node.node_id
+                ),
+            )
             if cluster is not None:
                 r = await cluster.proxy_client.post(
                     f"{exec_node.agent_url}/mcp/execute",

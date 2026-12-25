@@ -1569,14 +1569,14 @@ def test_exec_node_mcp_proxy_uses_agent_workspace(
     cluster.agent_token = "mcp-test-tok"
     cluster._proxy_client = httpx.AsyncClient(transport=httpx.ASGITransport(app=agent_main.app))
     exec_node = NodeStatus(
-        node_id="pc",
+        node_id=agent_main.NODE_ID,
         display_name="PC",
         role="gpu",
         agent_url="http://127.0.0.1:8090",
         engine_url="http://127.0.0.1:8081",
         online=True,
         telemetry=NodeTelemetry(
-            node_id="pc",
+            node_id=agent_main.NODE_ID,
             role="gpu",
             platform="linux",
             timestamp=1.0,

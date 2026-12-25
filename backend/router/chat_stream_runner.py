@@ -936,20 +936,7 @@ async def stream_chat_events(
                 target_sandbox: str | None = None
                 target_node_label = conv.exec_node
                 if not is_external_mcp:
-                    preview_node = (
-                        cluster.nodes.get(active_conv.exec_node)
-                        if active_conv.exec_node
-                        else None
-                    )
-                    if preview_node is None or not preview_node.online:
-                        preview_node = next(
-                            (
-                                n
-                                for n in cluster.nodes.values()
-                                if n.online and n.telemetry and n.telemetry.tools_enabled
-                            ),
-                            next((n for n in cluster.nodes.values() if n.online), None),
-                        )
+                    preview_node = resolve_exec_node(cluster, active_conv.exec_node)
                     if preview_node is not None:
                         target_node_label = preview_node.node_id
                         if t_name == "run_command":

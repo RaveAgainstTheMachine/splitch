@@ -570,6 +570,7 @@ export interface ConversationSummary {
   parent_conversation_id?: string;
   forked_from_message_id?: string;
   owner?: string;
+  owner_id?: string;
   deleted_at: number | null;
   created_at: number;
   updated_at: number;

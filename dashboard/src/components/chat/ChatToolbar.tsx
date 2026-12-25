@@ -7,6 +7,7 @@ import {
   Folder,
   GitCompareArrows,
   LayoutGrid,
+  Lock,
   Network,
   PanelLeftClose,
   PanelLeftOpen,
@@ -159,40 +160,95 @@ export function ChatToolbar({
           </span>
         )}
 
-        <label htmlFor={execNodeId} className="toolbar-pill">
-          <Cpu size={12} aria-hidden="true" className="toolbar-pill__icon" />
-          <span className="visually-hidden">Tools Node</span>
-          <select
-            id={execNodeId}
-            value={effectiveConfig.exec_node}
-            disabled={streaming}
-            onChange={(e) => updateConfig({ exec_node: e.target.value })}
-          >
-            <option value="">Auto Node</option>
-            {(snapshot?.nodes ?? []).map((n) => {
-              const memMb = n.telemetry?.vram_total_mb || n.telemetry?.ram_total_mb || 0;
-              const memGb = memMb > 0 ? `${(memMb / 1024).toFixed(0)}GB` : "";
-              return (
-                <option key={n.node_id} value={n.node_id}>
-                  {n.display_name}
-                  {memGb ? ` (${memGb})` : ""}
-                  {n.telemetry?.tools_enabled ? "" : " — tools off"}
-                </option>
-              );
-            })}
-          </select>
-        </label>
+        {(() => {
+          const boundNode = effectiveConfig.exec_node.trim();
+          const boundSub = effectiveConfig.workspace_subpath.trim();
+          const isLocked = Boolean(activeConv && hasMessages && (boundNode || boundSub));
+          const boundNodeObj = boundNode
+            ? (snapshot?.nodes ?? []).find((n) => n.node_id === boundNode)
+            : undefined;
+          const wsOffline = Boolean(boundNodeObj && !boundNodeObj.online);
+          const wsEngineDown = Boolean(
+            boundNodeObj &&
+              boundNodeObj.online &&
+              boundNodeObj.telemetry &&
+              !boundNodeObj.telemetry.engine_healthy &&
+              !boundNodeObj.telemetry.strata_healthy &&
+              !boundNodeObj.telemetry.mlx_healthy
+          );
 
-        <button
-          type="button"
-          className="toolbar-pill toolbar-pill--btn"
-          disabled={streaming}
-          onClick={openWorkspaceBrowser}
-          title={`Workspace directory: ${effectiveConfig.workspace_subpath || "."}`}
-        >
-          <Folder size={12} aria-hidden="true" className="toolbar-pill__icon" />
-          <span>{effectiveConfig.workspace_subpath || "workspace"}</span>
-        </button>
+          if (isLocked) {
+            const label = boundNode
+              ? `${boundNodeObj?.display_name || boundNode}:${boundSub || "."}`
+              : boundSub || ".";
+            return (
+              <span
+                className={`toolbar-pill ${wsOffline ? "toolbar-pill--warn" : ""}`}
+                title={
+                  wsOffline
+                    ? `Bound workspace node '${boundNode}' is offline — tool execution paused (no cross-node fallback). Fork chat to switch workspace.`
+                    : wsEngineDown
+                      ? `Workspace '${label}' online (inference engine down — remote model nodes still usable)`
+                      : `Locked workspace binding: ${label} (fork chat to switch)`
+                }
+                aria-label={`Locked workspace ${label}`}
+              >
+                <Lock size={11} aria-hidden="true" className="toolbar-pill__icon" />
+                <span>
+                  {label}
+                  {wsOffline ? " · offline" : wsEngineDown ? " · tools only" : ""}
+                </span>
+              </span>
+            );
+          }
+
+          return (
+            <>
+              <label htmlFor={execNodeId} className="toolbar-pill">
+                <Cpu size={12} aria-hidden="true" className="toolbar-pill__icon" />
+                <span className="visually-hidden">Tools Node</span>
+                <select
+                  id={execNodeId}
+                  value={effectiveConfig.exec_node}
+                  disabled={streaming}
+                  onChange={(e) => updateConfig({ exec_node: e.target.value })}
+                >
+                  <option value="">Auto Node</option>
+                  {(snapshot?.nodes ?? []).map((n) => {
+                    const memMb = n.telemetry?.vram_total_mb || n.telemetry?.ram_total_mb || 0;
+                    const memGb = memMb > 0 ? `${(memMb / 1024).toFixed(0)}GB` : "";
+                    const engNote =
+                      n.online &&
+                      n.telemetry &&
+                      !n.telemetry.engine_healthy &&
+                      !n.telemetry.strata_healthy &&
+                      !n.telemetry.mlx_healthy
+                        ? " — tools only"
+                        : "";
+                    return (
+                      <option key={n.node_id} value={n.node_id}>
+                        {n.display_name}
+                        {memGb ? ` (${memGb})` : ""}
+                        {!n.online ? " — offline" : n.telemetry?.tools_enabled ? engNote : " — tools off"}
+                      </option>
+                    );
+                  })}
+                </select>
+              </label>
+
+              <button
+                type="button"
+                className="toolbar-pill toolbar-pill--btn"
+                disabled={streaming}
+                onClick={openWorkspaceBrowser}
+                title={`Workspace directory: ${effectiveConfig.workspace_subpath || "."}`}
+              >
+                <Folder size={12} aria-hidden="true" className="toolbar-pill__icon" />
+                <span>{effectiveConfig.workspace_subpath || "workspace"}</span>
+              </button>
+            </>
+          );
+        })()}
       </div>
 
       <div className="chat-toolbar__group chat-toolbar__toggles">

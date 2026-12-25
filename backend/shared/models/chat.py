@@ -82,6 +82,7 @@ class ConversationSummary(BaseModel):
     parent_conversation_id: str = ""
     forked_from_message_id: str = ""
     owner: str = "local"
+    owner_id: str = "admin"
     deleted_at: float | None = None
     created_at: float
     updated_at: float
@@ -91,6 +92,8 @@ class ForkConversationRequest(BaseModel):
     from_message_id: str = Field(min_length=1, max_length=64)
     title: str = ""
     fork_kv: bool = True
+    exec_node: str | None = None
+    workspace_subpath: str | None = None
 
 
 class ForkConversationResponse(BaseModel):

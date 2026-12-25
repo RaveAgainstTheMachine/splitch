@@ -78,6 +78,7 @@ class ChatStore:
                     enabled_mcps_json TEXT NOT NULL DEFAULT '[]',
                     system_prompt TEXT NOT NULL DEFAULT '',
                     owner TEXT NOT NULL DEFAULT 'local',
+                    owner_id TEXT NOT NULL DEFAULT 'admin',
                     deleted_at REAL DEFAULT NULL,
                     created_at REAL NOT NULL,
                     updated_at REAL NOT NULL
@@ -212,6 +213,10 @@ class ChatStore:
             if "vault_enabled" not in cols:
                 conn.execute(
                     "ALTER TABLE conversations ADD COLUMN vault_enabled INTEGER NOT NULL DEFAULT 0"
+                )
+            if "owner_id" not in cols:
+                conn.execute(
+                    "ALTER TABLE conversations ADD COLUMN owner_id TEXT NOT NULL DEFAULT 'admin'"
                 )
             sa_cols = {
                 row["name"]
@@ -362,6 +367,7 @@ class ChatStore:
             parent_conversation_id=str(rdict.get("parent_conversation_id") or ""),
             forked_from_message_id=str(rdict.get("forked_from_message_id") or ""),
             owner=str(rdict.get("owner") or "local"),
+            owner_id=str(rdict.get("owner_id") or "admin"),
             deleted_at=row["deleted_at"],
             created_at=row["created_at"],
             updated_at=row["updated_at"],
@@ -699,8 +705,22 @@ class ChatStore:
             )
             return conv_id
 
+    def count_messages(self, conv_id: str) -> int:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM messages WHERE conversation_id = ?",
+                (conv_id,),
+            ).fetchone()
+            return int(row["cnt"]) if row else 0
+
     def fork_conversation(
-        self, conv_id: str, from_message_id: str, title: str = ""
+        self,
+        conv_id: str,
+        from_message_id: str,
+        title: str = "",
+        *,
+        exec_node: str | None = None,
+        workspace_subpath: str | None = None,
     ) -> tuple[ConversationSummary, int] | None:
         """Create a non-destructive child conversation copying messages up through `from_message_id`."""
         with self._connect() as conn:
@@ -736,6 +756,14 @@ class ChatStore:
             )
             src_compacted_ts = float(src_dict.get("compacted_through_ts") or 0.0)
             keep_compaction = src_compacted_ts > 0.0 and src_compacted_ts <= cut_ts
+            target_exec_node = (
+                exec_node if exec_node is not None else str(src_dict.get("exec_node") or "")
+            )
+            target_subpath = (
+                workspace_subpath
+                if workspace_subpath is not None
+                else str(src_dict.get("workspace_subpath") or "")
+            )
             conn.execute(
                 """
                 INSERT INTO conversations (
@@ -744,17 +772,17 @@ class ChatStore:
                     auto_approve, auto_compact, memory_mode, agent_mode, steps_json,
                     pinned, compacted_summary, compacted_through_ts,
                     enabled_skills_json, enabled_mcps_json, system_prompt,
-                    parent_conversation_id, forked_from_message_id, owner,
+                    parent_conversation_id, forked_from_message_id, owner, owner_id,
                     created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     new_id,
                     fork_title,
                     str(src_dict.get("model") or "auto"),
-                    str(src_dict.get("exec_node") or ""),
-                    str(src_dict.get("workspace_subpath") or ""),
+                    target_exec_node,
+                    target_subpath,
                     int(bool(src_dict.get("tools_enabled", 1))),
                     int(bool(src_dict.get("web_search_enabled", 0))),
                     int(bool(src_dict.get("swarm_enabled", 0))),
@@ -772,6 +800,7 @@ class ChatStore:
                     conv_id,
                     from_message_id,
                     str(src_dict.get("owner") or "local"),
+                    str(src_dict.get("owner_id") or "admin"),
                     now,
                     now,
                 ),

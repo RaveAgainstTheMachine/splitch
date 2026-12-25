@@ -3,6 +3,21 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.72.0] - 2026-12-25
+
+### Security & Workspaces (S3): First-Class Workspace-Tied Chats, Hard Node Binding, Node-Bound Approvals & Agent Workspace ACLs
+- **Zero Silent Cross-Node Fallback (`backend/router/chat_mcp.py`, `backend/router/chat_builtin_tools.py`, `backend/router/chat_stream_runner.py`):**
+  - `resolve_exec_node()` now fails loudly (`None`) whenever an explicitly bound `exec_node` is offline or unknown instead of silently falling back to another node's filesystem.
+  - `_execute_workspace_agent_tool()` returns a clear `"Bound workspace node '<id>' is offline — tool execution paused (no cross-node fallback)."` message.
+- **Node-Bound Ed25519 & HMAC Tool Approvals (`backend/shared/secrets.py`, `backend/shared/security.py`, `backend/agent/main.py`):**
+  - Added optional `target_node_id` binding into tool approval signatures (`X-Splitch-Approval-Node`), cryptographically rejecting cross-node replay attempts with HTTP `403` while staying backward-compatible during rolling upgrades.
+- **Agent-Side Per-Workspace ACL (`backend/agent/workspace_acl.py`, `backend/agent/main.py`):**
+  - Added opt-in subpath ACL enforcement (`deny` | `read-only` | `read-write` | `exec`) via `SPLITCH_WORKSPACE_ACL` or `<data_root>/workspace_acl.json`, enforced directly on the Agent across `/tools/execute`, `/mcp/execute`, and all `/workspace/*` routes.
+- **Locked Workspace-Tied Chats & RBAC Groundwork (`backend/router/chat_store.py`, `backend/router/chat_api.py`, `dashboard/src/components/chat/ChatToolbar.tsx`, `dashboard/src/components/chat/ChatSidebar.tsx`):**
+  - Added `owner_id` (`DEFAULT 'admin'`) column and migration to `conversations` as groundwork for future multi-user RBAC (P5).
+  - Locked `(exec_node, workspace_subpath)` mutations with HTTP `409 Conflict` once a bound conversation has messages; added optional `exec_node`/`workspace_subpath` overrides on `POST /api/chat/conversations/{conv_id}/fork`.
+  - Added a locked workspace badge (`offline` / `tools only` decoupling model health from agent reachability) in `ChatToolbar` and a workspace filter selector + workspace labels in `ChatSidebar`.
+
 ## [0.71.2] - 2026-12-25
 
 ### Security Hardening (S2): Obsidian-Compatible Markdown Knowledge Vault

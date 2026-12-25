@@ -70,11 +70,16 @@ def sign_tool_approval(
     *,
     timestamp: int | None = None,
     nonce: str = "",
+    target_node_id: str = "",
 ) -> tuple[str, str]:
     """Produce short-lived HMAC-SHA256 `(ts, sig)` headers proving router approval of a tool call."""
     ts_str = str(int(time.time()) if timestamp is None else int(timestamp))
     payload = _canonical_tool_payload(tool, arguments, workspace_subpath)
-    body = f"{ts_str}:{nonce}:{payload}" if nonce else f"{ts_str}:{payload}"
+    node_tag = target_node_id.strip()
+    if node_tag:
+        body = f"{ts_str}:{nonce}:node={node_tag}:{payload}" if nonce else f"{ts_str}:node={node_tag}:{payload}"
+    else:
+        body = f"{ts_str}:{nonce}:{payload}" if nonce else f"{ts_str}:{payload}"
     sig = hmac.new(secret.encode("utf-8"), body.encode("utf-8"), hashlib.sha256).hexdigest()
     return ts_str, sig
 
@@ -88,6 +93,7 @@ def verify_tool_approval(
     workspace_subpath: str = "",
     *,
     nonce: str = "",
+    target_node_id: str = "",
     max_age_s: int = 60,
     now_ts: float | None = None,
     replay_cache: NonceReplayCache | None = None,
@@ -106,7 +112,13 @@ def verify_tool_approval(
     if replay_cache is not None and not nonce_clean:
         return False
     _, expected = sign_tool_approval(
-        secret, tool, arguments, workspace_subpath, timestamp=ts_val, nonce=nonce_clean
+        secret,
+        tool,
+        arguments,
+        workspace_subpath,
+        timestamp=ts_val,
+        nonce=nonce_clean,
+        target_node_id=target_node_id,
     )
     if not hmac.compare_digest(expected, sig_header.strip().lower()):
         return False

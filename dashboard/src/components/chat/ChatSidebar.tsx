@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type React from "react";
 import {
   ArchiveRestore,
@@ -101,6 +102,21 @@ export function ChatSidebar({
   requestBulkPermanentDelete,
   requestEmptyTrash
 }: ChatSidebarProps) {
+  const [wsFilter, setWsFilter] = useState<string>("__all__");
+  const wsKeyOf = (c: ConversationSummary) => {
+    const n = (c.exec_node || "").trim();
+    const s = (c.workspace_subpath || "").trim();
+    if (!n && !s) return "__general__";
+    return `${n || "auto"}:${s || "."}`;
+  };
+  const uniqueWorkspaces = Array.from(
+    new Set(conversations.map(wsKeyOf).filter((k) => k !== "__general__"))
+  ).sort();
+  const visibleConversations =
+    sidebarView === "chats" && wsFilter !== "__all__"
+      ? filteredConversations.filter((c) => wsKeyOf(c) === wsFilter)
+      : filteredConversations;
+
   return (
     <aside
       className={`chat-sidebar ${sidebarCollapsed ? "chat-sidebar--collapsed" : ""}`}
@@ -221,6 +237,30 @@ export function ChatSidebar({
           Trash ({trash.length})
         </button>
       </div>
+
+      {sidebarView === "chats" && uniqueWorkspaces.length > 0 && (
+        <div className="chat-sidebar__ws-filter">
+          <select
+            aria-label="Filter chats by workspace"
+            value={wsFilter}
+            onChange={(e) => setWsFilter(e.target.value)}
+            className="chat-sidebar__ws-select"
+          >
+            <option value="__all__">All workspaces ({conversations.length})</option>
+            {uniqueWorkspaces.map((wk) => {
+              const cnt = conversations.filter((c) => wsKeyOf(c) === wk).length;
+              return (
+                <option key={wk} value={wk}>
+                  {wk} ({cnt})
+                </option>
+              );
+            })}
+            <option value="__general__">
+              General ({conversations.filter((c) => wsKeyOf(c) === "__general__").length})
+            </option>
+          </select>
+        </div>
+      )}
 
       {selectMode && (
         <div className="chat-bulk-bar" role="group" aria-label="Bulk actions">
@@ -354,13 +394,14 @@ export function ChatSidebar({
         </fieldset>
       ) : (
         <ul className="chat-conv-list">
-          {filteredConversations.length === 0 ? (
+          {visibleConversations.length === 0 ? (
             <li className="muted chat-conv-empty">
               {sidebarView === "chats" ? "No conversations." : "Trash is empty."}
             </li>
           ) : sidebarView === "chats" ? (
-            filteredConversations.map((c) => {
+            visibleConversations.map((c) => {
               const isSelected = c.id === activeId;
+              const wk = wsKeyOf(c);
               return (
                 <li
                   key={c.id}
@@ -380,6 +421,11 @@ export function ChatSidebar({
                       />
                       <span className="chat-conv-item__text">{c.title}</span>
                     </span>
+                    {wk !== "__general__" && (
+                      <span className="chat-conv-item__ws" title={`Bound workspace: ${wk}`}>
+                        {wk}
+                      </span>
+                    )}
                   </button>
                   <div className="row-actions chat-conv-item__actions">
                     <button

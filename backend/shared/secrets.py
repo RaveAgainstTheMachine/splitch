@@ -696,15 +696,24 @@ def sign_tool_approval_ed25519(
     *,
     timestamp: int | None = None,
     nonce: str = "",
+    target_node_id: str = "",
 ) -> tuple[str, str]:
     """Sign a router HITL tool-approval assertion with Ed25519 (agents verify with public key only)."""
     ts_str = str(int(time.time()) if timestamp is None else int(timestamp))
     payload = _canonical_tool_payload(tool, arguments, workspace_subpath)
-    msg = (
-        f"tool:{ts_str}:{nonce}:{payload}".encode()
-        if nonce
-        else f"tool:{ts_str}:{payload}".encode()
-    )
+    node_tag = target_node_id.strip()
+    if node_tag:
+        msg = (
+            f"tool:{ts_str}:{nonce}:node={node_tag}:{payload}".encode()
+            if nonce
+            else f"tool:{ts_str}:node={node_tag}:{payload}".encode()
+        )
+    else:
+        msg = (
+            f"tool:{ts_str}:{nonce}:{payload}".encode()
+            if nonce
+            else f"tool:{ts_str}:{payload}".encode()
+        )
     sig_b64 = base64.urlsafe_b64encode(priv.sign(msg)).decode("ascii").rstrip("=")
     return ts_str, f"ed25519:{sig_b64}"
 
@@ -718,6 +727,7 @@ def verify_tool_approval_ed25519(
     workspace_subpath: str = "",
     *,
     nonce: str = "",
+    target_node_id: str = "",
     max_age_s: int = 60,
     now_ts: float | None = None,
     replay_cache: Any = None,
@@ -739,11 +749,19 @@ def verify_tool_approval_ed25519(
     nonce_clean = nonce.strip()
     if replay_cache is not None and not nonce_clean:
         return False
-    msg = (
-        f"tool:{ts_val}:{nonce_clean}:{payload}".encode()
-        if nonce_clean
-        else f"tool:{ts_val}:{payload}".encode()
-    )
+    node_tag = target_node_id.strip()
+    if node_tag:
+        msg = (
+            f"tool:{ts_val}:{nonce_clean}:node={node_tag}:{payload}".encode()
+            if nonce_clean
+            else f"tool:{ts_val}:node={node_tag}:{payload}".encode()
+        )
+    else:
+        msg = (
+            f"tool:{ts_val}:{nonce_clean}:{payload}".encode()
+            if nonce_clean
+            else f"tool:{ts_val}:{payload}".encode()
+        )
     try:
         pub.verify(sig_bytes, msg)
     except InvalidSignature:
