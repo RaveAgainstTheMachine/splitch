@@ -617,14 +617,22 @@ if ($Local) {
     Write-Ok "Extracted Splitch ($TargetBranch) into $AppDir"
 }
 
-# Step 4: Sync Python Environment via uv
+# Step 4: Sync Python Environment via uv (prefer --frozen to keep uv.lock clean)
 Show-StepBar 4 $TotalSteps "Syncing Python environment"
 Push-Location $AppDir
 try {
+    $UvArgs = @("sync", "--frozen", "--python", $Python, "--no-dev")
+    $UvFallbackArgs = @("sync", "--python", $Python, "--no-dev")
     if (-not $NoDesktop -and ((-not $AgentOnly) -or (Test-Path (Join-Path $DataRoot "desktop.json")))) {
-        & uv sync --python $Python --no-dev --extra desktop
-    } else {
-        & uv sync --python $Python --no-dev
+        $UvArgs += @("--extra", "desktop")
+        $UvFallbackArgs += @("--extra", "desktop")
+    }
+    & uv @UvArgs
+    if ($LASTEXITCODE -ne 0) {
+        & uv @UvFallbackArgs
+        if ((Test-Path (Join-Path $AppDir ".git")) -and (Get-Command git -ErrorAction SilentlyContinue)) {
+            & git checkout -- uv.lock 2>$null | Out-Null
+        }
     }
 } finally {
     Pop-Location
@@ -849,6 +857,28 @@ if ($StoragePath) {
 $MetaJson = ($Meta | ConvertTo-Json -Depth 4) + "`r`n"
 [System.IO.File]::WriteAllText($MetaPath, $MetaJson, [System.Text.UTF8Encoding]::new($false))
 
+# Mirror into fixed per-user breadcrumb (%APPDATA%\splitch\install.json)
+try {
+    $BcBase = if ($env:APPDATA) { $env:APPDATA } else { Join-Path $HOME "AppData\Roaming" }
+    $BcDir = Join-Path $BcBase "splitch"
+    New-Item -ItemType Directory -Force -Path $BcDir | Out-Null
+    $BcPath = Join-Path $BcDir "install.json"
+    $Bc = @{
+        schema_version = 1
+        data_root      = $DataRoot
+        install_dir    = $AppDir
+        bin_dir        = $BinDir
+        mode           = $InstallMode
+        repo_url       = $RepoUrl
+        branch         = $TargetBranch
+        agent_only     = [bool]$AgentOnly
+        updated_at     = $NowTs
+    }
+    if ($StoragePath) { $Bc["storage_path"] = $StoragePath }
+    $BcJson = ($Bc | ConvertTo-Json -Depth 4) + "`r`n"
+    [System.IO.File]::WriteAllText($BcPath, $BcJson, [System.Text.UTF8Encoding]::new($false))
+} catch {}
+
 if ($Join) {
     Write-Step "Registering and starting splitch-agent -> $Join..."
     $AgentArgs = @("-m", "backend.cli", "agent", "--join", $Join)
@@ -862,6 +892,11 @@ if ($Join) {
     & $VenvPython @($AgentArgs + "--join-only")
     Start-Process -FilePath $VenvPython -ArgumentList ($AgentArgs | Where-Object { $_ -ne "--join-token" -and $_ -ne $JoinToken -and $_ -ne "--join" -and $_ -ne $Join }) -WindowStyle Hidden
     Write-Ok "Registered node and launched splitch-agent in background"
+} else {
+    try {
+        $Restarted = (& $VenvPython -c "from backend.shared.updater import _restart_active_services; print(', '.join(_restart_active_services()))" 2>$null).Trim()
+        if ($Restarted) { Write-Ok "Restarted active services: $Restarted" }
+    } catch {}
 }
 Write-Host ""
 Write-Step "Splitch is ready!"

@@ -745,7 +745,9 @@ def test_apply_engine_runtime_config_systemd_override_and_endpoints(
     assert applied.apply_restart is False
 
     override_txt = override_file.read_text(encoding="utf-8")
-    assert override_txt.startswith("[Service]\nExecStart=\nExecStart=")
+    assert override_txt.startswith("[Service]\n")
+    assert "ExecStartPre=" in override_txt and " -p " in override_txt
+    assert "\nExecStart=\nExecStart=" in override_txt
     exec_line = next(
         ln
         for ln in override_txt.splitlines()

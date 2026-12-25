@@ -75,5 +75,18 @@ if rp.is_file():
     r_txt = re.sub(r"(SPLITCH_REF=)v[0-9]+\.[0-9]+\.[0-9]+", rf"\g<1>v{new_ver}", r_txt)
     rp.write_text(r_txt, encoding="utf-8")
 
+# 6. uv.lock editable package version (prevents unfrozen uv sync from dirtying managed checkouts)
+ul = Path("uv.lock")
+if ul.is_file():
+    ul_txt = ul.read_text(encoding="utf-8")
+    ul_new, count = re.subn(
+        r'(\[\[package\]\]\s*\nname = "splitch"\s*\nversion = ")[^"]+(")',
+        rf"\g<1>{new_ver}\g<2>",
+        ul_txt,
+        count=1,
+    )
+    if count:
+        ul.write_text(ul_new, encoding="utf-8")
+
 print(f"Bumped Splitch version: v{cur_ver} -> v{new_ver}")
 PY

@@ -69,6 +69,19 @@ if not (py_ver == proj_ver == dash_ver):
         file=sys.stderr,
     )
     sys.exit(1)
+ul_path = Path("uv.lock")
+if ul_path.is_file():
+    m_ul = re.search(
+        r'\[\[package\]\]\s*\nname = "splitch"\s*\nversion = "([^"]+)"',
+        ul_path.read_text(encoding="utf-8"),
+    )
+    if m_ul and m_ul.group(1) != py_ver:
+        print(
+            f"[preflight] ERROR: uv.lock version drift: uv.lock={m_ul.group(1)}, "
+            f"backend/version.py={py_ver}. Run ./scripts/bump-version.sh or uv lock --offline.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
 print(f"  ✓ SemVer 2.0.0 parity verified: v{py_ver}")
 
 def _parse_ver(v: str) -> tuple[int, int, int]:

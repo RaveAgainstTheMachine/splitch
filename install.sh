@@ -247,6 +247,30 @@ if [ "$SPLITCH_UNINSTALL" = "1" ]; then
   exit 0
 fi
 
+# ── 0. Hydrate defaults from canonical per-user breadcrumb (CWD-independent) ─
+SPLITCH_BREADCRUMB="${XDG_CONFIG_HOME:-$HOME/.config}/splitch/install.json"
+_bc_val() {
+  _key="$1"
+  [ -f "$SPLITCH_BREADCRUMB" ] || return 0
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import json,sys; d=json.load(open(sys.argv[1],"r",encoding="utf-8")); v=d.get(sys.argv[2]); print("" if v is None else (1 if v is True else (0 if v is False else v)))' "$SPLITCH_BREADCRUMB" "$_key" 2>/dev/null || true
+  fi
+}
+if [ "$SPLITCH_LOCAL" != "1" ] && [ -f "$SPLITCH_BREADCRUMB" ]; then
+  _bc_dr="$(_bc_val data_root)"
+  _bc_id="$(_bc_val install_dir)"
+  _bc_bd="$(_bc_val bin_dir)"
+  _bc_sp="$(_bc_val storage_path)"
+  _bc_br="$(_bc_val branch)"
+  _bc_ao="$(_bc_val agent_only)"
+  [ -n "${_bc_dr:-}" ] && [ "$SPLITCH_DATA_ROOT" = "$HOME/.local/share/splitch" ] && SPLITCH_DATA_ROOT="$_bc_dr"
+  [ -n "${_bc_id:-}" ] && [ "$SPLITCH_HOME" = "$HOME/.local/share/splitch/app" ] && SPLITCH_HOME="$_bc_id"
+  [ -n "${_bc_bd:-}" ] && [ "$SPLITCH_BIN_DIR" = "$HOME/.local/bin" ] && SPLITCH_BIN_DIR="$_bc_bd"
+  [ -n "${_bc_sp:-}" ] && [ -z "$SPLITCH_STORAGE_PATH" ] && SPLITCH_STORAGE_PATH="$_bc_sp"
+  [ -n "${_bc_br:-}" ] && [ "$SPLITCH_BRANCH" = "main" ] && SPLITCH_BRANCH="$_bc_br"
+  [ "${_bc_ao:-}" = "1" ] && [ "$SPLITCH_AGENT_ONLY" = "0" ] && SPLITCH_AGENT_ONLY="1"
+fi
+
 # ── 1. Platform & Hardware Detection ─────────────────────────────────────────
 OS_RAW="$(uname -s)"
 ARCH_RAW="$(uname -m)"
@@ -384,6 +408,11 @@ else
       git -C "$SPLITCH_HOME" remote set-url origin "$SPLITCH_REPO"
     fi
     OLD_SHA="$(git -C "$SPLITCH_HOME" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+    git -C "$SPLITCH_HOME" config core.fileMode false 2>/dev/null || true
+    # Clean benign managed drift (uv.lock / overwritten install.sh chmod) before ff-only pull
+    if [ -n "$(git -C "$SPLITCH_HOME" status --porcelain -- uv.lock 2>/dev/null || true)" ]; then
+      git -C "$SPLITCH_HOME" checkout -- uv.lock 2>/dev/null || true
+    fi
     run_spin "Fetching origin/$SPLITCH_BRANCH" git -C "$SPLITCH_HOME" fetch --quiet origin "$SPLITCH_BRANCH"
     run_spin "Pulling origin/$SPLITCH_BRANCH" git -C "$SPLITCH_HOME" pull --ff-only origin "$SPLITCH_BRANCH"
     NEW_SHA="$(git -C "$SPLITCH_HOME" rev-parse --short HEAD 2>/dev/null || echo unknown)"
@@ -419,8 +448,13 @@ if [ "$INSTALL_MODE" = "local" ]; then
     run_spin "Syncing Python $SPLITCH_PYTHON environment" sh -c 'cd "$1" && uv sync --python "$2" $3' _ "$SPLITCH_HOME" "$SPLITCH_PYTHON" "$UV_DESKTOP_EXTRA"
   fi
 else
+  # Prefer --frozen so uv never mutates tracked uv.lock on managed installs
   # shellcheck disable=SC2086
-  run_spin "Syncing isolated Python $SPLITCH_PYTHON environment" sh -c 'cd "$1" && uv sync --python "$2" --no-dev $3' _ "$SPLITCH_HOME" "$SPLITCH_PYTHON" "$UV_DESKTOP_EXTRA"
+  if ! run_spin "Syncing isolated Python $SPLITCH_PYTHON environment" sh -c 'cd "$1" && uv sync --frozen --python "$2" --no-dev $3' _ "$SPLITCH_HOME" "$SPLITCH_PYTHON" "$UV_DESKTOP_EXTRA"; then
+    # shellcheck disable=SC2086
+    run_spin "Syncing isolated Python $SPLITCH_PYTHON environment (fallback)" sh -c 'cd "$1" && uv sync --python "$2" --no-dev $3' _ "$SPLITCH_HOME" "$SPLITCH_PYTHON" "$UV_DESKTOP_EXTRA"
+    git -C "$SPLITCH_HOME" checkout -- uv.lock >/dev/null 2>&1 || true
+  fi
 fi
 ok "Python backend dependencies ready"
 
@@ -548,6 +582,37 @@ existing.update({
 if storage_val:
     existing["storage_path"] = storage_val
 meta_path.write_text(json.dumps(existing, indent=2), encoding="utf-8")
+
+# Mirror into fixed per-user breadcrumb for CWD-independent discovery
+bc_base = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")) / "splitch"
+bc_base.mkdir(parents=True, exist_ok=True)
+bc_path = bc_base / "install.json"
+bc = {}
+if bc_path.exists():
+    try:
+        bc = json.loads(bc_path.read_text(encoding="utf-8"))
+    except Exception:
+        bc = {}
+bc.update({
+    "schema_version": 1,
+    "data_root": os.environ["_META_ROOT"],
+    "install_dir": os.environ["_META_HOME"],
+    "bin_dir": str(Path(os.environ["_META_SHIM"]).parent),
+    "mode": os.environ["_META_MODE"],
+    "repo_url": os.environ["_META_REPO"],
+    "branch": os.environ["_META_BRANCH"],
+    "agent_only": os.environ["_META_AGENT"] == "1",
+    "updated_at": now,
+})
+if storage_val:
+    bc["storage_path"] = storage_val
+tmp_bc = bc_path.with_suffix(".json.tmp")
+tmp_bc.write_text(json.dumps(bc, indent=2) + "\n", encoding="utf-8")
+try:
+    tmp_bc.chmod(0o600)
+except OSError:
+    pass
+tmp_bc.replace(bc_path)
 PY
 
 # ── 7. Install / Update Inference Engine Backend ─────────────────────────────
@@ -662,10 +727,18 @@ EOF
 </dict></plist>
 EOF
     chmod 600 "$PLIST_FILE"
-    launchctl unload "$PLIST_FILE" >/dev/null 2>&1 || true
-    if launchctl load -w "$PLIST_FILE" >/dev/null 2>&1; then
-      ok "Installed & started LaunchAgent: com.splitch.agent"
-      SERVICE_STARTED=1
+    _uid="$(id -u)"
+    if launchctl print "gui/${_uid}/com.splitch.agent" >/dev/null 2>&1; then
+      if launchctl kickstart -k "gui/${_uid}/com.splitch.agent" >/dev/null 2>&1; then
+        ok "Reloaded LaunchAgent: com.splitch.agent"
+        SERVICE_STARTED=1
+      fi
+    else
+      launchctl bootout "gui/${_uid}" "$PLIST_FILE" >/dev/null 2>&1 || true
+      if launchctl bootstrap "gui/${_uid}" "$PLIST_FILE" >/dev/null 2>&1 || launchctl load -w "$PLIST_FILE" >/dev/null 2>&1; then
+        ok "Installed & started LaunchAgent: com.splitch.agent"
+        SERVICE_STARTED=1
+      fi
     fi
   fi
 
@@ -674,6 +747,14 @@ EOF
     # shellcheck disable=SC2086
     nohup "$SPLITCH_BIN_DIR/splitch" $AGENT_ARGS >"$LOG_FILE" 2>&1 </dev/null &
     ok "Started splitch-agent in background (log: $LOG_FILE)"
+  fi
+else
+  # Restart any already-active Splitch services & tray on manual/curl updates (no reboot needed)
+  if [ -x "$SPLITCH_HOME/.venv/bin/python" ]; then
+    _restarted="$(SPLITCH_DATA_ROOT="$SPLITCH_DATA_ROOT" "$SPLITCH_HOME/.venv/bin/python" -c 'from backend.shared.updater import _restart_active_services; print(", ".join(_restart_active_services()))' 2>/dev/null || true)"
+    if [ -n "$_restarted" ]; then
+      ok "Restarted active services: $_restarted"
+    fi
   fi
 fi
 

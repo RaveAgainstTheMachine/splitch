@@ -12,6 +12,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 from collections.abc import Callable
 from pathlib import Path
 
@@ -133,6 +134,20 @@ def apply_engine_runtime_config(
     if cfg.kv_paging_enabled:
         if raw_slot_path:
             kv_dir = Path(raw_slot_path).expanduser()
+            # Guard persistent systemd/launchd configs from ephemeral /tmp paths that vanish on reboot.
+            if not os.getenv("PYTEST_CURRENT_TEST") and kind != "none":
+                tmp_roots = [Path("/tmp"), Path(tempfile.gettempdir())]
+                with contextlib.suppress(OSError):
+                    resolved_kv = kv_dir.resolve()
+                    for tr in tmp_roots:
+                        if resolved_kv == tr.resolve() or resolved_kv.is_relative_to(tr.resolve()):
+                            raise HTTPException(
+                                status_code=400,
+                                detail=(
+                                    f"Refusing ephemeral KV cache save path '{kv_dir}': "
+                                    "choose a persistent directory that survives reboot."
+                                ),
+                            )
         else:
             env_override = os.getenv("SPLITCH_KV_CACHE_DIR", "").strip()
             kv_dir = (
@@ -178,8 +193,12 @@ def apply_engine_runtime_config(
         final_args = strip_llama_managed_flags(base_exec) + managed_flags
         target_path.parent.mkdir(parents=True, exist_ok=True)
         escaped_cmd = " ".join(shlex.quote(a) for a in final_args)
+        mkdir_line = ""
+        if cfg.kv_paging_enabled:
+            mkdir_bin = shutil.which("mkdir") or "/usr/bin/mkdir"
+            mkdir_line = f"ExecStartPre={shlex.quote(mkdir_bin)} -p {shlex.quote(saved['slot_save_path'])}\n"
         target_path.write_text(
-            f"[Service]\nExecStart=\nExecStart={escaped_cmd}\n", encoding="utf-8"
+            f"[Service]\n{mkdir_line}ExecStart=\nExecStart={escaped_cmd}\n", encoding="utf-8"
         )
         if cfg.apply_restart and shutil.which("systemctl"):
             subprocess.run(

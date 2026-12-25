@@ -1006,17 +1006,77 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         print(json.dumps(report.model_dump(mode="json"), indent=2))
         return 0 if report.ok else 1
 
-    icons = {"ok": "[ok]", "warn": "[!]", "error": "[ERR]", "info": "[i]"}
-    print(f"Splitch v{report.version} — Environment Doctor ({report.platform}/{report.arch})")
-    print(f"  App dir:   {report.app_dir} ({report.install_mode})")
-    print(f"  Data root: {report.data_root}\n")
-    for chk in report.checks:
-        tag = icons.get(chk.status, "[?]")
-        print(f"  {tag:5s} {chk.name:15s} {chk.summary}")
+    icons = {"ok": "✓", "warn": "▲", "error": "✗", "info": "·"}
+    colors = {"ok": "1;32", "warn": "1;33", "error": "1;31", "info": "90"}
+    use_color = (
+        sys.stdout.isatty()
+        and os.getenv("TERM", "") != "dumb"
+        and not bool(os.getenv("NO_COLOR", "").strip())
+    )
+
+    def _c(code: str, text: str) -> str:
+        return f"\x1b[{code}m{text}\x1b[0m" if use_color else text
+
+    groups: list[tuple[str, set[str]]] = [
+        ("Runtime & Source", {"python", "uv", "git", "nodejs", "dashboard_dist"}),
+        (
+            "Hardware & Engines",
+            {"accelerator", "engine_binary", "engine_binary_alignment", "local_engine", "media_engine"},
+        ),
+        ("Services & Config", {"engine_service", "engine_config", "data_dir"}),
+        ("Security & Connectivity", {"security", "desktop_router"}),
+    ]
+    grouped_names = {n for _, ns in groups for n in ns}
+    by_name = {c.name: c for c in report.checks}
+
+    rule = "─" * 64
+    print(_c("1;35", f"Splitch v{report.version}") + _c("90", f"  ·  Environment Doctor  ·  {report.platform}/{report.arch}"))
+    print(_c("90", rule))
+    print(f"  {_c('90', 'App dir  ')} {report.app_dir} {_c('90', f'({report.install_mode})')}")
+    print(f"  {_c('90', 'Data root')} {report.data_root}")
+
+    def _print_check(chk: Any) -> None:
+        glyph = _c(colors.get(chk.status, "0"), icons.get(chk.status, "?"))
+        label = chk.name.replace("_", " ")
+        summary_txt = chk.summary if chk.status != "error" else _c("31", chk.summary)
+        print(f"  {glyph} {label:24s} {summary_txt}")
         if chk.detail:
-            print(f"        {'':15s} {chk.detail}")
+            print(f"    {'':24s} {_c('90', chk.detail)}")
         if chk.fix:
-            print(f"        {'':15s} Fix: {chk.fix}")
+            print(f"    {'':24s} {_c('33', 'Fix:')} {chk.fix}")
+
+    for title, names in groups:
+        present = [by_name[n] for n in names if n in by_name]
+        # Preserve original report order within each group
+        order = {c.name: idx for idx, c in enumerate(report.checks)}
+        present.sort(key=lambda c: order.get(c.name, 999))
+        if not present:
+            continue
+        print(f"\n  {_c('1', title)}")
+        for chk in present:
+            _print_check(chk)
+
+    extras = [c for c in report.checks if c.name not in grouped_names]
+    if extras:
+        print(f"\n  {_c('1', 'Other')}")
+        for chk in extras:
+            _print_check(chk)
+
+    n_ok = sum(1 for c in report.checks if c.status == "ok")
+    n_warn = sum(1 for c in report.checks if c.status == "warn")
+    n_err = sum(1 for c in report.checks if c.status == "error")
+    n_info = sum(1 for c in report.checks if c.status == "info")
+    print(_c("90", f"\n{rule}"))
+    parts = [
+        _c("32", f"{n_ok} passed"),
+        _c("33", f"{n_warn} warning{'s' if n_warn != 1 else ''}") if n_warn else _c("90", "0 warnings"),
+        _c("31", f"{n_err} error{'s' if n_err != 1 else ''}") if n_err else _c("90", "0 errors"),
+    ]
+    if n_info:
+        parts.append(_c("90", f"{n_info} info"))
+    print("  " + _c("90", " · ").join(parts))
+    if n_warn or n_err:
+        print(_c("90", "  Tip: run `splitch doctor --fix` to apply safe automated repairs."))
     return 0 if report.ok else 1
 
 

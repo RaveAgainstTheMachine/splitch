@@ -3,6 +3,23 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.71.1] - 2026-12-25
+
+### Stabilization & Installer Fixes (S1): Breadcrumb Discovery, Frozen `uv sync`, Auto-Restart, Modern `doctor` & Test Isolation
+- **Universal Per-User Breadcrumb (`backend/shared/breadcrumb.py`, `install.sh`, `install.ps1`, `backend/shared/updater.py`):**
+  - Added canonical per-user install pointer (`~/.config/splitch/install.json` on Linux/macOS, `%APPDATA%\splitch\install.json` on Windows) with a 6-step discovery fallback chain (explicit env -> breadcrumb -> legacy `install_meta.json` -> `splitch` PATH shim -> systemd/LaunchAgent unit -> default) so installer, updater, and doctor work from any directory.
+  - `install.sh` hydrates existing custom paths/flags from the breadcrumb before pulling.
+- **Frozen `uv sync` & Drift Immunity (`backend/shared/updater.py`, `install.sh`, `install.ps1`, `scripts/bump-version.sh`, `scripts/preflight.sh`):**
+  - Switched updater and installers to `uv sync --frozen` (with managed-mode unfrozen fallback + `uv.lock` restore), added `core.fileMode false` and benign `uv.lock`/filemode-only drift auto-recovery for managed checkouts, and enforced `uv.lock` version parity in `bump-version.sh` and `preflight.sh`.
+- **Unconditional Service & Tray Restart (`install.sh`, `install.ps1`):**
+  - Running manual/curl updates without `--join` now automatically restarts active `systemd --user`, macOS `LaunchAgent` (via `launchctl kickstart -k`), detached agents, and `splitch tray` without requiring a reboot.
+- **Modernized `splitch doctor` & Safe Auto-Fix (`backend/shared/updater.py`, `backend/cli.py`):**
+  - Added grouped, color-aware Unicode CLI output (automatic plain fallback when piped or `NO_COLOR=1`) plus new `engine_service`, `engine_config` (detects missing or ephemeral `/tmp` `--slot-save-path`), and `engine_binary_alignment` (detects service vs managed shim mismatch) checks.
+  - Extended `splitch doctor --fix` to restore benign managed `uv.lock` drift, repair broken `--slot-save-path`, align `ExecStart` to the managed shim, and restart crash-looping `splitch-llama.service`.
+- **Test Isolation & Persistent KV Dir Guard (`tests/conftest.py`, `backend/agent/engine_config_routes.py`):**
+  - Added autouse `HOME` / `XDG_CONFIG_HOME` / `APPDATA` / `SPLITCH_DATA_ROOT` isolation fixture so pytest can never touch real user systemd units or LaunchAgents.
+  - Rejected ephemeral `/tmp` `--slot-save-path` values in persistent service configs and added `ExecStartPre=mkdir -p` in `99-splitch-runtime.conf`.
+
 ## [0.71.0] - 2026-12-22
 
 ### Agent & Context Features (P4.4): Vision Relay MVP, Semantic Log Compression, Markdown Knowledge Vault & HITL Screen Capture
