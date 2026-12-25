@@ -3,6 +3,23 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.72.7] - 2026-12-25
+
+### R0 Security & Correctness Hardening: Secret Host Binding, Structured Truncation, Probe `block` Preservation & Full Router Sweep
+- **Second Opinion Secret Host Binding & Redirect Guard (`backend/shared/secrets.py`, `backend/router/review_api.py`, `backend/cli.py`, `dashboard/src/components/chat/SecondOpinionDialog.tsx`, `tests/test_r0_security_and_tools.py`, `tests/test_second_opinion.py`):**
+  - Added `normalize_allowed_host()` and AES-256-GCM AAD v2 (`splitch-vault-v2:<name>:hosts=<sorted>`) host binding on `SecretVault` (`set(..., allowed_hosts=...)`, `get_allowed_hosts()`, `set_allowed_hosts()`, `is_host_allowed()`). Unbound or mismatched secrets fail closed before any outbound HTTP call, and tampered `allowed_hosts` on either v2 or legacy v1 (`aad_v < 2`) entries are rejected.
+  - Added `splitch secret set <NAME> --allowed-host <host>` (repeatable) and displayed bound hosts in `splitch secret list`.
+  - Rejected embedded credentials in `_validate_external_url()` and disabled HTTP redirects (`follow_redirects=False`) on external Second Opinion requests.
+- **Restricted Log Compression to `run_command` (`backend/shared/log_compressor.py`, `backend/router/chat_stream_runner.py`, `tests/test_r0_security_and_tools.py`):**
+  - Added `truncate_structured_output()` to slice oversized structured outputs only at line boundaries with `raw_id` and narrowing guidance while never deleting middle lines.
+  - Restricted `compress_tool_output(..., max_chars=6000)` to `run_command`; raised `read_file` to contiguous `24,000`-char truncation (`start_line`/`end_line` guidance) and `grep_search` to contiguous `12,000`-char truncation (`query`/`path` guidance).
+- **Second Opinion Verification `shell_denylist` & `block` Preservation (`backend/router/review_api.py`, `tests/test_r0_security_and_tools.py`, `tests/test_second_opinion.py`):**
+  - Enforced `cluster.config.router.shell_denylist` via `matches_cmd_prefix_or_pattern(..., anywhere=True)` before signing or calling `/tools/execute`.
+  - Changed consensus aggregation so a passing verification probe (`exit 0`) can never override a reviewer's `block` verdict (`outranked_by_verification=False` with disagreement note), while failing probes continue to block approval (`outranked_by_verification=True`).
+- **Full Included-Router Auth & CSRF Sweep (`tests/test_auth_matrix.py`, `tests/test_csrf_guard.py`, `tests/test_r0_security_and_tools.py`):**
+  - Added `_iter_http_routes(app)` using FastAPI `iter_route_contexts()` (with recursive fallback for older FastAPI versions) so all 14 included routers are swept instead of skipping ~159 routes under FastAPI `0.165.0`.
+  - Raised unauthenticated sweep floor to `>= 180` routes (201+ protected operations), explicitly allowlisted `/install.sh` and `/install.ps1` for `GET` only, reused `_iter_http_routes` in `tests/test_csrf_guard.py`, and added a failure-injection test proving an unprotected included `APIRouter` route fails the sweep.
+
 ## [0.72.6] - 2026-12-25
 
 ### Chat Sidebar Layout, Compact Auto-Titles & Worker Update Reconciliation

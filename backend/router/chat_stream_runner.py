@@ -60,7 +60,10 @@ from backend.router.policy import (
 from backend.router.swarm import SwarmManager
 from backend.router.telemetry import ClusterState
 from backend.router.vision_relay import run_vision_relay
-from backend.shared.log_compressor import compress_tool_output
+from backend.shared.log_compressor import (
+    compress_tool_output,
+    truncate_structured_output,
+)
 from backend.shared.models import (
     ChatMessageRecord,
     ChatSendRequest,
@@ -1070,17 +1073,38 @@ async def stream_chat_events(
                             )
 
                 comp_meta: dict[str, Any] | None = None
-                if t_name in ("run_command", "grep_search", "read_file") and len(tool_output) > 6000:
+                comp = None
+                if t_name == "run_command" and len(tool_output) > 6000:
                     comp = compress_tool_output(tool_output, max_chars=6000, tool_name=t_name)
-                    if comp.compressed:
-                        tool_output = comp.text
-                        comp_meta = {
-                            "output_id": comp.output_id,
-                            "raw_chars": comp.raw_chars,
-                            "compressed_chars": comp.compressed_chars,
-                            "dropped_lines": comp.dropped_lines,
-                            "kept_error_lines": comp.kept_error_lines,
-                        }
+                elif t_name == "read_file" and len(tool_output) > 24_000:
+                    comp = truncate_structured_output(
+                        tool_output,
+                        max_chars=24_000,
+                        tool_name="read_file",
+                        guidance=(
+                            "Call read_file with a narrower start_line/end_line range "
+                            "to inspect remaining lines."
+                        ),
+                    )
+                elif t_name == "grep_search" and len(tool_output) > 12_000:
+                    comp = truncate_structured_output(
+                        tool_output,
+                        max_chars=12_000,
+                        tool_name="grep_search",
+                        guidance=(
+                            "Narrow your grep_search with a more specific query "
+                            "or subdirectory path."
+                        ),
+                    )
+                if comp is not None and comp.compressed:
+                    tool_output = comp.text
+                    comp_meta = {
+                        "output_id": comp.output_id,
+                        "raw_chars": comp.raw_chars,
+                        "compressed_chars": comp.compressed_chars,
+                        "dropped_lines": comp.dropped_lines,
+                        "kept_error_lines": comp.kept_error_lines,
+                    }
 
                 tool_msg = ChatMessageRecord(
                     id=uuid.uuid4().hex[:12],

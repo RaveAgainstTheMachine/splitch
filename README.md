@@ -105,11 +105,11 @@ No preinstalled Git, Python, Node.js, VC++ Redistributable, or inference engine 
 
 ```bash
 # macOS & Linux (pinned release tag)
-curl -fsSLO https://raw.githubusercontent.com/RaveAgainstTheMachine/splitch/v0.72.6/install.sh
-SPLITCH_REF=v0.72.6 sh install.sh
+curl -fsSLO https://raw.githubusercontent.com/RaveAgainstTheMachine/splitch/v0.72.7/install.sh
+SPLITCH_REF=v0.72.7 sh install.sh
 
 # Windows (PowerShell — works on fresh Windows 11)
-irm https://raw.githubusercontent.com/RaveAgainstTheMachine/splitch/v0.72.6/install.ps1 | iex
+irm https://raw.githubusercontent.com/RaveAgainstTheMachine/splitch/v0.72.7/install.ps1 | iex
 ```
 
 Windows GUI installer (`Splitch-Setup-vX.Y.Z-win-x64.exe`) and portable zip are on [GitHub Releases](https://github.com/RaveAgainstTheMachine/splitch/releases/latest) (currently unsigned; verify against `SHA256SUMS-win-x64.txt`).

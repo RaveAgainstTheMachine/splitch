@@ -1246,13 +1246,17 @@ def _cmd_secret(args: argparse.Namespace) -> int:
             print("[splitch] Secret value must not be empty.", file=sys.stderr)
             return 1
         vault = SecretVault(data_dir)
+        raw_hosts = getattr(args, "allowed_host", None)
         try:
-            ref = vault.set(args.name, val)
+            ref = vault.set(args.name, val, allowed_hosts=raw_hosts)
         except ValueError as exc:
             print(f"[splitch] {exc}", file=sys.stderr)
             return 1
+        bound_hosts = vault.get_allowed_hosts(args.name)
         print(f"  ✓ Stored encrypted in {vault.vault_path} (AES-256-GCM)")
         print(f"  ✓ Reference: {ref}")
+        if bound_hosts:
+            print(f"  ✓ Allowed hosts: {', '.join(bound_hosts)}")
         return 0
 
     if args.secret_cmd == "list":
@@ -1262,7 +1266,9 @@ def _cmd_secret(args: argparse.Namespace) -> int:
             print("  (no secrets stored in vault)")
             return 0
         for name in names:
-            print(f"  vault:{name}")
+            hosts = vault.get_allowed_hosts(name)
+            suffix = f" [allowed_hosts: {', '.join(hosts)}]" if hosts else ""
+            print(f"  vault:{name}{suffix}")
         return 0
 
     if args.secret_cmd == "delete":
@@ -1504,6 +1510,12 @@ def main() -> None:
     p_sec_set = sec_sub.add_parser("set", help="Store an encrypted secret in the local AES-256-GCM vault")
     p_sec_set.add_argument("name", help="Secret identifier (referenced as vault:<name>)")
     p_sec_set.add_argument("--value", default=None, help="Optional value (prompts securely if omitted)")
+    p_sec_set.add_argument(
+        "--allowed-host",
+        action="append",
+        default=None,
+        help="Bind secret to an allowed hostname or host:port (repeatable; required for Second Opinion)",
+    )
     p_sec_set.set_defaults(func=_cmd_secret)
 
     p_sec_list = sec_sub.add_parser("list", help="List secret names stored in the encrypted vault")

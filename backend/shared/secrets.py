@@ -26,8 +26,10 @@ import stat
 import sys
 import threading
 import time
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from cryptography.exceptions import InvalidSignature, InvalidTag
 from cryptography.hazmat.primitives import serialization
@@ -291,10 +293,77 @@ def _try_keyring_master_key(service_name: str = "splitch-vault") -> bytes | None
         return None
 
 
+def normalize_allowed_host(raw: str) -> str:
+    """Normalize a host allowlist entry (`host`, `host:port`, `[ipv6]:port`, or `http(s)://...`)."""
+    cleaned = (raw or "").strip()
+    if not cleaned:
+        raise ValueError("Allowed host must not be empty")
+    if any(ch.isspace() for ch in cleaned):
+        raise ValueError(f"Allowed host must not contain whitespace: {raw!r}")
+    if "*" in cleaned:
+        raise ValueError(f"Wildcard allowed hosts are not permitted: {raw!r}")
+    if "@" in cleaned:
+        raise ValueError(f"Allowed host must not contain credentials: {raw!r}")
+
+    if "://" in cleaned:
+        parsed = urlparse(cleaned)
+        if parsed.scheme not in ("http", "https"):
+            raise ValueError(f"Allowed host URL must use http:// or https://: {raw!r}")
+        if parsed.username or parsed.password:
+            raise ValueError(f"Allowed host must not contain credentials: {raw!r}")
+    else:
+        if "/" in cleaned or "?" in cleaned or "#" in cleaned:
+            raise ValueError(f"Bare allowed host must not contain path, query, or fragment: {raw!r}")
+        # Handle bare IPv6 literals like `::1` without brackets
+        if cleaned.count(":") > 1 and not cleaned.startswith("["):
+            cleaned_for_parse = f"[{cleaned}]"
+        else:
+            cleaned_for_parse = cleaned
+        parsed = urlparse(f"http://{cleaned_for_parse}")
+        if parsed.path or parsed.query or parsed.fragment or parsed.username or parsed.password:
+            raise ValueError(f"Invalid allowed host: {raw!r}")
+
+    hostname = (parsed.hostname or "").strip().lower()
+    if not hostname or "*" in hostname or any(ch.isspace() for ch in hostname):
+        raise ValueError(f"Invalid allowed host: {raw!r}")
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError(f"Invalid port in allowed host: {raw!r}") from exc
+    if port is not None and (port < 1 or port > 65535):
+        raise ValueError(f"Invalid port in allowed host: {raw!r}")
+
+    host_fmt = f"[{hostname}]" if ":" in hostname else hostname
+    if port is not None:
+        return f"{host_fmt}:{port}"
+    return host_fmt
+
+
+def _split_normalized_host(entry: str) -> tuple[str, int | None]:
+    if entry.startswith("["):
+        end = entry.find("]")
+        host = entry[1:end].lower()
+        rest = entry[end + 1 :]
+        if rest.startswith(":"):
+            return host, int(rest[1:])
+        return host, None
+    if ":" in entry:
+        host, port_s = entry.rsplit(":", 1)
+        return host.lower(), int(port_s)
+    return entry.lower(), None
+
+
+def _aad_for_vault_entry(clean_name: str, allowed_hosts: list[str], aad_v: int) -> bytes:
+    if aad_v >= 2:
+        return f"splitch-vault-v2:{clean_name}:hosts={','.join(allowed_hosts)}".encode()
+    return f"splitch-vault-v1:{clean_name}".encode()
+
+
 class SecretVault:
     """
     AES-256-GCM encrypted local secret store (`data_dir/secrets.enc`, 0600).
-    Each secret entry is encrypted with a fresh 96-bit nonce and AAD bound to its name.
+    Each secret entry is encrypted with a fresh 96-bit nonce and AAD bound to its name
+    (and sorted `allowed_hosts` under `aad_v: 2` when host-bound).
     """
 
     def __init__(self, data_dir: Path, *, master_key: bytes | None = None) -> None:
@@ -362,18 +431,83 @@ class SecretVault:
             raise ValueError(f"Invalid vault secret name: {name!r}")
         return cleaned
 
-    def set(self, name: str, plaintext: str) -> str:
+    def _encrypt_entry(
+        self,
+        key: bytes,
+        clean_name: str,
+        plaintext: str,
+        hosts: list[str],
+    ) -> dict[str, Any]:
+        aad_v = 2 if hosts else 1
+        nonce = py_secrets.token_bytes(12)
+        aad = _aad_for_vault_entry(clean_name, hosts, aad_v)
+        ct = AESGCM(key).encrypt(nonce, plaintext.encode("utf-8"), aad)
+        entry: dict[str, Any] = {
+            "nonce": base64.b64encode(nonce).decode("ascii"),
+            "ct": base64.b64encode(ct).decode("ascii"),
+        }
+        if hosts:
+            entry["aad_v"] = 2
+            entry["allowed_hosts"] = hosts
+        return entry
+
+    def _decrypt_entry(
+        self,
+        key: bytes,
+        clean_name: str,
+        entry: dict[str, Any],
+    ) -> str | None:
+        try:
+            aad_v = int(entry.get("aad_v", 1))
+            if aad_v not in (1, 2):
+                return None
+            raw_hosts = entry.get("allowed_hosts")
+            if raw_hosts is None:
+                hosts: list[str] = []
+            elif isinstance(raw_hosts, list) and all(isinstance(h, str) for h in raw_hosts):
+                hosts = list(raw_hosts)
+            else:
+                return None
+            if aad_v < 2 and hosts:
+                return None
+            if aad_v >= 2 and not hosts:
+                return None
+            nonce = base64.b64decode(entry["nonce"])
+            ct = base64.b64decode(entry["ct"])
+            aad = _aad_for_vault_entry(clean_name, hosts, aad_v)
+            pt = AESGCM(key).decrypt(nonce, ct, aad)
+            return pt.decode("utf-8")
+        except (KeyError, ValueError, TypeError, InvalidTag):
+            return None
+
+    def set(
+        self,
+        name: str,
+        plaintext: str,
+        *,
+        allowed_hosts: Sequence[str] | None = None,
+    ) -> str:
         clean_name = self._validate_name(name)
         with self._lock:
             key = self._resolve_master_key(create=True)
-            nonce = py_secrets.token_bytes(12)
-            aad = f"splitch-vault-v1:{clean_name}".encode()
-            ct = AESGCM(key).encrypt(nonce, plaintext.encode("utf-8"), aad)
             env = self._read_envelope()
-            env["entries"][clean_name] = {
-                "nonce": base64.b64encode(nonce).decode("ascii"),
-                "ct": base64.b64encode(ct).decode("ascii"),
-            }
+            if allowed_hosts is None:
+                existing = env["entries"].get(clean_name)
+                try:
+                    existing_v = int(existing.get("aad_v", 1)) if isinstance(existing, dict) else 1
+                except (ValueError, TypeError):
+                    existing_v = 1
+                existing_hosts = (
+                    existing.get("allowed_hosts")
+                    if existing_v >= 2
+                    and isinstance(existing, dict)
+                    and isinstance(existing.get("allowed_hosts"), list)
+                    else []
+                )
+                hosts = sorted({normalize_allowed_host(str(h)) for h in existing_hosts})
+            else:
+                hosts = sorted({normalize_allowed_host(h) for h in allowed_hosts})
+            env["entries"][clean_name] = self._encrypt_entry(key, clean_name, plaintext, hosts)
             self._write_envelope(env)
         return f"vault:{clean_name}"
 
@@ -386,13 +520,77 @@ class SecretVault:
                 return None
             try:
                 key = self._resolve_master_key(create=False)
-                nonce = base64.b64decode(entry["nonce"])
-                ct = base64.b64decode(entry["ct"])
-                aad = f"splitch-vault-v1:{clean_name}".encode()
-                pt = AESGCM(key).decrypt(nonce, ct, aad)
-                return pt.decode("utf-8")
-            except (KeyError, ValueError, FileNotFoundError, InvalidTag, PermissionError):
+            except (FileNotFoundError, PermissionError, ValueError):
                 return None
+            return self._decrypt_entry(key, clean_name, entry)
+
+    def get_allowed_hosts(self, name: str) -> list[str]:
+        clean_name = self._validate_name(name)
+        with self._lock:
+            env = self._read_envelope()
+            entry = env["entries"].get(clean_name)
+            if not isinstance(entry, dict):
+                return []
+            try:
+                aad_v = int(entry.get("aad_v", 1))
+            except (ValueError, TypeError):
+                return []
+            if aad_v < 2:
+                return []
+            raw_hosts = entry.get("allowed_hosts")
+            if not isinstance(raw_hosts, list):
+                return []
+            out: set[str] = set()
+            for item in raw_hosts:
+                if not isinstance(item, str):
+                    return []
+                try:
+                    out.add(normalize_allowed_host(item))
+                except ValueError:
+                    return []
+            return sorted(out)
+
+    def set_allowed_hosts(self, name: str, allowed_hosts: Sequence[str]) -> list[str]:
+        clean_name = self._validate_name(name)
+        hosts = sorted({normalize_allowed_host(h) for h in allowed_hosts})
+        with self._lock:
+            env = self._read_envelope()
+            entry = env["entries"].get(clean_name)
+            if not isinstance(entry, dict):
+                raise KeyError(f"Vault secret '{clean_name}' not found")
+            key = self._resolve_master_key(create=False)
+            plaintext = self._decrypt_entry(key, clean_name, entry)
+            if plaintext is None:
+                raise ValueError(f"Vault secret '{clean_name}' failed integrity check")
+            env["entries"][clean_name] = self._encrypt_entry(key, clean_name, plaintext, hosts)
+            self._write_envelope(env)
+        return hosts
+
+    def is_host_allowed(self, name: str, url: str) -> bool:
+        try:
+            parsed = urlparse((url or "").strip())
+            if parsed.scheme not in ("http", "https"):
+                return False
+            if parsed.username or parsed.password:
+                return False
+            url_host = (parsed.hostname or "").strip().lower()
+            if not url_host:
+                return False
+            url_port = parsed.port
+        except ValueError:
+            return False
+        effective_port = url_port if url_port is not None else (443 if parsed.scheme == "https" else 80)
+        allowed = self.get_allowed_hosts(name)
+        if not allowed:
+            return False
+        for entry in allowed:
+            bound_host, bound_port = _split_normalized_host(entry)
+            if bound_port is None:
+                if url_host == bound_host:
+                    return True
+            elif url_host == bound_host and effective_port == bound_port:
+                return True
+        return False
 
     def delete(self, name: str) -> bool:
         clean_name = self._validate_name(name)

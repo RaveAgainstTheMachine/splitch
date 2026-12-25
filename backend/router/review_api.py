@@ -19,7 +19,10 @@ from urllib.parse import urlparse
 import httpx
 from fastapi import APIRouter, HTTPException
 
-from backend.router.chat_context import compute_static_prefix_hash
+from backend.router.chat_context import (
+    compute_static_prefix_hash,
+    matches_cmd_prefix_or_pattern,
+)
 from backend.router.chat_mcp import resolve_exec_node
 from backend.router.policy import resolve_route
 from backend.router.telemetry import ClusterState
@@ -232,8 +235,10 @@ def _list_diverse_candidates(cluster: ClusterState) -> ReviewCandidatesResponse:
 def _validate_external_url(url: str) -> str:
     cleaned = url.strip().rstrip("/")
     parsed = urlparse(cleaned)
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+    if parsed.scheme not in ("http", "https") or not parsed.netloc or not parsed.hostname:
         raise ValueError(f"Invalid external upstream URL: '{url}' (must be http:// or https://)")
+    if parsed.username or parsed.password:
+        raise ValueError(f"Invalid external upstream URL: '{url}' (embedded credentials not allowed)")
     return cleaned
 
 
@@ -407,8 +412,52 @@ async def _run_external_reviewer(
 
     headers: dict[str, str] = {"Content-Type": "application/json"}
     if ext.vault_secret_name.strip():
+        secret_name = ext.vault_secret_name.strip()
         vault = getattr(cluster, "vault", None)
-        secret_val = vault.get(ext.vault_secret_name.strip()) if vault is not None else None
+        if vault is None or not vault.has(secret_name):
+            return ReviewerResponseItem(
+                reviewer_id=f"ext-{ext_idx}",
+                requested_model=ext.model,
+                resolved_model=ext.model,
+                node_id=f"external:{ext.label}",
+                family=infer_model_family(ext.model),
+                leaves_machine=True,
+                ok=False,
+                error=f"Vault secret '{secret_name}' not found",
+                duration_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+            )
+        bound_hosts = vault.get_allowed_hosts(secret_name)
+        if not bound_hosts:
+            return ReviewerResponseItem(
+                reviewer_id=f"ext-{ext_idx}",
+                requested_model=ext.model,
+                resolved_model=ext.model,
+                node_id=f"external:{ext.label}",
+                family=infer_model_family(ext.model),
+                leaves_machine=True,
+                ok=False,
+                error=(
+                    f"Vault secret '{secret_name}' has no allowed_hosts binding; "
+                    f"bind an allowed host via 'splitch secret set {secret_name} --allowed-host <host>'"
+                ),
+                duration_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+            )
+        if not vault.is_host_allowed(secret_name, base):
+            parsed_host = (urlparse(base).hostname or base).lower()
+            return ReviewerResponseItem(
+                reviewer_id=f"ext-{ext_idx}",
+                requested_model=ext.model,
+                resolved_model=ext.model,
+                node_id=f"external:{ext.label}",
+                family=infer_model_family(ext.model),
+                leaves_machine=True,
+                ok=False,
+                error=(
+                    f"Host '{parsed_host}' is not allowed for vault secret '{secret_name}'"
+                ),
+                duration_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+            )
+        secret_val = vault.get(secret_name)
         if not secret_val:
             return ReviewerResponseItem(
                 reviewer_id=f"ext-{ext_idx}",
@@ -418,7 +467,7 @@ async def _run_external_reviewer(
                 family=infer_model_family(ext.model),
                 leaves_machine=True,
                 ok=False,
-                error=f"Vault secret '{ext.vault_secret_name}' not found",
+                error=f"Vault secret '{secret_name}' failed integrity check or is empty",
                 duration_ms=round((time.perf_counter() - t0) * 1000.0, 2),
             )
         headers["Authorization"] = f"Bearer {secret_val}"
@@ -437,7 +486,10 @@ async def _run_external_reviewer(
         ],
     }
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=5.0)) as client:
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(60.0, connect=5.0),
+            follow_redirects=False,
+        ) as client:
             resp = await client.post(endpoint_url, json=payload, headers=headers)
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         if resp.status_code >= 400:
@@ -520,6 +572,17 @@ async def _run_verification_probe(
                 f"Refused verification probe: node '{node.node_id}' sandbox is '{sandbox}' "
                 "(requires OS sandbox: bwrap, seatbelt, appcontainer, or wsl-bwrap)"
             ),
+        )
+
+    denylist = list(getattr(cluster.config.router, "shell_denylist", []) or [])
+    if matches_cmd_prefix_or_pattern(command, denylist, anywhere=True):
+        return VerificationProbeResult(
+            command=command,
+            ran=False,
+            ok=False,
+            sandbox=sandbox,
+            node_id=node.node_id,
+            detail="Refused verification probe: command matched router shell_denylist",
         )
 
     try:
@@ -630,10 +693,15 @@ async def _synthesize_disagreements(
         for r in ok_items
     ]
     if verification and verification.ran:
+        note = (
+            "blocks approval"
+            if not verification.ok
+            else "confirms execution passed; cannot override a reviewer block"
+        )
         fallback_lines.insert(
             0,
             f"- **Executable Verification (`{verification.command}`)**: "
-            f"{'PASS' if verification.ok else 'FAIL'} (exit {verification.exit_code}, outranks consensus)",
+            f"{'PASS' if verification.ok else 'FAIL'} (exit {verification.exit_code}, {note})",
         )
     fallback_summary = "\n".join(fallback_lines)
 
@@ -652,7 +720,8 @@ async def _synthesize_disagreements(
                     "1. **Where They Agree**\n"
                     "2. **Where They Differ**\n"
                     "3. **Recommended Next Step**\n"
-                    "If an executable verification probe ran, treat its pass/fail as ground truth."
+                    "If an executable verification probe failed, treat it as blocking ground truth. "
+                    "If a probe passed, note it without overriding a reviewer block verdict."
                 ),
             },
             {
@@ -786,9 +855,21 @@ def build_review_router(cluster: ClusterState) -> APIRouter:
 
         outranked = False
         overall: ReviewVerdict = consensus
+        any_reviewer_blocked = any(r.ok and r.verdict == "block" for r in reviewers)
         if verification is not None and verification.ran:
-            outranked = True
-            overall = "approve" if verification.ok else "block"
+            if not verification.ok:
+                overall = "block"
+                outranked = True
+            elif consensus == "block" or any_reviewer_blocked:
+                overall = "block" if consensus == "block" else consensus
+                outranked = False
+                disagreements.append(
+                    "Verification probe passed, but reviewer block verdict is preserved "
+                    "(passing probes cannot override block)."
+                )
+            else:
+                overall = "approve"
+                outranked = consensus != "approve"
 
         synthesis = ""
         if req.synthesize:

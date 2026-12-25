@@ -10,9 +10,9 @@ import re
 
 import pytest
 from fastapi.testclient import TestClient
-from starlette.routing import Route
 
 from backend.router import app as router_mod
+from tests.test_auth_matrix import _iter_http_routes
 
 _PATH_PARAM_RE = re.compile(r"\{[^}]+\}")
 _MUTATING = {"POST", "PUT", "PATCH", "DELETE"}
@@ -34,12 +34,10 @@ def _mutating_routes() -> list[tuple[str, str]]:
         for method in ops:
             if method.upper() in _MUTATING:
                 found.add((method.upper(), _PATH_PARAM_RE.sub("test-id", path)))
-    for route in router_mod.app.routes:
-        if isinstance(route, Route) and (
-            route.path.startswith(("/api/", "/v1/")) or route.path == "/infill"
-        ):
-            for method in (route.methods or set()) & _MUTATING:
-                found.add((method, _PATH_PARAM_RE.sub("test-id", route.path)))
+    for path, methods in _iter_http_routes(router_mod.app):
+        if path.startswith(("/api/", "/v1/")) or path == "/infill":
+            for method in methods & _MUTATING:
+                found.add((method, _PATH_PARAM_RE.sub("test-id", path)))
     return sorted(found)
 
 

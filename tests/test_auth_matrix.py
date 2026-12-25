@@ -27,36 +27,126 @@ _PUBLIC_HTTP_ALLOWLIST = {
     "/{full_path:path}",
 }
 
+_PUBLIC_INSTALLER_GET_ONLY = {
+    "/install.sh",
+    "/install.ps1",
+}
+
 _PATH_PARAM_RE = re.compile(r"\{[^}]+\}")
+
+
+def _iter_http_routes(app) -> list[tuple[str, frozenset[str]]]:
+    """Enumerate all HTTP `(path, methods)` across mounted and included FastAPI routers."""
+    seen: list[tuple[str, frozenset[str]]] = []
+    try:
+        from fastapi import routing as fa_routing
+
+        iter_ctxs = getattr(fa_routing, "iter_route_contexts", None)
+    except ImportError:
+        iter_ctxs = None
+
+    if callable(iter_ctxs):
+        for ctx in iter_ctxs(app.routes):
+            route = ctx.route
+            if isinstance(route, Route):
+                methods = frozenset(m.upper() for m in (route.methods or ()))
+                seen.append((ctx.path, methods))
+        return seen
+
+    def _walk(routes, prefix: str = "") -> None:
+        for route in routes:
+            if isinstance(route, Route):
+                methods = frozenset(m.upper() for m in (route.methods or ()))
+                seen.append((f"{prefix}{route.path}", methods))
+            else:
+                ctx = getattr(route, "include_context", None)
+                if ctx is not None and hasattr(ctx, "included_router"):
+                    sub_prefix = prefix + (getattr(ctx, "prefix", "") or "")
+                    _walk(ctx.included_router.routes, sub_prefix)
+                elif hasattr(route, "routes"):
+                    sub_prefix = prefix + (getattr(route, "path", "") or "")
+                    _walk(route.routes, sub_prefix)
+
+    _walk(app.routes)
+    return seen
+
+
+def _find_unauthenticated_non_401(
+    client: TestClient,
+    app,
+) -> tuple[int, list[str], set[str]]:
+    checked = 0
+    failures: list[str] = []
+    swept_paths: set[str] = set()
+    for raw_path, methods in _iter_http_routes(app):
+        if raw_path in _PUBLIC_HTTP_ALLOWLIST:
+            continue
+        concrete_path = _PATH_PARAM_RE.sub("test-id", raw_path)
+        for method in sorted(methods):
+            if method in ("HEAD", "OPTIONS"):
+                continue
+            if raw_path in _PUBLIC_INSTALLER_GET_ONLY and method == "GET":
+                swept_paths.add(raw_path)
+                continue
+            checked += 1
+            swept_paths.add(raw_path)
+            resp = client.request(method, concrete_path)
+            if resp.status_code != 401:
+                failures.append(f"{method} {raw_path} -> HTTP {resp.status_code}")
+    return checked, failures, swept_paths
 
 
 def test_unauthenticated_sweep_every_mounted_http_route_requires_auth(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Hit every mounted HTTP route unauthenticated with API_KEY set and assert 401 unless allowlisted."""
+    """Hit every mounted & included HTTP route unauthenticated with API_KEY set and assert 401."""
     monkeypatch.setattr(router_mod, "API_KEY", "sweep-secret-key-123")
     monkeypatch.setattr(router_mod, "API_KEY_HASH", "")
 
-    checked = 0
-    failures: list[str] = []
     with TestClient(router_mod.app, base_url="http://127.0.0.1:8080") as client:
-        for route in router_mod.app.routes:
-            if not isinstance(route, Route):
-                continue
-            raw_path = route.path
-            if raw_path in _PUBLIC_HTTP_ALLOWLIST:
-                continue
-            concrete_path = _PATH_PARAM_RE.sub("test-id", raw_path)
-            for method in sorted(route.methods or ()):
-                if method in ("HEAD", "OPTIONS"):
-                    continue
-                checked += 1
-                resp = client.request(method, concrete_path)
-                if resp.status_code != 401:
-                    failures.append(f"{method} {raw_path} -> HTTP {resp.status_code}")
+        checked, failures, swept_paths = _find_unauthenticated_non_401(client, router_mod.app)
 
-    assert checked >= 30, f"Expected broad route sweep, only checked {checked}"
+    assert checked >= 180, f"Expected full included-router sweep, only checked {checked}"
+    for required in (
+        "/api/review/run",
+        "/api/chat/conversations",
+        "/api/vault/status",
+        "/install.sh",
+        "/install.ps1",
+    ):
+        assert required in swept_paths, f"Missing expected route in auth sweep: {required}"
     assert failures == [], f"Protected routes returned non-401 without auth: {failures}"
+
+
+def test_unauthenticated_sweep_detects_unprotected_included_router_route(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Failure-injection: an unprotected route added via include_router() must fail the sweep."""
+    from fastapi import APIRouter
+
+    monkeypatch.setattr(router_mod, "API_KEY", "sweep-secret-key-123")
+    monkeypatch.setattr(router_mod, "API_KEY_HASH", "")
+
+    probe_router = APIRouter()
+
+    @probe_router.get("/unprotected-included-probe")
+    async def _probe() -> dict[str, bool]:
+        return {"ok": True}
+
+    orig_len = len(router_mod.app.routes)
+    router_mod.app.include_router(probe_router)
+    try:
+        with TestClient(router_mod.app, base_url="http://127.0.0.1:8080") as client:
+            _checked, failures, swept_paths = _find_unauthenticated_non_401(client, router_mod.app)
+        assert "/unprotected-included-probe" in swept_paths
+        assert any("/unprotected-included-probe" in f for f in failures), (
+            f"Expected unprotected included route to fail sweep, got: {failures}"
+        )
+    finally:
+        del router_mod.app.routes[orig_len:]
+        if hasattr(router_mod.app.router, "_routes_version"):
+            router_mod.app.router._routes_version += 1
+        router_mod.app.openapi_schema = None
 
 
 @pytest.mark.parametrize(

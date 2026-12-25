@@ -318,7 +318,7 @@ def test_second_opinion_external_upstream_vault_key_and_kv_prefix_reuse(
         cluster = ClusterState(SplitchConfig(), data_dir=tmp_path)
         cluster._proxy_client = httpx.AsyncClient()
         vault = SecretVault(tmp_path / "vault.enc")
-        vault.set("TEST_EXT_KEY", "sk-test-secret-12345")
+        vault.set("TEST_EXT_KEY", "sk-test-secret-12345", allowed_hosts=[base_url])
         cluster.vault = vault
         cluster.nodes["pc"] = _make_node(
             "pc",
@@ -628,8 +628,9 @@ def test_verification_probe_exit_zero_overrides_unanimous_block_consensus(
         assert body["verification"]["ok"] is True
         assert body["verification"]["exit_code"] == 0
         assert "verified_ok" in body["verification"]["stdout_excerpt"]
-        assert body["outranked_by_verification"] is True
-        assert body["overall_verdict"] == "approve"
+        assert body["outranked_by_verification"] is False
+        assert body["overall_verdict"] == "block"
+        assert any("cannot override" in d.lower() for d in body["disagreements"])
         assert not any(c["path"] == "/workspace/run_command" for c in calls)
     finally:
         srv.shutdown()

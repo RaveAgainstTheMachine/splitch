@@ -303,6 +303,7 @@ export function SecondOpinionDialog({
                   value={extVaultKey}
                   onChange={(e) => setExtVaultKey(e.target.value)}
                   placeholder="OPENAI_API_KEY"
+                  title="Must be bound to the target host via: splitch secret set <NAME> --allowed-host <host>"
                 />
               </label>
             </div>

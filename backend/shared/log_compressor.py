@@ -1,8 +1,10 @@
 """
-Semantic Context & Log Compression for noisy tool outputs (`run_command`, `grep_search`, `read_file`).
+Semantic Context & Log Compression for noisy `run_command` outputs, plus contiguous
+line-boundary truncation for structured outputs (`read_file`, `grep_search`).
 
 Guarantees:
   - Never silently drops error, traceback, FAILED, AssertionError, panic, or warning lines.
+  - Never deletes middle lines from `read_file` or `grep_search` outputs.
   - Preserves raw output in a bounded ring buffer (`RawOutputStore`) for on-demand retrieval.
 """
 
@@ -152,4 +154,55 @@ def compress_tool_output(
         compressed_chars=len(result_text),
         dropped_lines=dropped,
         kept_error_lines=kept_error_lines,
+    )
+
+
+def truncate_structured_output(
+    raw_text: str,
+    *,
+    max_chars: int,
+    tool_name: str,
+    guidance: str,
+    store: RawOutputStore | None = default_raw_output_store,
+) -> CompressedOutput:
+    """
+    Truncate oversized structured tool outputs (`read_file`, `grep_search`) strictly at the end
+    on a line boundary so middle lines before the cut are never dropped.
+    """
+    raw_len = len(raw_text)
+    if raw_len <= max_chars:
+        return CompressedOutput(
+            text=raw_text,
+            compressed=False,
+            output_id="",
+            raw_chars=raw_len,
+            compressed_chars=raw_len,
+            dropped_lines=0,
+            kept_error_lines=0,
+        )
+
+    output_id = store.put(raw_text) if store is not None else ""
+    cut = raw_text.rfind("\n", 0, max_chars)
+    if cut > max_chars // 2:
+        prefix = raw_text[:cut]
+    else:
+        prefix = raw_text[:max_chars]
+
+    total_lines = len(raw_text.splitlines())
+    kept_lines = len(prefix.splitlines())
+    dropped_lines = max(0, total_lines - kept_lines)
+    shown_chars = len(prefix)
+    footer = (
+        f"\n... [truncated {tool_name or 'tool'} output: showing {shown_chars}/{raw_len} chars "
+        f"({dropped_lines} lines omitted; raw_id={output_id}). {guidance}]"
+    )
+    truncated = f"{prefix}{footer}"
+    return CompressedOutput(
+        text=truncated,
+        compressed=True,
+        output_id=output_id,
+        raw_chars=raw_len,
+        compressed_chars=len(truncated),
+        dropped_lines=dropped_lines,
+        kept_error_lines=0,
     )
