@@ -3,6 +3,20 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.71.2] - 2026-12-25
+
+### Security Hardening (S2): Obsidian-Compatible Markdown Knowledge Vault
+- **Read-Side Secret Redaction (`backend/router/vault_kb.py`):**
+  - Expanded `_SECRET_PATTERNS` to detect PEM private keys, OpenAI/Anthropic/Stripe/Splitch/GitHub/AWS/GCP/Slack tokens, JWTs, WireGuard `PrivateKey`/`PresharedKey`, `Bearer`/`Basic` auth headers, URL-embedded credentials, and generic credential assignments (`password`, `secret`, `api_key`, `access_token`, `SPLITCH_API_KEY`, `SPLITCH_AGENT_TOKEN`).
+  - Added `redact_secrets()` on `vault_read_sync()`, `vault_search_sync()` snippets, and `GET /api/vault/search` so raw secrets are replaced with `[REDACTED:<label>]` before entering LLM context or HTTP responses.
+- **Hidden Path & Symlink Hard-Block (`backend/router/vault_kb.py`):**
+  - Blocked `.obsidian/`, `.git/`, `.trash/`, and any dot-prefixed path segment in `_safe_note_path()` on both reads and writes, and rejected symlinks along any path component.
+  - Masked the raw server filesystem path in `GET /api/vault/status` (returns `vault_name` basename only).
+- **Per-Conversation Opt-In & Tainted Read Approval (`backend/router/chat_store.py`, `backend/router/chat_context.py`, `backend/router/chat_builtin_tools.py`, `dashboard/src/components/chat/ChatToolbar.tsx`):**
+  - Added `vault_enabled` (default `false`) to conversations with automatic SQLite migration; vault tools are neither injected nor executable unless explicitly opted in per chat.
+  - Gated `vault_read` and `vault_search` behind HITL approval whenever `turn_tainted` or `has_local_file_reads` is true (unless `auto_approve` or `full_auto`).
+  - Added a **Vault** opt-in toggle inside the Chat Controls popover.
+
 ## [0.71.1] - 2026-12-25
 
 ### Stabilization & Installer Fixes (S1): Breadcrumb Discovery, Frozen `uv sync`, Auto-Restart, Modern `doctor` & Test Isolation

@@ -555,6 +555,7 @@ export interface ConversationSummary {
   tools_enabled: boolean;
   web_search_enabled: boolean;
   swarm_enabled: boolean;
+  vault_enabled?: boolean;
   auto_approve: boolean;
   auto_compact: boolean;
   memory_mode?: "off" | "read_only" | "read_write";

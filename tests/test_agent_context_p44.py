@@ -346,11 +346,11 @@ async def test_markdown_vault_edge_cases_overwrite_symlink_and_unconfigured(
     if os.name == "posix":
         escape_link = vault_dir / "escape.md"
         escape_link.symlink_to(outside_secret)
-        with pytest.raises(ValueError, match="Path traversal blocked"):
+        with pytest.raises(ValueError, match="Symlink access blocked|Path traversal blocked"):
             vault_read_sync(vault_dir, "escape.md")
-        with pytest.raises(ValueError, match="Path traversal blocked"):
+        with pytest.raises(ValueError, match="Symlink access blocked|Path traversal blocked"):
             vault_write_sync(vault_dir, "escape.md", "clobber")
-        with pytest.raises(ValueError, match="Path traversal blocked"):
+        with pytest.raises(ValueError, match="Symlink access blocked|Path traversal blocked"):
             vault_add_todo_sync(vault_dir, "escape.md", "do evil")
         assert vault_search_sync(vault_dir, "TOP_SECRET_OUTSIDE_TOKEN_NEEDLE") == []
 

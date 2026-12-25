@@ -20,12 +20,25 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query
 
 _SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("private_key", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")),
+    ("private_key", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----)?")),
     ("openai_or_anthropic_key", re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b")),
+    ("stripe_key", re.compile(r"\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{16,}\b")),
     ("splitch_api_key", re.compile(r"\bsp_[A-Za-z0-9_-]{20,}\b")),
-    ("github_token", re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b")),
+    ("github_token", re.compile(r"\b(?:(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{22,})\b")),
     ("aws_access_key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
+    ("gcp_api_key", re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b")),
     ("slack_token", re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{12,}\b")),
+    ("jwt_token", re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b")),
+    ("wireguard_key", re.compile(r"(?i)\b(?:PrivateKey|PresharedKey)\s*=\s*[A-Za-z0-9+/]{40,}={0,2}")),
+    ("auth_header", re.compile(r"(?i)\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{12,}")),
+    ("url_credentials", re.compile(r"\b[a-z][a-z0-9+.-]*://[^/\s:@]+:[^/\s@]+@")),
+    (
+        "credential_assignment",
+        re.compile(
+            r"(?i)\b(?:password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token|"
+            r"private[_-]?key|SPLITCH_API_KEY|SPLITCH_AGENT_TOKEN)\s*[:=]\s*['\"]?[^\s'\"`]{8,}"
+        ),
+    ),
 )
 
 
@@ -48,13 +61,38 @@ def find_secret_violations(text: str) -> list[str]:
     return hits
 
 
+def redact_secrets(text: str) -> str:
+    """Replace any matched secret pattern with `[REDACTED:<label>]` before leaving the vault."""
+    scrubbed = text or ""
+    for label, pat in _SECRET_PATTERNS:
+        scrubbed = pat.sub(f"[REDACTED:{label}]", scrubbed)
+    return scrubbed
+
+
 def _safe_note_path(vault_root: Path, rel_path: str) -> Path:
     cleaned = (rel_path or "").strip().lstrip("/\\")
     if not cleaned or "\x00" in cleaned:
         raise ValueError("Vault note path cannot be empty")
     if not cleaned.lower().endswith(".md"):
         cleaned = f"{cleaned}.md"
+    raw_parts = Path(cleaned.replace("\\", "/")).parts
+    for part in raw_parts:
+        if part in (".", ".."):
+            continue
+        if part.startswith("."):
+            raise ValueError(f"Hidden path access blocked in vault: '{rel_path}'")
     root_resolved = vault_root.resolve()
+    # Reject symlinks anywhere along the path before resolving
+    walk = root_resolved
+    for part in raw_parts:
+        if part in (".", ""):
+            continue
+        if part == "..":
+            walk = walk.parent
+            continue
+        walk = walk / part
+        if walk.is_symlink():
+            raise ValueError(f"Symlink access blocked in vault: '{rel_path}'")
     candidate = (root_resolved / cleaned).resolve()
     if not candidate.is_relative_to(root_resolved):
         raise ValueError(f"Path traversal blocked: '{rel_path}' escapes vault root")
@@ -62,10 +100,21 @@ def _safe_note_path(vault_root: Path, rel_path: str) -> Path:
 
 
 def _iter_vault_notes(root_resolved: Path) -> list[Path]:
-    """Yield non-hidden Markdown notes strictly inside `root_resolved` (blocking symlink escapes)."""
+    """Yield non-hidden Markdown notes strictly inside `root_resolved` (blocking symlinks)."""
     notes: list[Path] = []
     for md_file in sorted(root_resolved.rglob("*.md")):
-        if any(part.startswith(".") for part in md_file.relative_to(root_resolved).parts):
+        rel_parts = md_file.relative_to(root_resolved).parts
+        if any(part.startswith(".") for part in rel_parts):
+            continue
+        # Reject symlinks anywhere along the relative path (internal or external)
+        walk = root_resolved
+        has_symlink = False
+        for part in rel_parts:
+            walk = walk / part
+            if walk.is_symlink():
+                has_symlink = True
+                break
+        if has_symlink:
             continue
         try:
             if not md_file.resolve().is_relative_to(root_resolved):
@@ -87,9 +136,12 @@ def vault_search_sync(vault_root: Path, query: str, *, limit: int = 10) -> list[
     scored: list[tuple[int, str, str]] = []
     for md_file in _iter_vault_notes(root_resolved):
         try:
-            text = md_file.read_text(encoding="utf-8", errors="replace")
+            raw_text = md_file.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
+        # Redact full text BEFORE scoring/splitting so multi-line secrets (e.g. PEM bodies)
+        # cannot leak in snippets or act as search oracles.
+        text = redact_secrets(raw_text)
         low = text.lower()
         rel = md_file.relative_to(root_resolved).as_posix()
         rel_low = rel.lower()
@@ -102,7 +154,6 @@ def vault_search_sync(vault_root: Path, query: str, *, limit: int = 10) -> list[
                 score += min(hits, 10)
         if score <= 0:
             continue
-        # Extract first matching line snippet
         snippet = ""
         for line in text.splitlines():
             if any(t in line.lower() for t in terms):
@@ -121,7 +172,7 @@ def vault_read_sync(vault_root: Path, rel_path: str, *, max_chars: int = 24_000)
     note_path = _safe_note_path(vault_root, rel_path)
     if not note_path.is_file():
         raise FileNotFoundError(f"Vault note '{rel_path}' not found")
-    text = note_path.read_text(encoding="utf-8", errors="replace")
+    text = redact_secrets(note_path.read_text(encoding="utf-8", errors="replace"))
     if len(text) > max_chars:
         return text[:max_chars] + f"\n... [truncated at {max_chars} chars]"
     return text
@@ -222,13 +273,13 @@ def build_vault_kb_router(vault_root: Path | None = None) -> APIRouter:
     async def vault_status() -> dict[str, Any]:
         root = resolve_vault_root(vault_root)
         if root is None or not root.is_dir():
-            return {"enabled": False, "path": str(root) if root else "", "note_count": 0}
+            return {"enabled": False, "vault_name": "", "note_count": 0}
 
         def _count() -> int:
             return len(_iter_vault_notes(root.resolve()))
 
         count = await asyncio.to_thread(_count)
-        return {"enabled": True, "path": str(root), "note_count": count}
+        return {"enabled": True, "vault_name": root.name or "vault", "note_count": count}
 
     @router.get("/search")
     async def vault_search_endpoint(

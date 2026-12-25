@@ -115,6 +115,7 @@ export function useConversations({
           workspace_subpath: effectiveConfig.workspace_subpath,
           tools_enabled: effectiveConfig.tools_enabled,
           web_search_enabled: effectiveConfig.web_search_enabled,
+          vault_enabled: Boolean(effectiveConfig.vault_enabled),
           auto_approve: effectiveConfig.auto_approve,
           auto_compact: effectiveConfig.auto_compact,
           enabled_skills: effectiveConfig.enabled_skills,
@@ -151,6 +152,7 @@ export function useConversations({
         | "workspace_subpath"
         | "tools_enabled"
         | "web_search_enabled"
+        | "vault_enabled"
         | "auto_approve"
         | "auto_compact"
         | "pinned"

@@ -5,6 +5,7 @@ export interface DraftChatConfig {
   tools_enabled: boolean;
   web_search_enabled: boolean;
   swarm_enabled: boolean;
+  vault_enabled?: boolean;
   auto_approve: boolean;
   auto_compact: boolean;
   agent_mode?: "plan" | "build";
@@ -25,6 +26,7 @@ export const DEFAULT_DRAFT: DraftChatConfig = {
   tools_enabled: true,
   web_search_enabled: false,
   swarm_enabled: false,
+  vault_enabled: false,
   auto_approve: false,
   auto_compact: true,
   agent_mode: "build",

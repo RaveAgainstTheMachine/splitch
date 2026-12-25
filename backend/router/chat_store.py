@@ -68,6 +68,7 @@ class ChatStore:
                     tools_enabled INTEGER NOT NULL DEFAULT 1,
                     web_search_enabled INTEGER NOT NULL DEFAULT 0,
                     swarm_enabled INTEGER NOT NULL DEFAULT 0,
+                    vault_enabled INTEGER NOT NULL DEFAULT 0,
                     auto_approve INTEGER NOT NULL DEFAULT 0,
                     auto_compact INTEGER NOT NULL DEFAULT 1,
                     pinned INTEGER NOT NULL DEFAULT 0,
@@ -208,6 +209,10 @@ class ChatStore:
                 conn.execute(
                     "ALTER TABLE conversations ADD COLUMN web_search_enabled INTEGER NOT NULL DEFAULT 0"
                 )
+            if "vault_enabled" not in cols:
+                conn.execute(
+                    "ALTER TABLE conversations ADD COLUMN vault_enabled INTEGER NOT NULL DEFAULT 0"
+                )
             sa_cols = {
                 row["name"]
                 for row in conn.execute("PRAGMA table_info(swarm_agents)").fetchall()
@@ -338,6 +343,7 @@ class ChatStore:
             tools_enabled=bool(row["tools_enabled"]),
             web_search_enabled=bool(row["web_search_enabled"]),
             swarm_enabled=bool(row["swarm_enabled"]),
+            vault_enabled=bool(rdict.get("vault_enabled", 0)),
             auto_approve=bool(row["auto_approve"]),
             auto_compact=bool(row["auto_compact"]),
             memory_mode=(
@@ -405,11 +411,11 @@ class ChatStore:
                 """
                 INSERT INTO conversations
                 (id, title, model, exec_node, workspace_subpath, tools_enabled, web_search_enabled,
-                 swarm_enabled, auto_approve, auto_compact, memory_mode, agent_mode, steps_json,
+                 swarm_enabled, vault_enabled, auto_approve, auto_compact, memory_mode, agent_mode, steps_json,
                  pinned, compacted_summary, compacted_through_ts,
                  enabled_skills_json, enabled_mcps_json, system_prompt, deleted_at,
                  created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, '', 0.0, ?, ?, ?, NULL, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, '', 0.0, ?, ?, ?, NULL, ?, ?)
                 """,
                 (
                     conv_id,
@@ -420,6 +426,7 @@ class ChatStore:
                     int(req.tools_enabled),
                     int(req.web_search_enabled),
                     int(bool(req.swarm_enabled)),
+                    int(bool(req.vault_enabled)),
                     int(req.auto_approve),
                     int(req.auto_compact),
                     req.memory_mode,
@@ -469,7 +476,7 @@ class ChatStore:
                 UPDATE conversations SET
                   title = ?, model = ?, exec_node = ?, workspace_subpath = ?,
                   tools_enabled = ?, web_search_enabled = ?, swarm_enabled = ?,
-                  auto_approve = ?, auto_compact = ?, memory_mode = ?,
+                  vault_enabled = ?, auto_approve = ?, auto_compact = ?, memory_mode = ?,
                   agent_mode = ?, steps_json = ?,
                   pinned = ?, enabled_skills_json = ?, enabled_mcps_json = ?,
                   system_prompt = ?, updated_at = ?
@@ -483,6 +490,7 @@ class ChatStore:
                     int(updated.tools_enabled),
                     int(updated.web_search_enabled),
                     int(updated.swarm_enabled),
+                    int(updated.vault_enabled),
                     int(updated.auto_approve),
                     int(updated.auto_compact),
                     updated.memory_mode,
@@ -732,14 +740,14 @@ class ChatStore:
                 """
                 INSERT INTO conversations (
                     id, title, model, exec_node, workspace_subpath,
-                    tools_enabled, web_search_enabled, swarm_enabled,
+                    tools_enabled, web_search_enabled, swarm_enabled, vault_enabled,
                     auto_approve, auto_compact, memory_mode, agent_mode, steps_json,
                     pinned, compacted_summary, compacted_through_ts,
                     enabled_skills_json, enabled_mcps_json, system_prompt,
                     parent_conversation_id, forked_from_message_id, owner,
                     created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     new_id,
@@ -750,6 +758,7 @@ class ChatStore:
                     int(bool(src_dict.get("tools_enabled", 1))),
                     int(bool(src_dict.get("web_search_enabled", 0))),
                     int(bool(src_dict.get("swarm_enabled", 0))),
+                    int(bool(src_dict.get("vault_enabled", 0))),
                     int(bool(src_dict.get("auto_approve", 0))),
                     int(bool(src_dict.get("auto_compact", 1))),
                     str(src_dict.get("memory_mode") or "read_write"),

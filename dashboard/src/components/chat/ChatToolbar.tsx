@@ -408,6 +408,20 @@ export function ChatToolbar({
 
               <label
                 className="toolbar-switch"
+                title="Opt in to Obsidian-compatible Markdown Vault tools for this chat"
+              >
+                <span>Vault</span>
+                <input
+                  type="checkbox"
+                  {...({ switch: "" } as Record<string, string>)}
+                  checked={Boolean(effectiveConfig.vault_enabled)}
+                  disabled={streaming}
+                  onChange={(e) => updateConfig({ vault_enabled: e.target.checked })}
+                />
+              </label>
+
+              <label
+                className="toolbar-switch"
                 title="Skip approval prompts for write_file & run_command"
               >
                 <span>Auto-Approve</span>

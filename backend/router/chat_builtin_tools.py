@@ -267,9 +267,13 @@ async def execute_chat_tool_call(
             cluster=cluster,
         )
     elif t_name in ("vault_search", "vault_read", "vault_write", "vault_add_todo"):
-        from backend.router.vault_kb import execute_vault_tool
+        if not active_conv.vault_enabled:
+            outcome.ok = False
+            outcome.output = "Knowledge Vault is disabled for this conversation (enable Vault in Controls)."
+        else:
+            from backend.router.vault_kb import execute_vault_tool
 
-        outcome.ok, outcome.output = await execute_vault_tool(t_name, parsed_args)
+            outcome.ok, outcome.output = await execute_vault_tool(t_name, parsed_args)
     elif t_name in ("suggest_mcp", "suggest_skill"):
         try:
             outcome.ok, outcome.output = await execute_discovery_tool(

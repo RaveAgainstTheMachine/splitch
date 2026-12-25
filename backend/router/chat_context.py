@@ -329,6 +329,10 @@ def requires_tool_approval(
         if turn_tainted or has_local_file_reads or ("?" in url_str):
             return True
         return user_mentioned_urls is not None and url_str not in user_mentioned_urls
+    if tool_name in ("vault_read", "vault_search"):
+        if conv_auto_approve or policy == "full_auto":
+            return False
+        return bool(turn_tainted or has_local_file_reads)
     if tool_name not in APPROVAL_REQUIRED_TOOLS:
         return False
     if tool_name == "run_command":
@@ -1270,7 +1274,7 @@ async def prepare_chat_turn(
     from backend.router.chat_tool_schemas import VAULT_TOOLS_SCHEMA
     from backend.router.vault_kb import resolve_vault_root
 
-    if resolve_vault_root() is not None:
+    if active_conv.vault_enabled and resolve_vault_root() is not None:
         tools_payload.extend(VAULT_TOOLS_SCHEMA)
 
     static_sys_text = "\n\n".join(static_sys_parts)

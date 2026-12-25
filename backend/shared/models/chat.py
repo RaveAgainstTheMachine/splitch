@@ -67,6 +67,7 @@ class ConversationSummary(BaseModel):
     tools_enabled: bool = True
     web_search_enabled: bool = False
     swarm_enabled: bool = False
+    vault_enabled: bool = False
     auto_approve: bool = False
     auto_compact: bool = True
     memory_mode: Literal["off", "read_only", "read_write"] = "read_write"
@@ -119,6 +120,7 @@ class ConversationCreate(BaseModel):
     tools_enabled: bool = True
     web_search_enabled: bool = False
     swarm_enabled: bool | None = None
+    vault_enabled: bool = False
     auto_approve: bool = False
     auto_compact: bool = True
     memory_mode: Literal["off", "read_only", "read_write"] = "read_write"
@@ -144,6 +146,7 @@ class ConversationUpdate(BaseModel):
     tools_enabled: bool | None = None
     web_search_enabled: bool | None = None
     swarm_enabled: bool | None = None
+    vault_enabled: bool | None = None
     auto_approve: bool | None = None
     auto_compact: bool | None = None
     memory_mode: Literal["off", "read_only", "read_write"] | None = None
