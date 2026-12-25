@@ -891,7 +891,9 @@ def test_chat_run_command_still_uses_log_compressor_at_6k(
     monkeypatch.setattr(agent_main, "AGENT_TOKEN", "r0-cmd-tok")
     monkeypatch.setattr(agent_main, "ROUTER_PUBLIC_KEY", None)
 
-    cmd = "python3 -c \"print('\\n'.join([f'ok line {i} ' + 'a'*60 for i in range(120)] + ['ERROR: boom']))\""
+    log_lines = [f"ok line {i} " + ("a" * 60) for i in range(120)] + ["ERROR: boom"]
+    (ws / "build.log").write_text("\n".join(log_lines) + "\n", encoding="utf-8")
+    cmd = "type build.log" if sys.platform == "win32" else "cat build.log"
     llm_url, srv, llm_requests = _start_sse_llm_server(
         [{"id": "call_cmd", "name": "run_command", "arguments": {"command": cmd}}],
         final_text="Command checked.",
