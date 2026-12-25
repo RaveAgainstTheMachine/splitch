@@ -3,6 +3,18 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.72.4] - 2026-12-25
+
+### Test Suite Detox (Wave 3): Zero Internal Mocks & Real Agent App Migration
+- **Global Anti-Internal-Mock Gate (`scripts/preflight.sh`, `.github/workflows/ci.yml`):**
+  - Upgraded the anti-internal-mock gate from diff-only (`git diff HEAD`) to full-directory enforcement across all `tests/test_*.py` files (0 `unittest.mock`, 0 disallowed internal `monkeypatch.setattr`).
+- **Eliminated All 31 Pre-Gate Internal `monkeypatch.setattr` Calls:**
+  - `backend/agent/tools.py`: added `reset_sandbox_caches()` so `tests/test_security.py` clears `_BWRAP_PROBE_CACHE` via a public API.
+  - `tests/test_desktop.py`, `tests/test_security.py`, `tests/test_media.py`, `tests/test_strata.py`, `tests/test_settings_multigpu_provision.py`, and `tests/test_installer.py`: replaced internal mocks with `SPLITCH_USE_KEYRING=0`, real `notify-send` / `uv` `PATH` shims, real temp git remotes/clones, real loopback worker HTTP servers, and external OS/HTTP boundary stubs.
+- **Migrated 10 Fake Splitch Agent Handlers onto Real `backend.agent.main:app` (`httpx.ASGITransport`):**
+  - Migrated `tests/test_chat_rules_audit.py`, `tests/test_settings_phase3.py`, `tests/test_settings_phase12.py`, `tests/test_mentions_and_commands.py` (4 handlers), and `tests/test_swarm.py` (3 handlers: `/tools/execute` x2 + `/workspace/worktree/*` with real `git init` worktrees).
+  - Uncovered 2 real production issues logged for the next reviewed patch: `@git_diff:all` sends `path=""` (`backend/router/chat_context.py:1005`, rejected with 400 by `workspace_git.get_git_diff`), and `SwarmManager._execute_worker_tool()` lacks HMAC `agent_token` fallback & `target_node_id` binding (`backend/router/swarm.py:645`).
+
 ## [0.72.3] - 2026-12-25
 
 ### macOS Tray Fix: Marshal AppKit `NSStatusItem` Updates to Cocoa Main Thread

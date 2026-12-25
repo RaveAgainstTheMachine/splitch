@@ -255,7 +255,17 @@ def test_runtime_settings_phase3_persistence_validation_and_reload(tmp_path: Pat
 # ── 3. Global Rules, Personas, max_agent_steps & auto_compact_threshold ──────
 
 
-def test_chat_rules_personas_and_send_injection_steps_compaction(tmp_path: Path) -> None:
+def test_chat_rules_personas_and_send_injection_steps_compaction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "README.md").write_text("# Splitch Test\n", encoding="utf-8")
+    monkeypatch.setattr(agent_mod, "WORKSPACE_ROOT", str(ws))
+    monkeypatch.setattr(agent_mod, "ENABLE_TOOLS", True)
+    monkeypatch.setattr(agent_mod, "AGENT_TOKEN", "phase3-test-token")
+    monkeypatch.setattr(agent_mod, "ROUTER_PUBLIC_KEY", None)
+
     captured_requests: list[dict[str, Any]] = []
     stream_call_count = 0
     tool_loop_mode = {"enabled": False}
@@ -325,18 +335,14 @@ def test_chat_rules_personas_and_send_injection_steps_compaction(tmp_path: Path)
 
         return StreamingResponse(_sse_chunks(), media_type="text/event-stream")
 
-    @upstream_app.post("/tools/execute")
-    async def _mock_agent_tools(request: Request):
-        payload = await request.json()
-        return JSONResponse({"ok": True, "tool": payload.get("tool"), "output": "README.md"})
-
     cluster = ClusterState(SplitchConfig(), data_dir=tmp_path)
+    cluster.agent_token = "phase3-test-token"
     cluster.nodes["gpu-1"] = NodeStatus(
         node_id="gpu-1",
         display_name="GPU 1",
         role="gpu",
-        agent_url="http://upstream.asgi",
-        engine_url="http://upstream.asgi",
+        agent_url="http://127.0.0.1:8090",
+        engine_url="http://127.0.0.1:8081",
         online=True,
         telemetry=NodeTelemetry(
             node_id="gpu-1",
@@ -346,13 +352,27 @@ def test_chat_rules_personas_and_send_injection_steps_compaction(tmp_path: Path)
             online=True,
             engine="llama-server",
             engine_healthy=True,
+            tools_enabled=True,
             context_length=100,
             models=[LoadedModel(id="qwen-32b", status="loaded")],
         ),
     )
 
-    proxy_client = httpx.AsyncClient(transport=httpx.ASGITransport(app=upstream_app))
+    agent_tx = httpx.ASGITransport(app=agent_mod.app)
+    upstream_tx = httpx.ASGITransport(app=upstream_app)
+
+    class _DispatchTransport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            port_part = f":{request.url.port}" if request.url.port is not None else ""
+            if f"{request.url.scheme}://{request.url.host}{port_part}" == "http://127.0.0.1:8090":
+                return await agent_tx.handle_async_request(request)
+            return await upstream_tx.handle_async_request(request)
+
+    dispatch_tx = _DispatchTransport()
+    proxy_client = httpx.AsyncClient(transport=dispatch_tx)
+    agent_client = httpx.AsyncClient(transport=dispatch_tx, auth=cluster.agent_auth())
     cluster._proxy_client = proxy_client
+    cluster._agent_client = agent_client
     try:
         app = FastAPI()
         app.include_router(build_chat_router(cluster, tmp_path, tmp_path / "skills"))
@@ -410,6 +430,10 @@ def test_chat_rules_personas_and_send_injection_steps_compaction(tmp_path: Path)
         )
         assert r_steps.status_code == 200
         assert stream_call_count == 2
+        assert any(
+            m.get("role") == "tool" and "README.md" in str(m.get("content", ""))
+            for m in captured_requests[1]["messages"]
+        )
 
         # 3) auto_compact_threshold triggers compaction when ratio >= configured threshold
         tool_loop_mode["enabled"] = False
@@ -459,6 +483,7 @@ def test_chat_rules_personas_and_send_injection_steps_compaction(tmp_path: Path)
         import asyncio
 
         asyncio.run(proxy_client.aclose())
+        asyncio.run(agent_client.aclose())
 
 
 # ── 4. Workspace AGENTS.md (Agent + Router Proxy) ────────────────────────────

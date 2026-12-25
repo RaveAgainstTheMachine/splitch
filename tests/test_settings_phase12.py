@@ -919,20 +919,65 @@ def test_router_proxy_endpoints_engine_config_and_storage_offline_and_online(
     monkeypatch.setattr(router_app_mod, "API_KEY", "")
     monkeypatch.setattr(router_app_mod, "API_KEY_HASH", "")
 
-    old_nodes = dict(router_app_mod.cluster.nodes)
+    models_dir = tmp_path / "models"
+    sib_cache = tmp_path / "cache"
+    llama_cache = tmp_path / "llama_cache"
+    monkeypatch.setenv("SPLITCH_DATA_ROOT", str(tmp_path))
+    monkeypatch.setenv("LLAMA_CACHE", str(llama_cache))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(agent_mod.sys, "platform", "linux")
+    monkeypatch.setattr(agent_mod, "STORAGE_PATH", str(models_dir))
+    monkeypatch.setattr(agent_mod, "AGENT_TOKEN", router_app_mod.cluster.agent_token)
+    monkeypatch.setattr(
+        agent_mod,
+        "ROUTER_PUBLIC_KEY",
+        router_app_mod.cluster.router_private_key.public_key()
+        if router_app_mod.cluster.router_private_key is not None
+        else None,
+    )
 
-    def _agent_handler(method: str, path: str, hdrs: dict[str, str], body: bytes) -> tuple[int, dict]:
-        if method == "GET" and path == "/engine/runtime-config":
-            return 200, EngineRuntimeConfig(ctx_size=32768, unit_name="splitch-llama.service").model_dump()
-        if method == "POST" and path == "/engine/runtime-config":
-            data = json.loads(body.decode("utf-8"))
-            data["apply_restart"] = False
-            return 200, data
-        if method == "GET" and path == "/files/storage/usage":
-            return 200, {"storage_path": str(tmp_path), "free_gb": 50.0, "models_gb": 12.0}
-        if method == "POST" and path == "/files/storage/clean-cache":
-            return 200, {"removed_files": 2, "freed_gb": 0.5}
-        return 404, {"detail": "not found"}
+    # Isolated systemd user unit + sparse model/cache files for real agent_mod.app
+    systemd_user_dir = tmp_path / ".config" / "systemd" / "user"
+    systemd_user_dir.mkdir(parents=True)
+    (systemd_user_dir / "splitch-llama.service").write_text(
+        "[Unit]\nDescription=Splitch llama-server\n\n"
+        "[Service]\n"
+        "ExecStart=/usr/local/bin/llama-server "
+        "--host 0.0.0.0 --port 8081 --ctx-size 32768 --parallel 1\n",
+        encoding="utf-8",
+    )
+    mib = 1024 * 1024
+    _create_sparse_file(models_dir / "demo.gguf", 512 * mib)
+    _create_sparse_file(sib_cache / "prompt-cache.bin", 256 * mib)
+    _create_sparse_file(models_dir / "incomplete.gguf.part", 256 * mib)
+
+    agent_origin = "http://127.0.0.1:8090"
+    asgi_tx = httpx.ASGITransport(app=agent_mod.app)
+    orig_async_client = httpx.AsyncClient
+
+    class _HybridTransport(httpx.AsyncBaseTransport):
+        def __init__(self) -> None:
+            self._http_tx = httpx.AsyncHTTPTransport()
+
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            port_part = f":{request.url.port}" if request.url.port is not None else ""
+            if f"{request.url.scheme}://{request.url.host}{port_part}" == agent_origin:
+                return await asgi_tx.handle_async_request(request)
+            return await self._http_tx.handle_async_request(request)
+
+        async def aclose(self) -> None:
+            await self._http_tx.aclose()
+
+    class _HybridAsyncClient(orig_async_client):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            if "transport" not in kwargs:
+                kwargs.pop("verify", None)
+                kwargs["transport"] = _HybridTransport()
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", _HybridAsyncClient)
+
+    old_nodes = dict(router_app_mod.cluster.nodes)
 
     try:
         router_app_mod.cluster.nodes.clear()
@@ -949,29 +994,38 @@ def test_router_proxy_endpoints_engine_config_and_storage_offline_and_online(
         assert client.get("/api/nodes/offline-node/storage/usage").status_code == 503
         assert client.post("/api/nodes/offline-node/storage/clean-cache").status_code == 503
 
-        with _loopback_http_server(_agent_handler) as agent_url:
-            router_app_mod.cluster.nodes["live-node"] = NodeStatus(
-                node_id="live-node",
-                display_name="Live",
-                role="gpu",
-                agent_url=agent_url,
-                engine_url="http://127.0.0.1:8081",
-                online=True,
-            )
-            r_ec = client.get("/api/nodes/live-node/engine-config")
-            assert r_ec.status_code == 200 and r_ec.json()["ctx_size"] == 32768
+        router_app_mod.cluster.nodes["live-node"] = NodeStatus(
+            node_id="live-node",
+            display_name="Live",
+            role="gpu",
+            agent_url=agent_origin,
+            engine_url="http://127.0.0.1:8081",
+            online=True,
+        )
+        r_ec = client.get("/api/nodes/live-node/engine-config")
+        assert r_ec.status_code == 200
+        assert r_ec.json()["ctx_size"] == 32768
+        assert r_ec.json()["unit_name"] == "splitch-llama.service"
 
-            r_ec_set = client.post(
-                "/api/nodes/live-node/engine-config",
-                json={"ctx_size": 16384, "parallel": 2},
-            )
-            assert r_ec_set.status_code == 200 and r_ec_set.json()["ctx_size"] == 16384
+        r_ec_set = client.post(
+            "/api/nodes/live-node/engine-config",
+            json={"ctx_size": 16384, "parallel": 2},
+        )
+        assert r_ec_set.status_code == 200
+        assert r_ec_set.json()["ctx_size"] == 16384
+        assert r_ec_set.json()["parallel"] == 2
+        assert r_ec_set.json()["apply_restart"] is False
 
-            r_su = client.get("/api/nodes/live-node/storage/usage")
-            assert r_su.status_code == 200 and r_su.json()["models_gb"] == 12.0
+        r_su = client.get("/api/nodes/live-node/storage/usage")
+        assert r_su.status_code == 200
+        assert r_su.json()["models_gb"] == 0.5
+        assert r_su.json()["partial_count"] == 1
+        assert r_su.json()["cache_entries"] == 1
 
-            r_sc = client.post("/api/nodes/live-node/storage/clean-cache")
-            assert r_sc.status_code == 200 and r_sc.json()["removed_files"] == 2
+        r_sc = client.post("/api/nodes/live-node/storage/clean-cache")
+        assert r_sc.status_code == 200
+        assert r_sc.json()["removed_files"] == 2
+        assert r_sc.json()["freed_gb"] == 0.5
     finally:
         router_app_mod.cluster.nodes.clear()
         router_app_mod.cluster.nodes.update(old_nodes)

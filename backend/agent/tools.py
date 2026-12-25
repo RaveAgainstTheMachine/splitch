@@ -420,6 +420,12 @@ _SENSITIVE_HOME_FILES: tuple[str, ...] = (
 )
 
 
+def reset_sandbox_caches() -> None:
+    """Clear cached OS sandbox probe results (useful in tests and after env changes)."""
+    global _BWRAP_PROBE_CACHE
+    _BWRAP_PROBE_CACHE = None
+
+
 def _probe_bwrap_works() -> bool:
     global _BWRAP_PROBE_CACHE
     if _BWRAP_PROBE_CACHE is not None:

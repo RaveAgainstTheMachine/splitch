@@ -264,7 +264,6 @@ def test_git_check_and_perform_update_end_to_end(tmp_path: Path, monkeypatch) ->
 def test_updater_auto_rollback_on_sync_failure_and_manual_rollback(
     tmp_path: Path, monkeypatch
 ) -> None:
-    from backend.shared import updater as upd_mod
 
     monkeypatch.setenv("SPLITCH_DATA_ROOT", str(tmp_path / "data_root"))
     origin = tmp_path / "origin.git"
@@ -312,22 +311,23 @@ def test_updater_auto_rollback_on_sync_failure_and_manual_rollback(
     git("push", "origin", "main", cwd=work)
 
     # Simulate uv sync failing after git pull -> must auto-rollback to sha1
-    orig_run = upd_mod._run
-    orig_which = upd_mod.shutil.which
-    uv_calls = {"count": 0}
-
-    def failing_uv_run(cmd: list[str], **kwargs):
-        if len(cmd) >= 2 and Path(cmd[0]).name == "uv" and cmd[1] == "sync":
-            uv_calls["count"] += 1
-            if uv_calls["count"] == 1:
-                return 1, "", "simulated dependency resolution failure"
-            return 0, "", ""
-        return orig_run(cmd, **kwargs)
-
-    monkeypatch.setattr(upd_mod, "_run", failing_uv_run)
-    monkeypatch.setattr(
-        upd_mod.shutil, "which", lambda name: "/usr/bin/uv" if name == "uv" else orig_which(name)
+    fake_bin = tmp_path / "fake_uv_bin"
+    fake_bin.mkdir(parents=True, exist_ok=True)
+    uv_count_file = tmp_path / "uv_calls.txt"
+    uv_shim = fake_bin / "uv"
+    uv_shim.write_text(
+        "#!/usr/bin/env sh\n"
+        f'if [ "$1" = "sync" ]; then\n'
+        f'  c=0; [ -f "{uv_count_file}" ] && c=$(cat "{uv_count_file}")\n'
+        f'  c=$((c + 1)); echo "$c" > "{uv_count_file}"\n'
+        '  if [ "$c" -eq 1 ]; then echo "simulated dependency resolution failure" >&2; exit 1; fi\n'
+        "  exit 0\n"
+        "fi\n"
+        "exit 0\n",
+        encoding="utf-8",
     )
+    uv_shim.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}")
 
     failed = perform_update(
         app_dir=clone,
@@ -343,8 +343,7 @@ def test_updater_auto_rollback_on_sync_failure_and_manual_rollback(
     assert git("rev-parse", "HEAD", cwd=clone) == sha1_full
     assert not (clone / "BROKEN.txt").exists()
 
-    # Restore normal _run, apply clean update, then test manual `perform_rollback()`
-    monkeypatch.setattr(upd_mod, "_run", orig_run)
+    # Subsequent update succeeds cleanly with real uv shim (call 2 exits 0)
     ok_res = perform_update(
         app_dir=clone,
         branch="main",
@@ -562,73 +561,105 @@ def test_terminal_progress_bar_spinner_and_osc_sequences() -> None:
     assert "✓ Syncing" in nout
 
 
-def test_tray_action_check_updates_and_snapshot_indicator(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_tray_action_check_updates_and_snapshot_indicator(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+    import subprocess
+    import sys
     import time
 
-    from backend.desktop import tray as tray_mod
-    from backend.shared.engines import EngineStatus
-    from backend.shared.updater import UpdateStatus
+    import httpx
 
-    notifications: list[tuple[str, str]] = []
-    monkeypatch.setattr(
-        tray_mod,
-        "send_desktop_notification",
-        lambda title, msg: notifications.append((title, msg)),
+    from backend.desktop import tray as tray_mod
+
+    def _git(*args: str, cwd: Path | None = None) -> str:
+        proc = subprocess.run(
+            ["git", *args],
+            cwd=str(cwd) if cwd else None,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return proc.stdout.strip()
+
+    # Real notify-send shim on PATH + real git remote/clone (zero internal mocks)
+    monkeypatch.setattr(sys, "platform", "linux")
+    fake_bin = tmp_path / "tray_bin"
+    fake_bin.mkdir(parents=True, exist_ok=True)
+    notify_log = tmp_path / "notify.log"
+    ns = fake_bin / "notify-send"
+    ns.write_text(
+        f'#!/usr/bin/env sh\nprintf "%s\\n" "$*" >> "{notify_log}"\nexit 0\n',
+        encoding="utf-8",
     )
-    monkeypatch.setattr(
-        tray_mod,
-        "get_engine_status",
-        lambda check_remote=True: EngineStatus(
-            platform="linux",
-            arch="x86_64",
-            recommended_backend="cpu",
-            latest_llama_tag="b9000",
-            update_available=False,
+    ns.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}")
+
+    bare = tmp_path / "tray_remote.git"
+    seed = tmp_path / "tray_seed"
+    clone = tmp_path / "tray_clone"
+    _git("init", "--bare", str(bare))
+    seed.mkdir()
+    _git("init", "-b", "main", cwd=seed)
+    _git("config", "user.email", "t@example.com", cwd=seed)
+    _git("config", "user.name", "Test", cwd=seed)
+    (seed / "README.md").write_text("base\n", encoding="utf-8")
+    (seed / "pyproject.toml").write_text('[project]\nname = "splitch"\nversion = "0.72.3"\n', encoding="utf-8")
+    _git("add", "-A", cwd=seed)
+    _git("commit", "-m", "base", cwd=seed)
+    _git("remote", "add", "origin", str(bare), cwd=seed)
+    _git("push", "-u", "origin", "main", cwd=seed)
+    _git("clone", "--branch", "main", str(bare), str(clone))
+    monkeypatch.setenv("SPLITCH_HOME", str(clone))
+    monkeypatch.setenv("SPLITCH_DATA_ROOT", str(tmp_path / "tray_data"))
+    monkeypatch.setenv("SPLITCH_UPDATE_REMOTE", "origin")
+    (tmp_path / "tray_data").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "tray_data" / "install_meta.json").write_text(
+        json.dumps(
+            {
+                "install_dir": str(clone),
+                "mode": "source",
+                "branch": "main",
+                "repo_url": str(bare),
+            }
         ),
+        encoding="utf-8",
+    )
+
+    # External HTTP boundary for engine update check
+    monkeypatch.setattr(
+        httpx,
+        "get",
+        lambda *_a, **_kw: httpx.Response(200, json={"tag_name": "b9000", "assets": []}),
     )
 
     ctrl = tray_mod.TrayController("http://127.0.0.1:8080")
 
-    # 1) Update available path: uses behind_count (never commits_behind)
-    monkeypatch.setattr(
-        tray_mod,
-        "check_update",
-        lambda fetch_remote=True: UpdateStatus(
-            version="0.10.3",
-            app_dir="/tmp/splitch",
-            local_sha="1111111",
-            remote_sha="2222222",
-            behind_count=4,
-            update_available=True,
-        ),
-    )
+    # 1) Push 4 commits upstream -> check_update reports behind_count == 4
+    for i in range(4):
+        (seed / f"c{i}.txt").write_text(f"commit {i}\n", encoding="utf-8")
+        _git("add", "-A", cwd=seed)
+        _git("commit", "-m", f"commit {i}", cwd=seed)
+    _git("push", "origin", "main", cwd=seed)
+
     ctrl.action_check_updates()
-    for _ in range(50):
+    for _ in range(150):
         if "4 behind" in ctrl.update_note:
             break
-        time.sleep(0.02)
+        time.sleep(0.05)
     assert "4 behind" in ctrl.update_note
-    assert any("4 behind" in msg for _, msg in notifications)
+    assert notify_log.is_file() and "4 behind" in notify_log.read_text(encoding="utf-8")
 
-    # 2) Up-to-date path: uses local_sha (never current_sha)
-    monkeypatch.setattr(
-        tray_mod,
-        "check_update",
-        lambda fetch_remote=True: UpdateStatus(
-            version="0.10.3",
-            app_dir="/tmp/splitch",
-            local_sha="abcdef1",
-            remote_sha="abcdef1",
-            behind_count=0,
-            update_available=False,
-        ),
-    )
+    # 2) Fast-forward local clone to tip -> up-to-date path reports local_sha
+    _git("pull", "--ff-only", "origin", "main", cwd=clone)
+    tip_short = _git("rev-parse", "--short", "HEAD", cwd=clone)
     ctrl.action_check_updates()
-    for _ in range(50):
-        if "abcdef1" in ctrl.update_note:
+    for _ in range(150):
+        if tip_short in ctrl.update_note:
             break
-        time.sleep(0.02)
-    assert "abcdef1" in ctrl.update_note
+        time.sleep(0.05)
+    assert tip_short in ctrl.update_note
 
     # 3) Live /ws/status snapshot update_summary indicator
     ctrl.apply_snapshot(
@@ -669,9 +700,15 @@ def test_tray_action_check_updates_and_snapshot_indicator(monkeypatch: pytest.Mo
 
 
 def test_coordinated_cluster_update_success_and_partial_failure_rollback(
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import asyncio
+    import subprocess
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    import httpx
 
     from backend.router import app as router_mod
     from backend.shared.models import (
@@ -679,7 +716,124 @@ def test_coordinated_cluster_update_success_and_partial_failure_rollback(
         ClusterUpdateRequest,
         NodeStatus,
     )
-    from backend.shared.updater import UpdateResult
+
+    def _git(*args: str, cwd: Path | None = None) -> str:
+        proc = subprocess.run(
+            ["git", *args],
+            cwd=str(cwd) if cwd else None,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return proc.stdout.strip()
+
+    # Real local git repo for router perform_update() (no internal mocks)
+    bare = tmp_path / "router_remote.git"
+    seed = tmp_path / "router_seed"
+    clone = tmp_path / "router_clone"
+    _git("init", "--bare", str(bare))
+    seed.mkdir()
+    _git("init", "-b", "main", cwd=seed)
+    _git("config", "user.email", "t@example.com", cwd=seed)
+    _git("config", "user.name", "Test", cwd=seed)
+    (seed / "pyproject.toml").write_text('[project]\nname = "splitch"\nversion = "0.72.0"\n', encoding="utf-8")
+    (seed / "dashboard" / "dist").mkdir(parents=True)
+    (seed / "dashboard" / "dist" / "index.html").write_text("<html></html>\n", encoding="utf-8")
+    _git("add", "-A", cwd=seed)
+    _git("commit", "-m", "v1", cwd=seed)
+    _git("remote", "add", "origin", str(bare), cwd=seed)
+    _git("push", "-u", "origin", "main", cwd=seed)
+    _git("clone", "--branch", "main", str(bare), str(clone))
+    (seed / "UPDATED.txt").write_text("v2\n", encoding="utf-8")
+    _git("add", "-A", cwd=seed)
+    _git("commit", "-m", "v2", cwd=seed)
+    _git("push", "origin", "main", cwd=seed)
+    monkeypatch.setenv("SPLITCH_HOME", str(clone))
+    monkeypatch.setenv("SPLITCH_DATA_ROOT", str(tmp_path / "router_data"))
+    monkeypatch.setenv("SPLITCH_UPDATE_REMOTE", "origin")
+    (tmp_path / "router_data").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "router_data" / "install_meta.json").write_text(
+        json.dumps(
+            {
+                "install_dir": str(clone),
+                "mode": "source",
+                "branch": "main",
+                "repo_url": str(bare),
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    calls: list[tuple[str, str, dict]] = []
+    mode = {"fail_b": False}
+
+    def _start_worker(node_id: str) -> tuple[ThreadingHTTPServer, str]:
+        class _Handler(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args) -> None:
+                return
+
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+                calls.append((node_id, self.path, body))
+                if self.path == "/system/rollback":
+                    resp = {
+                        "ok": True,
+                        "updated": True,
+                        "rolled_back": True,
+                        "previous_sha": "bbb2222",
+                        "current_sha": "aaa1111",
+                        "steps": ["Rolled back to aaa1111"],
+                        "error": None,
+                    }
+                elif mode["fail_b"] and node_id == "worker-b":
+                    resp = {
+                        "ok": False,
+                        "updated": False,
+                        "rolled_back": True,
+                        "previous_sha": "aaa1111",
+                        "current_sha": "aaa1111",
+                        "steps": ["uv sync failed"],
+                        "error": "uv sync failed",
+                    }
+                else:
+                    resp = {
+                        "ok": True,
+                        "updated": True,
+                        "rolled_back": False,
+                        "previous_sha": "aaa1111",
+                        "current_sha": "bbb2222",
+                        "steps": ["Pulled 1 commit"],
+                        "error": None,
+                    }
+                raw = json.dumps(resp).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        return srv, f"http://127.0.0.1:{srv.server_address[1]}"
+
+    srv_a, _url_a = _start_worker("worker-a")
+    srv_b, _url_b = _start_worker("worker-b")
+    port_a = srv_a.server_address[1]
+    port_b = srv_b.server_address[1]
+
+    # Route non-loopback hostnames to real loopback ThreadingHTTPServer ports so
+    # `_is_colocated_agent()` treats them as remote workers without internal mocks.
+    orig_async_post = httpx.AsyncClient.post
+
+    async def _rewritten_post(self, url, *a, **kw):
+        s_url = str(url).replace(f"worker-a.test:{port_a}", f"127.0.0.1:{port_a}").replace(
+            f"worker-b.test:{port_b}", f"127.0.0.1:{port_b}"
+        )
+        return await orig_async_post(self, s_url, *a, **kw)
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", _rewritten_post)
+    monkeypatch.setenv("SPLITCH_UPDATE_REMOTE", "origin")
 
     old_nodes = dict(router_mod.cluster.nodes)
     try:
@@ -688,49 +842,20 @@ def test_coordinated_cluster_update_success_and_partial_failure_rollback(
             node_id="worker-a",
             display_name="Worker A",
             role="gpu",
-            agent_url="http://worker-a.example:8090",
-            engine_url="http://worker-a.example:8081",
+            agent_url=f"http://worker-a.test:{port_a}",
+            engine_url="http://worker-a.test:18081",
             online=True,
         )
         router_mod.cluster.nodes["worker-b"] = NodeStatus(
             node_id="worker-b",
             display_name="Worker B",
             role="gpu",
-            agent_url="http://worker-b.example:8090",
-            engine_url="http://worker-b.example:8081",
+            agent_url=f"http://worker-b.test:{port_b}",
+            engine_url="http://worker-b.test:18082",
             online=True,
         )
 
-        # Case A: Both workers succeed -> router update runs and marks restarting
-        calls: list[tuple[str, str, dict]] = []
-        router_calls = 0
-
-        async def _fake_call_ok(_client, node, endpoint, payload):
-            calls.append((node.node_id, endpoint, payload))
-            return {
-                "ok": True,
-                "updated": True,
-                "rolled_back": False,
-                "previous_sha": "aaa1111",
-                "current_sha": "bbb2222",
-                "steps": ["Pulled 1 commit"],
-                "error": None,
-            }
-
-        def _fake_router_update(**_kwargs):
-            nonlocal router_calls
-            router_calls += 1
-            return UpdateResult(
-                ok=True,
-                updated=True,
-                previous_sha="aaa1111",
-                current_sha="bbb2222",
-                steps=["Pulled 1 commit"],
-            )
-
-        monkeypatch.setattr(router_mod, "_call_worker_agent_system", _fake_call_ok)
-        monkeypatch.setattr(router_mod, "perform_update", _fake_router_update)
-
+        # Case A: Both workers succeed -> real router perform_update() pulls commit and marks restarting
         job_ok = ClusterUpdateJob(id="job-ok", action="update", status="running")
         asyncio.run(
             router_mod._run_cluster_update_job(
@@ -739,47 +864,12 @@ def test_coordinated_cluster_update_success_and_partial_failure_rollback(
         )
         assert job_ok.status == "restarting"
         assert job_ok.router_restarting is True
-        assert router_calls == 1
+        assert (clone / "UPDATED.txt").is_file()
         assert {c[0] for c in calls} == {"worker-a", "worker-b"}
 
         # Case B: worker-a succeeds, worker-b fails -> router aborted, worker-a rolled back
         calls.clear()
-        router_calls = 0
-
-        async def _fake_call_partial(_client, node, endpoint, payload):
-            calls.append((node.node_id, endpoint, payload))
-            if endpoint == "/system/rollback":
-                return {
-                    "ok": True,
-                    "updated": True,
-                    "rolled_back": True,
-                    "previous_sha": "bbb2222",
-                    "current_sha": "aaa1111",
-                    "steps": ["Rolled back to aaa1111"],
-                    "error": None,
-                }
-            if node.node_id == "worker-a":
-                return {
-                    "ok": True,
-                    "updated": True,
-                    "rolled_back": False,
-                    "previous_sha": "aaa1111",
-                    "current_sha": "bbb2222",
-                    "steps": ["Pulled 1 commit"],
-                    "error": None,
-                }
-            return {
-                "ok": False,
-                "updated": False,
-                "rolled_back": True,
-                "previous_sha": "aaa1111",
-                "current_sha": "aaa1111",
-                "steps": ["uv sync failed"],
-                "error": "uv sync failed",
-            }
-
-        monkeypatch.setattr(router_mod, "_call_worker_agent_system", _fake_call_partial)
-
+        mode["fail_b"] = True
         job_fail = ClusterUpdateJob(id="job-fail", action="update", status="running")
         asyncio.run(
             router_mod._run_cluster_update_job(
@@ -789,12 +879,15 @@ def test_coordinated_cluster_update_success_and_partial_failure_rollback(
         assert job_fail.status == "aborted"
         assert job_fail.router_restarting is False
         assert job_fail.rolled_back is True
-        assert router_calls == 0
         rb_calls = [c for c in calls if c[1] == "/system/rollback"]
         assert len(rb_calls) == 1
         assert rb_calls[0][0] == "worker-a"
         assert rb_calls[0][2]["to_sha"] == "aaa1111"
     finally:
+        srv_a.shutdown()
+        srv_a.server_close()
+        srv_b.shutdown()
+        srv_b.server_close()
         router_mod.cluster.nodes.clear()
         router_mod.cluster.nodes.update(old_nodes)
 
@@ -806,17 +899,30 @@ def test_mlx_engine_install_platform_gate_and_dry_run(
 
     monkeypatch.setenv("SPLITCH_DATA_ROOT", str(tmp_path))
 
+    import platform
+
+    import httpx
+
     # Non-macOS host is cleanly rejected
-    monkeypatch.setattr(eng_mod, "_norm_os", lambda *_a: "linux")
-    monkeypatch.setattr(eng_mod, "_norm_arch", lambda *_a: "x64")
+    monkeypatch.setattr(platform, "system", lambda: "Linux")
+    monkeypatch.setattr(platform, "machine", lambda: "x86_64")
     res_linux = eng_mod.install_or_update_engine("mlx-lm", dry_run=True)
     assert res_linux.ok is False
     assert "Apple Silicon" in (res_linux.error or "")
 
     # macOS arm64 dry-run resolves tested ceiling by default, and PyPI version on latest channel
-    monkeypatch.setattr(eng_mod, "_norm_os", lambda *_a: "macos")
-    monkeypatch.setattr(eng_mod, "_norm_arch", lambda *_a: "arm64")
-    monkeypatch.setattr(eng_mod, "fetch_latest_mlx_version", lambda: "0.24.1")
+    monkeypatch.setattr(platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(platform, "machine", lambda: "arm64")
+    orig_client_get = httpx.Client.get
+    monkeypatch.setattr(
+        httpx.Client,
+        "get",
+        lambda self, url, *a, **kw: httpx.Response(
+            200, json={"info": {"version": "0.24.1"}}, request=httpx.Request("GET", str(url))
+        )
+        if "pypi.org" in str(url)
+        else orig_client_get(self, url, *a, **kw),
+    )
     res_tested = eng_mod.install_or_update_engine("mlx-lm", dry_run=True, bin_dir=tmp_path / "bin")
     assert res_tested.ok is True
     assert res_tested.action == "dry-run"

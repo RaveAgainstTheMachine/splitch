@@ -459,32 +459,38 @@ async def test_collect_all_gpus_skips_vulkaninfo_when_nvidia_already_named(monke
     gp.reset_static_gpu_caches()
     vk_calls = 0
 
-    async def _fake_nv():
-        return [
-            GpuDevice(
-                index=0,
-                vendor="nvidia",
-                name="NVIDIA GeForce RTX 4090",
-                bus_id="0000:01:00.0",
-                vram_total_mb=24564.0,
-            )
-        ], []
+    class _FakeAsyncProc:
+        def __init__(self, out: bytes) -> None:
+            self._out = out
+            self.returncode = 0
 
-    async def _fake_empty():
-        return []
+        async def communicate(self) -> tuple[bytes, bytes]:
+            return self._out, b""
 
-    async def _fake_vk():
+        def kill(self) -> None:
+            pass
+
+    async def _fake_exec(*cmd: str, **_kw):
         nonlocal vk_calls
-        vk_calls += 1
-        return []
+        exe = Path(cmd[0]).name
+        if exe == "nvidia-smi" and "pmon" not in cmd:
+            return _FakeAsyncProc(
+                b"0, NVIDIA GeForce RTX 4090, 00000000:01:00.0, 24564, 1024, 23540, 5, 42, 30.0, 450.0, 0\n"
+            )
+        if exe == "nvidia-smi" and "pmon" in cmd:
+            return _FakeAsyncProc(b"")
+        if exe == "vulkaninfo":
+            vk_calls += 1
+        return _FakeAsyncProc(b"")
+
+    import shutil as _shutil
 
     monkeypatch.setattr(gp.sys, "platform", "linux")
     monkeypatch.setattr(gp.platform, "system", lambda: "Linux")
-    monkeypatch.setattr(gp, "_collect_nvidia_async", _fake_nv)
-    monkeypatch.setattr(gp, "_collect_rocm_async", _fake_empty)
-    monkeypatch.setattr(gp, "_collect_intel_xpu_async", _fake_empty)
-    monkeypatch.setattr(gp, "_collect_windows_cim_async", _fake_empty)
-    monkeypatch.setattr(gp, "_collect_vulkan_async", _fake_vk)
+    monkeypatch.setattr(
+        _shutil, "which", lambda name: f"/usr/bin/{name}" if name == "nvidia-smi" else None
+    )
+    monkeypatch.setattr(gp.asyncio, "create_subprocess_exec", _fake_exec)
     monkeypatch.setattr(gp, "probe_linux_drm_sysfs", list)
 
     gpus1, _, rec1 = await gp.collect_all_gpus()

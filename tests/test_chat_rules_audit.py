@@ -8,9 +8,11 @@ import time
 from pathlib import Path
 
 import httpx
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from backend.agent import main as agent_main
 from backend.router.chat_api import build_chat_router
 from backend.router.config import NodeConfig, SplitchConfig
 from backend.router.telemetry import ClusterState
@@ -26,8 +28,8 @@ def _build_audit_app(tmp_path: Path, transport: httpx.AsyncBaseTransport | None 
         node_id="node-a",
         display_name="Node A",
         role="gpu",
-        agent_url="http://node-a.internal:8090",
-        engine_url="http://node-a.internal:8081",
+        agent_url="http://127.0.0.1:8090",
+        engine_url="http://127.0.0.1:8081",
         online=True,
         telemetry=NodeTelemetry(
             node_id="node-a",
@@ -50,8 +52,8 @@ def _build_audit_app(tmp_path: Path, transport: httpx.AsyncBaseTransport | None 
         NodeConfig(
             id="node-a",
             display_name="Node A",
-            agent_url="http://node-a.internal:8090",
-            engine_url="http://node-a.internal:8081",
+            agent_url="http://127.0.0.1:8090",
+            engine_url="http://127.0.0.1:8081",
         )
     ]
 
@@ -102,18 +104,21 @@ def test_rules_audit_endpoint_reflects_sources_hashes_and_guardrails(tmp_path: P
     assert guards2["hitl_approvals"]["enforced"] is False
 
 
-def test_rules_audit_persists_in_chat_turn_and_counts_plan_blocks(tmp_path: Path) -> None:
+def test_rules_audit_persists_in_chat_turn_and_counts_plan_blocks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "AGENTS.md").write_text("Never leak secrets.", encoding="utf-8")
+    monkeypatch.setattr(agent_main, "WORKSPACE_ROOT", str(ws))
+    monkeypatch.setattr(agent_main, "ENABLE_TOOLS", True)
+    monkeypatch.setattr(agent_main, "AGENT_TOKEN", "")
+    monkeypatch.setattr(agent_main, "ROUTER_PUBLIC_KEY", None)
+
     turn_idx = 0
 
     def handler(request: httpx.Request) -> httpx.Response:
         nonlocal turn_idx
-        if request.url.path == "/workspace/file":
-            if request.url.params.get("path") == "AGENTS.md":
-                return httpx.Response(
-                    200,
-                    json={"content": "Never leak secrets.", "is_binary": False, "language": "markdown"},
-                )
-            return httpx.Response(404, json={"detail": "Not found"})
         if request.url.path == "/v1/chat/completions":
             turn_idx += 1
             if turn_idx == 1:
@@ -158,7 +163,17 @@ def test_rules_audit_persists_in_chat_turn_and_counts_plan_blocks(tmp_path: Path
             )
         return httpx.Response(404, json={"detail": "not found"})
 
-    app = _build_audit_app(tmp_path, transport=httpx.MockTransport(handler))
+    asgi_tx = httpx.ASGITransport(app=agent_main.app)
+    engine_tx = httpx.MockTransport(handler)
+
+    class _DispatchTransport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            port_part = f":{request.url.port}" if request.url.port is not None else ""
+            if f"{request.url.scheme}://{request.url.host}{port_part}" == "http://127.0.0.1:8090":
+                return await asgi_tx.handle_async_request(request)
+            return await engine_tx.handle_async_request(request)
+
+    app = _build_audit_app(tmp_path, transport=_DispatchTransport())
     client = TestClient(app)
 
     client.put("/api/chat/rules", json={"global_rules": "Global rule X", "personas": []})

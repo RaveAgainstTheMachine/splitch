@@ -730,8 +730,7 @@ def test_command_sandbox_required_fail_closed_auto_fallback_and_seatbelt_profile
     # 1. Fail-closed when required sandbox is unavailable (covers CI / restricted containers)
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(shutil, "which", lambda _name: None)
-    monkeypatch.setattr(agent_tools, "_BWRAP_PROBE_CACHE", False)
-    monkeypatch.setattr(agent_tools, "_find_seatbelt_bin", lambda: None)
+    agent_tools.reset_sandbox_caches()
 
     assert agent_tools.detect_effective_sandbox("required") == "unavailable"
     assert agent_tools.detect_effective_sandbox("auto") == "host"
@@ -771,7 +770,9 @@ def test_command_sandbox_required_fail_closed_auto_fallback_and_seatbelt_profile
     monkeypatch.setattr(agent_tools.sys, "platform", "darwin")
     monkeypatch.setattr(Path, "home", lambda: fake_home)
     monkeypatch.setenv("SPLITCH_DATA_ROOT", str(fake_data))
-    monkeypatch.setattr(agent_tools, "_find_seatbelt_bin", lambda: "/usr/bin/sandbox-exec")
+    monkeypatch.setattr(
+        shutil, "which", lambda name: "/usr/bin/sandbox-exec" if name == "sandbox-exec" else None
+    )
 
     argv, label = agent_tools.build_sandboxed_command(
         "ls", ws, ws, mode="required", allow_net=False

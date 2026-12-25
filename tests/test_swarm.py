@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import functools
 import json
+import subprocess
 import threading
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -17,6 +19,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
+from backend.agent import main as agent_main
 from backend.router import app as router_mod
 from backend.router.chat_api import ChatStore, build_chat_router
 from backend.router.config import SplitchConfig
@@ -81,10 +84,44 @@ def _make_node(node_id: str, url: str, model_id: str, *, tools_enabled: bool = T
     )
 
 
-def _make_chat_app(cluster: ClusterState, tmp_path: Path) -> FastAPI:
+_AGENT_ORIGIN = "http://127.0.0.1:8090"
+
+
+def _make_hybrid_client(
+    agent_origin: str = _AGENT_ORIGIN,
+    *,
+    on_agent_request: Callable[[httpx.Request], None] | None = None,
+) -> httpx.AsyncClient:
+    """Route `agent_origin` to the real `backend.agent.main:app`; send external URLs over real HTTP."""
+    asgi_tx = httpx.ASGITransport(app=agent_main.app)
+    http_tx = httpx.AsyncHTTPTransport()
+
+    class _DispatchTransport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            port_part = f":{request.url.port}" if request.url.port is not None else ""
+            if f"{request.url.scheme}://{request.url.host}{port_part}" == agent_origin:
+                if on_agent_request is not None:
+                    on_agent_request(request)
+                return await asgi_tx.handle_async_request(request)
+            return await http_tx.handle_async_request(request)
+
+        async def aclose(self) -> None:
+            await http_tx.aclose()
+
+    return httpx.AsyncClient(transport=_DispatchTransport())
+
+
+def _make_chat_app(
+    cluster: ClusterState,
+    tmp_path: Path,
+    *,
+    proxy_client_factory: Callable[[], httpx.AsyncClient] | None = None,
+) -> FastAPI:
     @asynccontextmanager
     async def _lifespan(_app: FastAPI):
-        cluster._proxy_client = httpx.AsyncClient()
+        cluster._proxy_client = (
+            proxy_client_factory() if proxy_client_factory is not None else httpx.AsyncClient()
+        )
         try:
             yield
         finally:
@@ -315,26 +352,24 @@ def test_swarm_parallel_multi_node_execution_sse_and_persistence(tmp_path: Path)
         mac_th.join(timeout=2.0)
 
 
-def test_readonly_worker_strips_and_blocks_mutating_tools(tmp_path: Path) -> None:
+def test_readonly_worker_strips_and_blocks_mutating_tools(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ws_dir = tmp_path / "ws"
+    ws_dir.mkdir()
+    monkeypatch.setattr(agent_main, "WORKSPACE_ROOT", str(ws_dir))
+    monkeypatch.setattr(agent_main, "ENABLE_TOOLS", True)
+    monkeypatch.setattr(agent_main, "AGENT_TOKEN", "swarm-ro-tok")
+    monkeypatch.setattr(agent_main, "ROUTER_PUBLIC_KEY", None)
+
     worker_requests: list[dict[str, Any]] = []
     tool_exec_calls: list[dict[str, Any]] = []
     lock = threading.Lock()
 
-    class _NodeHandler(BaseHTTPRequestHandler):
+    class _LlmHandler(BaseHTTPRequestHandler):
         def do_POST(self) -> None:
             length = int(self.headers.get("Content-Length") or "0")
             body = json.loads(self.rfile.read(length).decode("utf-8"))
-            if self.path == "/tools/execute":
-                with lock:
-                    tool_exec_calls.append(body)
-                payload = json.dumps({"ok": True, "output": "should not run"}).encode()
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(payload)))
-                self.end_headers()
-                self.wfile.write(payload)
-                return
-
             msgs = body.get("messages") or []
             sys_content = msgs[0].get("content", "") if msgs else ""
             if "Splitch Swarm Worker" in sys_content:
@@ -409,15 +444,30 @@ def test_readonly_worker_strips_and_blocks_mutating_tools(tmp_path: Path) -> Non
         def log_message(self, format: str, *args: object) -> None:
             return
 
-    srv = ThreadingHTTPServer(("127.0.0.1", 0), _NodeHandler)
+    def _record_agent_req(request: httpx.Request) -> None:
+        if request.url.path == "/tools/execute":
+            with lock:
+                tool_exec_calls.append(json.loads(request.content.decode("utf-8")))
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _LlmHandler)
     th = threading.Thread(target=srv.serve_forever, daemon=True)
     th.start()
     try:
         url = f"http://{srv.server_address[0]}:{srv.server_address[1]}"
         cluster = ClusterState(SplitchConfig(), data_dir=tmp_path)
-        cluster.nodes["pc"] = _make_node("pc", url, "pc-model", tools_enabled=True)
+        cluster.agent_token = "swarm-ro-tok"
+        node = _make_node("pc", url, "pc-model", tools_enabled=True)
+        node.agent_url = _AGENT_ORIGIN
+        assert node.telemetry is not None
+        node.telemetry.node_id = agent_main.NODE_ID
+        node.telemetry.workspace_root = str(ws_dir)
+        cluster.nodes["pc"] = node
 
-        app = _make_chat_app(cluster, tmp_path)
+        app = _make_chat_app(
+            cluster,
+            tmp_path,
+            proxy_client_factory=lambda: _make_hybrid_client(on_agent_request=_record_agent_req),
+        )
         with TestClient(app) as tc:
             conv = tc.post(
                 "/api/chat/conversations",
@@ -444,6 +494,7 @@ def test_readonly_worker_strips_and_blocks_mutating_tools(tmp_path: Path) -> Non
 
             # /tools/execute must never have been called
             assert tool_exec_calls == []
+            assert not (ws_dir / "pwn.txt").exists()
 
             runs = tc.get(f"/api/chat/conversations/{conv['id']}/swarms").json()
             agent_id = runs[0]["agents"][0]["id"]
@@ -1126,25 +1177,26 @@ def test_swarm_websocket_auth_snapshot_and_live_frames(
         th.join(timeout=2.0)
 
 
-def test_swarm_shared_file_write_lock_conflict_and_auto_release(tmp_path: Path) -> None:
+def test_swarm_shared_file_write_lock_conflict_and_auto_release(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ws_dir = tmp_path / "ws"
+    (ws_dir / "src").mkdir(parents=True)
+    (ws_dir / "src" / "app.py").write_text("a\n", encoding="utf-8")
+
+    monkeypatch.setattr(agent_main, "WORKSPACE_ROOT", str(ws_dir))
+    monkeypatch.setattr(agent_main, "ENABLE_TOOLS", True)
+    monkeypatch.setattr(agent_main, "AGENT_TOKEN", "")
+    monkeypatch.setattr(agent_main, "ROUTER_PUBLIC_KEY", None)
+    monkeypatch.setattr(agent_main, "ALLOW_UNAUTH_TOOLS", True)
+
     tool_calls_seen: list[dict[str, Any]] = []
     lock = threading.Lock()
 
-    class _LockHandler(BaseHTTPRequestHandler):
+    class _LockLlmHandler(BaseHTTPRequestHandler):
         def do_POST(self) -> None:
             length = int(self.headers.get("Content-Length") or "0")
             body = json.loads(self.rfile.read(length).decode("utf-8"))
-            if self.path == "/tools/execute":
-                with lock:
-                    tool_calls_seen.append(body)
-                payload = json.dumps({"ok": True, "output": f"edited {body['arguments'].get('path')}"}).encode()
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(payload)))
-                self.end_headers()
-                self.wfile.write(payload)
-                return
-
             msgs = body.get("messages") or []
             sys_content = msgs[0].get("content", "") if msgs else ""
             tool_msgs = [m for m in msgs if m.get("role") == "tool"]
@@ -1194,15 +1246,29 @@ def test_swarm_shared_file_write_lock_conflict_and_auto_release(tmp_path: Path) 
         def log_message(self, format: str, *args: object) -> None:
             return
 
-    srv = ThreadingHTTPServer(("127.0.0.1", 0), _LockHandler)
+    def _record_tool_req(request: httpx.Request) -> None:
+        if request.url.path == "/tools/execute":
+            with lock:
+                tool_calls_seen.append(json.loads(request.content.decode("utf-8")))
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _LockLlmHandler)
     th = threading.Thread(target=srv.serve_forever, daemon=True)
     th.start()
     try:
         url = f"http://{srv.server_address[0]}:{srv.server_address[1]}"
         cluster = ClusterState(SplitchConfig(), data_dir=tmp_path)
-        cluster.nodes["pc"] = _make_node("pc", url, "pc-model")
+        node = _make_node("pc", url, "pc-model")
+        node.agent_url = _AGENT_ORIGIN
+        assert node.telemetry is not None
+        node.telemetry.node_id = agent_main.NODE_ID
+        node.telemetry.workspace_root = str(ws_dir)
+        cluster.nodes["pc"] = node
 
-        app = _make_chat_app(cluster, tmp_path)
+        app = _make_chat_app(
+            cluster,
+            tmp_path,
+            proxy_client_factory=lambda: _make_hybrid_client(on_agent_request=_record_tool_req),
+        )
         swarm_mgr: SwarmManager = app.state.swarm_mgr
         with TestClient(app) as tc:
             conv_dict = tc.post(
@@ -1237,6 +1303,7 @@ def test_swarm_shared_file_write_lock_conflict_and_auto_release(tmp_path: Path) 
             a_rec = swarm_mgr.store.get_swarm_agent(coder_a.id)
             assert a_rec is not None and a_rec.status == "waiting"
             assert a_rec.held_locks == ["src/app.py"]
+            assert (ws_dir / "src" / "app.py").read_text(encoding="utf-8") == "b\n"
 
             # CoderB attempts to edit same path -> rejected with [LOCK CONFLICT] before hitting agent
             coder_b = tc.portal.call(
@@ -1269,67 +1336,32 @@ def test_swarm_shared_file_write_lock_conflict_and_auto_release(tmp_path: Path) 
         th.join(timeout=2.0)
 
 
-def test_swarm_worktree_aggregation_merge_and_discard_routes(tmp_path: Path) -> None:
+def test_swarm_worktree_aggregation_merge_and_discard_routes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ws_dir = tmp_path / "ws"
+    ws_dir.mkdir()
+    subprocess.run(["git", "init"], cwd=ws_dir, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=ws_dir, check=True)
+    subprocess.run(["git", "config", "user.name", "Tester"], cwd=ws_dir, check=True)
+    (ws_dir / "shared.py").write_text("base = 0\n", encoding="utf-8")
+    subprocess.run(["git", "add", "shared.py"], cwd=ws_dir, check=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=ws_dir, check=True, capture_output=True)
+
+    monkeypatch.setattr(agent_main, "WORKSPACE_ROOT", str(ws_dir))
+    monkeypatch.setattr(agent_main, "ENABLE_TOOLS", True)
+    monkeypatch.setattr(agent_main, "AGENT_TOKEN", "swarm-wt-tok")
+    monkeypatch.setattr(agent_main, "ROUTER_PUBLIC_KEY", None)
+
     created_wts: list[str] = []
     merged_wts: list[str] = []
     deleted_wts: list[str] = []
+    lock = threading.Lock()
 
-    class _WtAgentHandler(BaseHTTPRequestHandler):
-        def do_GET(self) -> None:
-            if self.path.startswith("/workspace/worktree/diff"):
-                aid = self.path.split("agent_id=")[-1].split("&")[0]
-                payload = json.dumps(
-                    {
-                        "ok": True,
-                        "agent_id": aid,
-                        "worktree_subpath": f".splitch-worktrees/{aid}",
-                        "branch": f"splitch/swarm-run-{aid}",
-                        "files": [
-                            {"path": "shared.py", "status": "M", "additions": 3, "deletions": 1},
-                            {"path": f"only_{aid}.py", "status": "A", "additions": 5, "deletions": 0},
-                        ],
-                        "diff": f"diff --git a/shared.py b/shared.py\n+change by {aid}",
-                    }
-                ).encode()
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(payload)))
-                self.end_headers()
-                self.wfile.write(payload)
-                return
-            self.send_response(404)
-            self.end_headers()
-
+    class _WtLlmHandler(BaseHTTPRequestHandler):
         def do_POST(self) -> None:
             length = int(self.headers.get("Content-Length") or "0")
-            body = json.loads(self.rfile.read(length).decode("utf-8"))
-            if self.path == "/workspace/worktree/create":
-                aid = body["agent_id"]
-                created_wts.append(aid)
-                payload = json.dumps(
-                    {
-                        "ok": True,
-                        "agent_id": aid,
-                        "worktree_subpath": f".splitch-worktrees/{aid}",
-                        "branch": f"splitch/swarm-run-{aid}",
-                    }
-                ).encode()
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(payload)))
-                self.end_headers()
-                self.wfile.write(payload)
-                return
-            if self.path == "/workspace/worktree/merge":
-                aid = body["agent_id"]
-                merged_wts.append(aid)
-                payload = json.dumps({"ok": True, "agent_id": aid, "detail": "Merged"}).encode()
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(payload)))
-                self.end_headers()
-                self.wfile.write(payload)
-                return
+            _ = self.rfile.read(length)
             sse = b'data: {"choices": [{"delta": {"content": "wt done"}}]}\n\ndata: [DONE]\n\n'
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
@@ -1337,31 +1369,39 @@ def test_swarm_worktree_aggregation_merge_and_discard_routes(tmp_path: Path) -> 
             self.end_headers()
             self.wfile.write(sse)
 
-        def do_DELETE(self) -> None:
-            if self.path.startswith("/workspace/worktree/"):
-                aid = self.path.split("/workspace/worktree/")[-1].split("?")[0]
-                deleted_wts.append(aid)
-                payload = json.dumps({"ok": True, "agent_id": aid, "detail": "Removed"}).encode()
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(payload)))
-                self.end_headers()
-                self.wfile.write(payload)
-                return
-            self.send_response(404)
-            self.end_headers()
-
         def log_message(self, format: str, *args: object) -> None:
             return
 
-    srv = ThreadingHTTPServer(("127.0.0.1", 0), _WtAgentHandler)
+    def _record_wt_req(request: httpx.Request) -> None:
+        with lock:
+            if request.url.path == "/workspace/worktree/create":
+                body = json.loads(request.content.decode("utf-8"))
+                created_wts.append(body["agent_id"])
+            elif request.url.path == "/workspace/worktree/merge":
+                body = json.loads(request.content.decode("utf-8"))
+                merged_wts.append(body["agent_id"])
+            elif request.method == "DELETE" and request.url.path.startswith("/workspace/worktree/"):
+                deleted_wts.append(request.url.path.rsplit("/", 1)[-1])
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _WtLlmHandler)
     th = threading.Thread(target=srv.serve_forever, daemon=True)
     th.start()
     try:
         url = f"http://{srv.server_address[0]}:{srv.server_address[1]}"
         cluster = ClusterState(SplitchConfig(), data_dir=tmp_path)
-        cluster.nodes["pc"] = _make_node("pc", url, "pc-model")
-        app = _make_chat_app(cluster, tmp_path)
+        cluster.agent_token = "swarm-wt-tok"
+        node = _make_node("pc", url, "pc-model")
+        node.agent_url = _AGENT_ORIGIN
+        assert node.telemetry is not None
+        node.telemetry.node_id = agent_main.NODE_ID
+        node.telemetry.workspace_root = str(ws_dir)
+        cluster.nodes["pc"] = node
+
+        app = _make_chat_app(
+            cluster,
+            tmp_path,
+            proxy_client_factory=lambda: _make_hybrid_client(on_agent_request=_record_wt_req),
+        )
         swarm_mgr: SwarmManager = app.state.swarm_mgr
         with TestClient(app) as tc:
             conv_dict = tc.post(
@@ -1400,6 +1440,18 @@ def test_swarm_worktree_aggregation_merge_and_discard_routes(tmp_path: Path) -> 
             tc.portal.call(swarm_mgr.wait_agents, run.id, [w1.id, w2.id], 10.0)
             assert set(created_wts) == {w1.id, w2.id}
 
+            w1_rec = swarm_mgr.store.get_swarm_agent(w1.id)
+            w2_rec = swarm_mgr.store.get_swarm_agent(w2.id)
+            assert w1_rec is not None and w1_rec.worktree_subpath
+            assert w2_rec is not None and w2_rec.worktree_subpath
+
+            wt1_dir = ws_dir / w1_rec.worktree_subpath
+            wt2_dir = ws_dir / w2_rec.worktree_subpath
+            (wt1_dir / "shared.py").write_text("base = 1\n", encoding="utf-8")
+            (wt1_dir / f"only_{w1.id}.py").write_text("x = 1\n", encoding="utf-8")
+            (wt2_dir / "shared.py").write_text("base = 2\n", encoding="utf-8")
+            (wt2_dir / f"only_{w2.id}.py").write_text("y = 2\n", encoding="utf-8")
+
             r_sum = tc.get(f"/api/chat/swarm/{run.id}/worktrees")
             assert r_sum.status_code == 200
             items = r_sum.json()["items"]
@@ -1409,10 +1461,12 @@ def test_swarm_worktree_aggregation_merge_and_discard_routes(tmp_path: Path) -> 
             r_m = tc.post(f"/api/chat/swarm/{run.id}/worktrees/{w1.id}/merge")
             assert r_m.status_code == 200 and r_m.json()["ok"] is True
             assert merged_wts == [w1.id]
+            assert (ws_dir / f"only_{w1.id}.py").is_file()
 
             r_d = tc.delete(f"/api/chat/swarm/{run.id}/worktrees/{w2.id}")
             assert r_d.status_code == 200 and r_d.json()["ok"] is True
             assert deleted_wts == [w2.id]
+            assert not wt2_dir.exists()
     finally:
         srv.shutdown()
         srv.server_close()

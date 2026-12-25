@@ -308,13 +308,28 @@ def test_agent_strata_endpoints_and_proxy(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(agent_mod, "AGENT_TOKEN", "")
     monkeypatch.setattr(agent_mod, "ROUTER_PUBLIC_KEY", None)
     monkeypatch.setattr(agent_mod, "STORAGE_PATH", str(tmp_path))
+    monkeypatch.setenv("SPLITCH_DATA_ROOT", str(tmp_path / "data_root"))
 
-    (tmp_path / "bin").mkdir()
-    fake_bin = tmp_path / "bin" / "strata"
+    strata_bin_dir = tmp_path / "data_root" / "engines" / "strata" / "bin"
+    strata_bin_dir.mkdir(parents=True)
+    exe_name = "strata.exe" if sys.platform == "win32" else "strata"
+    fake_bin = strata_bin_dir / exe_name
     fake_bin.write_text("#!/bin/sh\n", encoding="utf-8")
-    monkeypatch.setattr("backend.agent.main.resolve_strata_bin", lambda: fake_bin)
-    monkeypatch.setattr("backend.agent.main.list_installed_strata_models", lambda *_a: [])
-    monkeypatch.setattr("backend.agent.main.list_strata_presets", lambda *_a: ["Office"])
+
+    # External subprocess boundary handles both `--list-presets` and `--plan`
+    class _FakeProc:
+        def __init__(self, stdout: str) -> None:
+            self.returncode = 0
+            self.stdout = stdout
+            self.stderr = ""
+
+    def _fake_subproc(cmd, *_a, **_kw):
+        if "--list-presets" in cmd:
+            return _FakeProc(json.dumps({"presets": ["Office"]}))
+        return _FakeProc(json.dumps({"family": "qwen", "model": "iq2_xs", "download_gb": 39.2}))
+
+    monkeypatch.setattr("backend.shared.strata_manager.subprocess.run", _fake_subproc)
+    monkeypatch.setattr("backend.agent.main.subprocess.run", _fake_subproc)
 
     client = TestClient(agent_mod.app)
     st = client.get("/strata/status")
@@ -325,14 +340,6 @@ def test_agent_strata_endpoints_and_proxy(tmp_path: Path, monkeypatch) -> None:
     # Non-allowlisted proxy path is blocked
     bad_proxy = client.post("/strata/proxy/admin/shutdown", json={})
     assert bad_proxy.status_code == 403
-
-    # Plan endpoint returns parsed JSON from strata --plan --output json
-    class _FakeProc:
-        returncode = 0
-        stdout = json.dumps({"family": "qwen", "model": "iq2_xs", "download_gb": 39.2})
-        stderr = ""
-
-    monkeypatch.setattr("backend.agent.main.subprocess.run", lambda *_a, **_kw: _FakeProc())
     plan_res = client.post(
         "/strata/plan",
         json={"family": "qwen", "model": "iq2_xs", "context": "64k"},

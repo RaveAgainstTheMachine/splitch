@@ -173,14 +173,12 @@ def test_media_api_sd_server_vram_eviction_and_gallery_lifecycle(
 
     evicted_models: list[tuple[str, str, str]] = []
 
-    async def fake_proxy_model_action(node_id: str, action: str, model: str):
-        evicted_models.append((node_id, action, model))
-        return 200, {"ok": True}
-
-    monkeypatch.setattr(cluster, "proxy_model_action", fake_proxy_model_action)
-
-    # Intercept outbound httpx calls to agent media proxy -> sd-server
+    # Intercept outbound httpx calls to agent endpoints (/models/unload + /media/proxy/*)
     def fake_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/models/unload":
+            body = json.loads(request.content.decode("utf-8")) if request.content else {}
+            evicted_models.append(("gpu1", "unload", str(body.get("model") or "")))
+            return httpx.Response(200, json={"ok": True})
         if request.url.path == "/media/proxy/v1/images/generations":
             return httpx.Response(
                 200,
@@ -194,6 +192,8 @@ def test_media_api_sd_server_vram_eviction_and_gallery_lifecycle(
         kwargs["transport"] = httpx.MockTransport(fake_handler)
         return orig_async_client(*args, **kwargs)
 
+    cluster._poll_client = orig_async_client(transport=httpx.MockTransport(fake_handler))
+    cluster._proxy_client = orig_async_client(transport=httpx.MockTransport(fake_handler))
     monkeypatch.setattr("backend.router.media_api.httpx.AsyncClient", patched_async_client)
 
     app = FastAPI()

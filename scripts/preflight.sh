@@ -279,53 +279,38 @@ if problems:
 print("  ✓ install.ps1 is BOM-free pure ASCII (PowerShell 5.1 iex-safe)")
 PY
 
-echo "[preflight 3/6] Enforcing anti-internal-mock gate on tests/..."
+echo "[preflight 3/6] Enforcing global anti-internal-mock gate on tests/..."
 python3 - <<'PY'
-import re, subprocess, sys
+import re, sys
 from pathlib import Path
 
 bad: list[str] = []
-for p in sorted(Path("tests").glob("test_*.py")):
-    for idx, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
-        if re.search(r"\b(unittest\.mock|MagicMock|AsyncMock)\b", line):
-            bad.append(f"  {p}:{idx}: forbidden unittest.mock usage: {line.strip()}")
-
-diff_proc = subprocess.run(
-    ["git", "diff", "-U0", "HEAD", "--", "tests/"],
-    capture_output=True,
-    text=True,
-    check=False,
-)
 allowed_attr_re = re.compile(
     r"(?:API_KEY|API_KEY_HASH|SESSION_SECRET|AGENT_TOKEN|ROUTER_PUBLIC_KEY|"
-    r"ALLOW_UNAUTH_TOOLS|WORKSPACE_ROOT|ENABLE_TOOLS|STORAGE_PATH|ENGINE_URL|_CMD_TIMEOUT_S|CMD_SANDBOX|"
-    r"data_dir|trusted_proxies|login_max_attempts|login_window_s|"
-    r"httpx|websockets|subprocess|socket|Path|sys|platform|asyncio\.sleep|wait_for|shutil|webbrowser)"
+    r"ALLOW_UNAUTH_TOOLS|WORKSPACE_ROOT|ENABLE_TOOLS|STORAGE_PATH|ENGINE_URL|MEDIA_URL|STRATA_URL|"
+    r"_CMD_TIMEOUT_S|CMD_SANDBOX|data_dir|trusted_proxies|login_max_attempts|login_window_s|"
+    r"httpx|websockets|subprocess|socket|Path|sys|platform|asyncio,\s*\"sleep\"|wait_for|shutil|webbrowser|"
+    r"os\.|tempfile|time\.|NODE_ID|DEFAULT_)"
 )
-cur_file = ""
-diff_lines = diff_proc.stdout.splitlines()
-i = 0
-while i < len(diff_lines):
-    raw = diff_lines[i]
-    if raw.startswith("+++ b/"):
-        cur_file = raw[6:]
-    elif raw.startswith("+") and not raw.startswith("+++"):
-        line = raw[1:]
+for p in sorted(Path("tests").glob("test_*.py")):
+    lines = p.read_text(encoding="utf-8").splitlines()
+    for idx, line in enumerate(lines, 1):
+        if re.search(r"\b(unittest\.mock|MagicMock|AsyncMock)\b", line):
+            bad.append(f"  {p}:{idx}: forbidden unittest.mock usage: {line.strip()}")
         if "monkeypatch.setattr(" in line:
             stmt = line
-            j = i + 1
-            while ")" not in stmt and j < len(diff_lines) and j < i + 6 and diff_lines[j].startswith("+"):
-                stmt += " " + diff_lines[j][1:].strip()
+            j = idx
+            while ")" not in stmt and j < len(lines) and j < idx + 6:
+                stmt += " " + lines[j].strip()
                 j += 1
             if "# allow-mock:" not in stmt and not allowed_attr_re.search(stmt):
-                bad.append(f"  {cur_file}: disallowed internal mock in new test: {stmt.strip()}")
-    i += 1
+                bad.append(f"  {p}:{idx}: disallowed internal mock: {stmt.strip()}")
 
 if bad:
     print("[preflight] ERROR: Forbidden internal mock(s) detected in tests/:", file=sys.stderr)
     print("\n".join(bad), file=sys.stderr)
     sys.exit(1)
-print("  ✓ 0 forbidden internal mocks in tests/")
+print("  ✓ 0 forbidden internal mocks across all tests/test_*.py")
 PY
 
 echo "[preflight 4/6] Running Ruff linter..."

@@ -112,20 +112,36 @@ jobs:
           print("Docs & API parity verified for v" + ver)
           PY
 
-      - name: Enforce anti-internal-mock gate on tests/
+      - name: Enforce global anti-internal-mock gate on tests/
         run: |
           uv run --no-sync python - <<'PY'
-          import re, subprocess, sys
+          import re, sys
           from pathlib import Path
           bad = []
+          allowed_attr_re = re.compile(
+              r"(?:API_KEY|API_KEY_HASH|SESSION_SECRET|AGENT_TOKEN|ROUTER_PUBLIC_KEY|"
+              r"ALLOW_UNAUTH_TOOLS|WORKSPACE_ROOT|ENABLE_TOOLS|STORAGE_PATH|ENGINE_URL|MEDIA_URL|STRATA_URL|"
+              r"_CMD_TIMEOUT_S|CMD_SANDBOX|data_dir|trusted_proxies|login_max_attempts|login_window_s|"
+              r"httpx|websockets|subprocess|socket|Path|sys|platform|asyncio,\s*\"sleep\"|wait_for|shutil|webbrowser|"
+              r"os\.|tempfile|time\.|NODE_ID|DEFAULT_)"
+          )
           for p in sorted(Path("tests").glob("test_*.py")):
-              for idx, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
+              lines = p.read_text(encoding="utf-8").splitlines()
+              for idx, line in enumerate(lines, 1):
                   if re.search(r"\b(unittest\.mock|MagicMock|AsyncMock)\b", line):
                       bad.append(f"  {p}:{idx}: forbidden unittest.mock usage: {line.strip()}")
+                  if "monkeypatch.setattr(" in line:
+                      stmt = line
+                      j = idx
+                      while ")" not in stmt and j < len(lines) and j < idx + 6:
+                          stmt += " " + lines[j].strip()
+                          j += 1
+                      if "# allow-mock:" not in stmt and not allowed_attr_re.search(stmt):
+                          bad.append(f"  {p}:{idx}: disallowed internal mock: {stmt.strip()}")
           if bad:
-              print("ERROR: Forbidden unittest.mock usage in tests/:\n" + "\n".join(bad), file=sys.stderr)
+              print("ERROR: Forbidden internal mock(s) in tests/:\n" + "\n".join(bad), file=sys.stderr)
               sys.exit(1)
-          print("Anti-internal-mock gate passed (0 unittest.mock usages).")
+          print("Global anti-internal-mock gate passed (0 forbidden mocks across all tests/).")
           PY
 
       - name: Run dependency security audits (High/Critical only)

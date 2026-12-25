@@ -356,8 +356,10 @@ def test_tray_watch_status_loop_reconnects_after_websocket_close(monkeypatch, tm
     async def _fast_sleep(_sec: float) -> None:
         return None
 
+    import httpx
+
     monkeypatch.setattr(websockets, "connect", _fake_connect)
-    monkeypatch.setattr(ctrl, "poll_once_sync", lambda: None)
+    monkeypatch.setattr(httpx, "get", lambda *_a, **_kw: (_ for _ in ()).throw(httpx.ConnectError("offline")))
     monkeypatch.setattr(asyncio, "sleep", _fast_sleep)
 
     asyncio.run(ctrl.watch_status_loop())
@@ -415,7 +417,7 @@ def test_desktop_api_key_resolution_precedence_and_vault(tmp_path: Path, monkeyp
     monkeypatch.setenv("SPLITCH_DATA_ROOT", str(tmp_path / "splitch-data"))
     monkeypatch.delenv("SPLITCH_API_KEY", raising=False)
     # Force file-backed master key in tmp_path instead of host keyring
-    monkeypatch.setattr("backend.shared.secrets._try_keyring_master_key", lambda: None)
+    monkeypatch.setenv("SPLITCH_USE_KEYRING", "0")
 
     assert resolve_desktop_api_key() == ""
 
@@ -450,7 +452,7 @@ def test_tray_auth_error_state_and_auto_recovery(tmp_path: Path, monkeypatch) ->
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / ".config"))
     monkeypatch.setenv("SPLITCH_DATA_ROOT", str(tmp_path / "splitch-data"))
     monkeypatch.delenv("SPLITCH_API_KEY", raising=False)
-    monkeypatch.setattr("backend.shared.secrets._try_keyring_master_key", lambda: None)
+    monkeypatch.setenv("SPLITCH_USE_KEYRING", "0")
 
     expected_key = "s3cr3t&key%with$symbols"
 
