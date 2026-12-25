@@ -134,8 +134,8 @@ def apply_engine_runtime_config(
     if cfg.kv_paging_enabled:
         if raw_slot_path:
             kv_dir = Path(raw_slot_path).expanduser()
-            # Guard persistent systemd/launchd configs from ephemeral /tmp paths that vanish on reboot.
-            if not os.getenv("PYTEST_CURRENT_TEST") and kind != "none":
+            # Guard persistent KV configs from ephemeral /tmp paths that vanish on reboot.
+            if not os.getenv("PYTEST_CURRENT_TEST"):
                 tmp_roots = [Path("/tmp"), Path(tempfile.gettempdir())]
                 with contextlib.suppress(OSError):
                     resolved_kv = kv_dir.resolve()
