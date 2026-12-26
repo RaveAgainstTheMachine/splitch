@@ -28,6 +28,8 @@ This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0
 - **EB-8 — Universal VRAM Auto-Fit, Persistent Chat Errors & Failed Trace Logging (`backend/cli.py`, `backend/shared/engines.py`, `backend/router/chat_stream_runner.py`, `dashboard/src/App.tsx`):**
   - Added `--fit on --cache-type-k q8_0 --cache-type-v q8_0` (plus `--parallel 1` in `splitch up`) so `llama-server` automatically fits layers into available GPU/iGPU VRAM and spills excess cleanly to system RAM instead of crashing with `ErrorOutOfDeviceMemory`.
   - Fixed `App.tsx` `/ws/status` broadcasts unconditionally clearing `errorMsg` (now only clears router connectivity errors), and recorded failed `/api/chat/send` turns in `cluster.record_trace()` so upstream/OOM errors always appear in Traces.
+- **EB-9 — Universal `llama-server` Model Index Auto-Refresh (`backend/agent/main.py`):**
+  - Added `_restart_managed_llama_process_sync()` fallback inside `_refresh_engine_model_index()` when no systemd/launchd service is active (Windows and standalone `splitch up`), so deleting or downloading GGUF models automatically restarts managed `llama-server --models-dir` — removing 0 GB ghost entries and making newly downloaded models immediately loadable.
 
 ## [0.75.2] - 2026-12-26
 

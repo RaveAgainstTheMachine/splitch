@@ -869,6 +869,47 @@ async def list_model_downloads() -> list[DownloadJob]:
     return list(state.downloads.values())
 
 
+def _restart_managed_llama_process_sync() -> bool:
+    """Universally restart a standalone/Windows managed `llama-server --models-dir` process."""
+    from backend.router.config import default_data_root
+    from backend.shared.subproc import popen_hidden
+
+    target_proc: psutil.Process | None = None
+    target_cmd: list[str] | None = None
+    for proc in psutil.process_iter(["name", "cmdline"]):
+        try:
+            name = (proc.info.get("name") or "").lower()
+            cmdline = proc.info.get("cmdline") or []
+            if "llama-server" in name and "--models-dir" in cmdline:
+                target_proc = proc
+                target_cmd = list(cmdline)
+                break
+        except (psutil.Error, OSError):
+            continue
+    if target_proc is None or not target_cmd:
+        return False
+    try:
+        target_proc.terminate()
+        try:
+            target_proc.wait(timeout=3.0)
+        except psutil.TimeoutExpired:
+            target_proc.kill()
+            with contextlib.suppress(psutil.Error):
+                target_proc.wait(timeout=2.0)
+    except (psutil.Error, OSError):
+        pass
+    logs_dir = default_data_root() / "logs"
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    log_path = logs_dir / "llama-server.log"
+    try:
+        with open(log_path, "ab") as log_fh:
+            popen_hidden(target_cmd, stdout=log_fh, stderr=log_fh)
+        return True
+    except OSError as exc:
+        logger.warning("Failed to respawn managed llama-server: %s", exc)
+        return False
+
+
 async def _refresh_engine_model_index(expected_stem: str | None = None) -> None:
     """Refresh llama-server --models-dir index after a GGUF is added or removed."""
     state.model_inventory_cache.invalidate()
@@ -921,19 +962,22 @@ async def _refresh_engine_model_index(expected_stem: str | None = None) -> None:
                 continue
 
     if not cmd:
-        return
-
-    try:
-        logger.info("Refreshing llama-server model index via: %s", " ".join(cmd))
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdout=asyncio.subprocess.DEVNULL,
-            stderr=asyncio.subprocess.DEVNULL,
-        )
-        await asyncio.wait_for(proc.wait(), timeout=15.0)
-    except (OSError, TimeoutError) as exc:
-        logger.warning("Engine index refresh command failed: %s", exc)
-        return
+        logger.info("Refreshing standalone managed llama-server model index via process restart")
+        restarted = await asyncio.to_thread(_restart_managed_llama_process_sync)
+        if not restarted:
+            return
+    else:
+        try:
+            logger.info("Refreshing llama-server model index via: %s", " ".join(cmd))
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            await asyncio.wait_for(proc.wait(), timeout=15.0)
+        except (OSError, TimeoutError) as exc:
+            logger.warning("Engine index refresh command failed: %s", exc)
+            return
 
     for _ in range(6):
         await asyncio.sleep(1.0)
