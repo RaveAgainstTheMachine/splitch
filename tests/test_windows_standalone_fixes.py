@@ -276,8 +276,9 @@ def test_find_git_bin_win32_probes_standard_locations(
 
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr(shutil, "which", lambda name: None)
+    empty_dir = tmp_path / "_empty"
     for var in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
-        monkeypatch.delenv(var, raising=False)
+        monkeypatch.setenv(var, str(empty_dir))
 
     monkeypatch.setenv(env_var, str(tmp_path))
     git_exe = tmp_path / rel_path
