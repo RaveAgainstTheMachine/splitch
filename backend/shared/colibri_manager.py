@@ -27,6 +27,7 @@ from pydantic import BaseModel, Field
 from backend.router.config import default_data_root
 from backend.shared.model_recommender import FitTier, estimate_gguf_fit
 from backend.shared.models import NodeStatus
+from backend.shared.subproc import popen_hidden, run_hidden
 
 PINNED_COLIBRI_REPO = "JustVugg/colibri"
 PINNED_COLIBRI_TAG = "v0.1.0"
@@ -54,7 +55,7 @@ _COLIBRI_VER_RE = re.compile(r"\bv?\d+\.\d+\.\d+(?:[-+][A-Za-z0-9._-]+)?\b")
 def probe_colibri_version(binary: Path, *, timeout_s: float = 3.0) -> str:
     """Run `<binary> --version` and return the extracted version token (or empty string)."""
     try:
-        proc = subprocess.run(
+        proc = run_hidden(
             [str(binary), "--version"],
             capture_output=True,
             text=True,
@@ -271,7 +272,7 @@ class ColibriSidecarManager:
             log_dir.mkdir(parents=True, exist_ok=True)
             fh = open(log_path, "wb")  # noqa: SIM115
             try:
-                proc = subprocess.Popen(
+                proc = popen_hidden(
                     cmd,
                     stdin=subprocess.DEVNULL,
                     stdout=fh,

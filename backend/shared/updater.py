@@ -43,6 +43,7 @@ from backend.shared.runtime_manifest import (
     resolve_engine_channel,
     update_managed_runtimes,
 )
+from backend.shared.subproc import popen_hidden, run_hidden
 from backend.version import __version__ as VERSION
 
 CheckStatus = Literal["ok", "warn", "error", "info"]
@@ -162,7 +163,7 @@ def _run(
     env: dict[str, str] | None = None,
 ) -> tuple[int, str, str]:
     try:
-        proc = subprocess.run(
+        proc = run_hidden(
             cmd,
             cwd=str(cwd) if cwd else None,
             env=env,
@@ -214,7 +215,7 @@ def _parse_major(ver: str) -> int:
         return 0
 
 
-def _detect_gpu_summary() -> DoctorCheck:
+def _detect_accelerator(installed_engines: list[Any] | None = None) -> DoctorCheck:
     if sys.platform == "darwin" and platform.machine().lower() in ("arm64", "aarch64"):
         code, chip, _ = _run(["sysctl", "-n", "machdep.cpu.brand_string"], timeout=3.0)
         return DoctorCheck(
@@ -243,6 +244,22 @@ def _detect_gpu_summary() -> DoctorCheck:
             summary="AMD ROCm GPU detected",
             detail="Telemetry supported via rocm-smi",
         )
+    for eng in installed_engines or ():
+        backend = str(getattr(eng, "backend", "") or "").strip().lower()
+        if backend == "vulkan":
+            return DoctorCheck(
+                name="accelerator",
+                status="info",
+                summary="Vulkan GPU / iGPU accelerator configured",
+                detail="Detected via managed inference engine backend (vulkan)",
+            )
+        if backend == "sycl":
+            return DoctorCheck(
+                name="accelerator",
+                status="info",
+                summary="Intel SYCL GPU / iGPU accelerator configured",
+                detail="Detected via managed inference engine backend (sycl)",
+            )
     return DoctorCheck(
         name="accelerator",
         status="info",
@@ -251,7 +268,11 @@ def _detect_gpu_summary() -> DoctorCheck:
     )
 
 
-def _probe_local_engines() -> DoctorCheck:
+def _detect_gpu_summary() -> DoctorCheck:
+    return _detect_accelerator()
+
+
+def _probe_local_engines(installed_engines: list[Any] | None = None) -> DoctorCheck:
     probes = [
         ("llama-server", "http://127.0.0.1:8081", "/models"),
         ("Ollama", "http://127.0.0.1:11434", "/api/tags"),
@@ -271,6 +292,17 @@ def _probe_local_engines() -> DoctorCheck:
             name="local_engine",
             status="ok",
             summary=f"Reachable: {', '.join(found)}",
+        )
+    llm_installed = [
+        e for e in (installed_engines or ()) if getattr(e, "engine", "") in ("llama.cpp", "ollama")
+    ]
+    if llm_installed:
+        names = ", ".join(dict.fromkeys(str(getattr(e, "engine", "")) for e in llm_installed))
+        return DoctorCheck(
+            name="local_engine",
+            status="info",
+            summary=f"{names} installed (idle) — download & start a model in Models tab",
+            fix="Download a GGUF model and start the engine from the Models tab or `splitch up`",
         )
     return DoctorCheck(
         name="local_engine",
@@ -671,8 +703,8 @@ def run_doctor(
         )
 
     # 5. Accelerator, Installed Engine Binary & Reachable Local Engine
-    checks.append(_detect_gpu_summary())
     eng_status = get_engine_status(check_remote=check_engine_updates)
+    checks.append(_detect_accelerator(eng_status.installed))
     checks.extend(_check_engine_services())
     if eng_status.installed:
         primary = eng_status.installed[0]
@@ -713,7 +745,7 @@ def run_doctor(
                 fix="Run: splitch engine install llama.cpp  (or `splitch doctor --fix`)",
             )
         )
-    checks.append(_probe_local_engines())
+    checks.append(_probe_local_engines(eng_status.installed))
     sd_inst = next((e for e in eng_status.installed if e.engine == "sd.cpp"), None)
     checks.append(_probe_local_media_engines(sd_inst.path if sd_inst else None))
 
@@ -1045,7 +1077,7 @@ def _should_include_desktop_extra(resolved: Path, meta: dict) -> bool:
 def _dirty_entries(resolved: Path, git_bin: str) -> list[str]:
     """Return `git status --porcelain` lines without stripping leading status-column spaces."""
     try:
-        proc = subprocess.run(
+        proc = run_hidden(
             [git_bin, "status", "--porcelain"],
             cwd=str(resolved),
             capture_output=True,
@@ -1142,7 +1174,7 @@ def _restart_detached_agent() -> bool:
     if is_self:
         # Spawn replacement first so we never kill ourselves before launching the new process.
         try:
-            proc = subprocess.Popen(argv, **spawn_kwargs)
+            proc = popen_hidden(argv, **spawn_kwargs)
             pid_file.write_text(str(proc.pid), encoding="utf-8")
             return True
         except OSError:
@@ -1170,7 +1202,7 @@ def _restart_detached_agent() -> bool:
         time.sleep(0.5)
 
     try:
-        new_proc = subprocess.Popen(argv, **spawn_kwargs)
+        new_proc = popen_hidden(argv, **spawn_kwargs)
         pid_file.write_text(str(new_proc.pid), encoding="utf-8")
         if os.name != "nt":
             with contextlib.suppress(OSError):

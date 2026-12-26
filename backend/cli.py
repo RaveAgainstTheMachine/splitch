@@ -71,6 +71,7 @@ from backend.shared.secrets import (
     hash_secret_sha256,
 )
 from backend.shared.security import is_loopback_host
+from backend.shared.subproc import popen_hidden, run_hidden
 from backend.shared.tls import (
     default_certs_dir,
     ensure_router_cert,
@@ -458,12 +459,22 @@ def _cmd_agent(args: argparse.Namespace) -> int:
     return 0
 
 
+def ensure_utf8_stdio() -> None:
+    """Reconfigure stdout/stderr to UTF-8 with `errors='replace'` (prevents Windows cp1252 crashes)."""
+    for stream in (sys.stdout, sys.stderr):
+        reconf = getattr(stream, "reconfigure", None)
+        if callable(reconf):
+            with contextlib.suppress(OSError, ValueError, AttributeError):
+                reconf(encoding="utf-8", errors="replace")
+
+
 def _ensure_std_streams() -> None:
     """Guard windowless GUI processes (`splitchw.exe` / `pythonw.exe`) where stdout/stderr are None."""
     if sys.stdout is None:
         sys.stdout = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115
     if sys.stderr is None:
         sys.stderr = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115
+    ensure_utf8_stdio()
 
 
 def _build_local_agent_cmd(
@@ -571,7 +582,7 @@ def _cmd_up(args: argparse.Namespace) -> int:
     popen_kwargs: dict[str, Any] = {"env": agent_env}
     if sys.platform == "win32":
         popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-    agent_proc = subprocess.Popen(
+    agent_proc = popen_hidden(
         agent_cmd,
         **popen_kwargs,
     )
@@ -632,7 +643,7 @@ def _cmd_tls(args: argparse.Namespace) -> int:
                 return 1
         if sys.platform == "win32":
             certutil = shutil.which("certutil") or "certutil.exe"
-            proc = subprocess.run(
+            proc = run_hidden(
                 [certutil, "-user", "-addstore", "Root", str(ca_cert)],
                 capture_output=True,
                 text=True,
@@ -646,7 +657,7 @@ def _cmd_tls(args: argparse.Namespace) -> int:
             return 0
         if sys.platform == "darwin":
             keychain = str(Path.home() / "Library" / "Keychains" / "login.keychain-db")
-            proc = subprocess.run(
+            proc = run_hidden(
                 ["security", "add-trusted-cert", "-r", "trustRoot", "-k", keychain, str(ca_cert)],
                 capture_output=True,
                 text=True,

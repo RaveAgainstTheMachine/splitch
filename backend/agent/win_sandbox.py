@@ -26,6 +26,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from backend.shared.models import ToolExecResponse
+from backend.shared.subproc import run_hidden
 
 APPCONTAINER_PROFILE_NAME = "Splitch.WorkspaceSandbox"
 APPCONTAINER_DISPLAY_NAME = "Splitch Workspace Sandbox"
@@ -117,7 +118,7 @@ def probe_wsl_bwrap_works() -> bool:
         _WSL_BWRAP_PROBE_CACHE = False
         return False
     try:
-        proc = subprocess.run(
+        proc = run_hidden(
             [wsl, "--", "which", "bwrap"],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -343,7 +344,7 @@ def _ensure_workspace_acl(ws_root: Path, sid_str: str) -> None:
     icacls = shutil.which("icacls") or "icacls.exe"
     cflags = _CREATE_NO_WINDOW if sys.platform == "win32" else 0
     try:
-        grant_proc = subprocess.run(
+        grant_proc = run_hidden(
             [icacls, ws_str, "/grant", f"*{sid_str}:(OI)(CI)M", "/Q"],
             capture_output=True,
             text=True,
@@ -361,7 +362,7 @@ def _ensure_workspace_acl(ws_root: Path, sid_str: str) -> None:
     git_dir = ws_root.resolve() / ".git"
     if git_dir.exists():
         try:
-            deny_proc = subprocess.run(
+            deny_proc = run_hidden(
                 [icacls, str(git_dir), "/deny", f"*{sid_str}:(OI)(CI)W", "/Q"],
                 capture_output=True,
                 text=True,

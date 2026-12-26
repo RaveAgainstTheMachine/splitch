@@ -20,7 +20,7 @@ SPLITCH_BIN_DIR="${SPLITCH_BIN_DIR:-$HOME/.local/bin}"
 SPLITCH_STORAGE_PATH="${SPLITCH_STORAGE_PATH:-}"
 SPLITCH_PYTHON="${SPLITCH_PYTHON:-3.12}"
 SPLITCH_UV_VERSION="${SPLITCH_UV_VERSION:-0.13.5}"
-SPLITCH_NODE_VERSION="${SPLITCH_NODE_VERSION:-22.14.0}"
+SPLITCH_NODE_VERSION="${SPLITCH_NODE_VERSION:-22.24.0}"
 SPLITCH_ENGINE="${SPLITCH_ENGINE:-auto}"
 SPLITCH_ENGINE_BACKEND="${SPLITCH_ENGINE_BACKEND:-auto}"
 SPLITCH_WITH_MEDIA="${SPLITCH_WITH_MEDIA:-0}"
@@ -39,6 +39,7 @@ SPLITCH_AGENT_PORT_OPT="${SPLITCH_AGENT_PORT_OPT:-8090}"
 SPLITCH_ENGINE_PORT_OPT="${SPLITCH_ENGINE_PORT_OPT:-8081}"
 SPLITCH_INSTALL_SERVICE="${SPLITCH_INSTALL_SERVICE:-0}"
 SPLITCH_NO_DESKTOP="${SPLITCH_NO_DESKTOP:-0}"
+SPLITCH_YES="${SPLITCH_YES:-0}"
 SPLITCH_UNINSTALL=0
 SPLITCH_PURGE=0
 
@@ -62,6 +63,7 @@ Options:
   --repo <url>             Git repository URL to clone/update from
   --branch <name>          Git branch or ref to track (default: main)
   --python <version>       Python version managed via uv (default: 3.12)
+  -y, --yes                Accept pre-install space & external dependency prompt without asking
   --uninstall              Remove Splitch CLI shims, managed app & managed engine
   --purge                  With --uninstall, also remove ~/.local/share/splitch data & models
   -h, --help               Show this help text
@@ -194,6 +196,7 @@ while [ "$#" -gt 0 ]; do
     --engine-port) [ "$#" -ge 2 ] || die "--engine-port requires a port"; SPLITCH_ENGINE_PORT_OPT="$2"; shift 2 ;;
     --install-service) SPLITCH_INSTALL_SERVICE=1; shift ;;
     --no-desktop) SPLITCH_NO_DESKTOP=1; shift ;;
+    -y|--yes) SPLITCH_YES=1; shift ;;
     --uninstall) SPLITCH_UNINSTALL=1; shift ;;
     --purge) SPLITCH_PURGE=1; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -334,13 +337,13 @@ pinned_uv_sha256() {
 }
 
 pinned_node_sha256() {
-  # Verified upstream SHA-256 digests pinned in-script for Node.js v22.14.0
-  if [ "$SPLITCH_NODE_VERSION" = "22.14.0" ]; then
+  # Verified upstream SHA-256 digests pinned in-script for Node.js v22.24.0
+  if [ "$SPLITCH_NODE_VERSION" = "22.24.0" ]; then
     case "$1" in
-      node-v22.14.0-linux-x64.tar.xz)   echo "69b09dba5c8dcb05c4e4273a4340db1005abeafe3927efda2bc5b249e80437ec" ;;
-      node-v22.14.0-linux-arm64.tar.xz) echo "08bfbf538bad0e8cbb0269f0173cca28d705874a67a22f60b57d99dc99e30050" ;;
-      node-v22.14.0-darwin-x64.tar.gz)  echo "6698587713ab565a94a360e091df9f6d91c8fadda6d00f0cf6526e9b40bed250" ;;
-      node-v22.14.0-darwin-arm64.tar.gz) echo "e9404633bc02a5162c5c573b1e2490f5fb44648345d64a958b17e325729a5e42" ;;
+      node-v22.24.0-linux-x64.tar.xz)   echo "d97f6cf3dcda8aac8401ffc168b0e6b6debb387a10816752e40e4bc88de33fa2" ;;
+      node-v22.24.0-linux-arm64.tar.xz) echo "2c80687029b236cb3db838be270e061391b6cee0bf32ac9aa303a3f15c405152" ;;
+      node-v22.24.0-darwin-x64.tar.gz)  echo "c31d8e8e0312aa534472f9bbc08745cc00df11ec32038a29a52c34a486478741" ;;
+      node-v22.24.0-darwin-arm64.tar.gz) echo "3c50870c74752340f1413be9b5005f1b1d71dbbe8e1a890a9425568614a75b5b" ;;
       *) echo "" ;;
     esac
   else
@@ -379,6 +382,147 @@ install_pinned_uv() {
 }
 
 # ── 2. Ensure `uv` (handles isolated Python 3.12+ & all Python deps) ─────────
+CREATED_PATHS=""
+INSTALL_COMPLETED=0
+
+journal_path() {
+  _jp="$1"
+  [ -e "$_jp" ] && return 0
+  CREATED_PATHS="${CREATED_PATHS}${_jp}
+"
+}
+
+rollback_install() {
+  [ "$INSTALL_COMPLETED" = "1" ] && return 0
+  [ -z "$CREATED_PATHS" ] && return 0
+  warn "Rolling back artifacts created by this interrupted/failed install (preserving existing models/data)..."
+  printf '%s' "$CREATED_PATHS" | while IFS= read -r _rp; do
+    [ -n "$_rp" ] || continue
+    case "$_rp" in
+      "$SPLITCH_DATA_ROOT/models"|"$SPLITCH_DATA_ROOT/models/"*|"$SPLITCH_DATA_ROOT/data"|"$SPLITCH_DATA_ROOT/data/"*) continue ;;
+    esac
+    if [ -e "$_rp" ] || [ -L "$_rp" ]; then
+      rm -rf "$_rp" 2>/dev/null || true
+    fi
+  done
+}
+
+available_mb_for_path() {
+  _check_p="$1"
+  while [ ! -d "$_check_p" ] && [ "$_check_p" != "/" ] && [ "$_check_p" != "." ]; do
+    _check_p="$(dirname "$_check_p")"
+  done
+  df -Pm "$_check_p" 2>/dev/null | awk 'NR==2 {print $4}' || echo ""
+}
+
+confirm_install_plan() {
+  _req_mb=0
+  _need_uv="Reuse"
+  _uv_mb=0
+  if ! command -v uv >/dev/null 2>&1 && [ ! -x "$SPLITCH_BIN_DIR/uv" ]; then
+    _need_uv="Download"
+    _uv_mb=35
+    _req_mb=$((_req_mb + _uv_mb))
+  fi
+
+  _py_mb=90
+  _need_py="Download/Sync"
+  _req_mb=$((_req_mb + _py_mb))
+
+  _need_node="Skip"
+  _node_mb=0
+  _ui_mb=0
+  if [ "$SPLITCH_AGENT_ONLY" != "1" ] && [ "$SPLITCH_NO_UI_BUILD" != "1" ]; then
+    if command -v node >/dev/null 2>&1 || [ -x "$SPLITCH_DATA_ROOT/node/bin/node" ]; then
+      _need_node="Reuse"
+    else
+      _need_node="Download"
+      _node_mb=110
+      _req_mb=$((_req_mb + _node_mb))
+    fi
+    _ui_mb=220
+    _req_mb=$((_req_mb + _ui_mb))
+  fi
+
+  _need_eng="Skip"
+  _eng_mb=0
+  if [ "$SPLITCH_ENGINE" != "none" ]; then
+    if command -v llama-server >/dev/null 2>&1 || [ -x "$SPLITCH_DATA_ROOT/engines/llama.cpp/llama-server" ]; then
+      _need_eng="Reuse"
+    else
+      _need_eng="Download"
+      _eng_mb=120
+      _req_mb=$((_req_mb + _eng_mb))
+    fi
+  fi
+
+  _need_media="Skip"
+  _media_mb=0
+  if [ "$SPLITCH_WITH_MEDIA" = "1" ]; then
+    _need_media="Download"
+    _media_mb=80
+    _req_mb=$((_req_mb + _media_mb))
+  fi
+
+  _margin_mb=500
+  _total_need_mb=$((_req_mb + _margin_mb))
+  _free_mb="$(available_mb_for_path "$SPLITCH_DATA_ROOT")"
+
+  printf '\n'
+  log "Pre-Install Space & External Dependency Plan"
+  printf '  %-24s %-22s %-14s %s\n' "Component" "Source" "Action" "Est. Size"
+  printf '  %-24s %-22s %-14s %s\n' "------------------------" "----------------------" "--------------" "---------"
+  printf '  %-24s %-22s %-14s %s\n' "uv ($SPLITCH_UV_VERSION)" "astral.sh / GitHub" "$_need_uv" "${_uv_mb} MB"
+  printf '  %-24s %-22s %-14s %s\n' "Python $SPLITCH_PYTHON + deps" "uv / PyPI" "$_need_py" "${_py_mb} MB"
+  if [ "$SPLITCH_AGENT_ONLY" != "1" ] && [ "$SPLITCH_NO_UI_BUILD" != "1" ]; then
+    printf '  %-24s %-22s %-14s %s\n' "Node.js $SPLITCH_NODE_VERSION" "nodejs.org" "$_need_node" "${_node_mb} MB"
+    printf '  %-24s %-22s %-14s %s\n' "dashboard node_modules" "registry.npmjs.org" "Install" "${_ui_mb} MB"
+  fi
+  printf '  %-24s %-22s %-14s %s\n' "Inference ($SPLITCH_ENGINE)" "llama.cpp GitHub" "$_need_eng" "${_eng_mb} MB"
+  if [ "$SPLITCH_WITH_MEDIA" = "1" ]; then
+    printf '  %-24s %-22s %-14s %s\n' "Media (sd.cpp)" "sd.cpp GitHub" "$_need_media" "${_media_mb} MB"
+  fi
+  printf '\n'
+  printf '  Target directory : %s\n' "$SPLITCH_DATA_ROOT"
+  printf '  Estimated install: ~%d MB (+ %d MB safety margin = %d MB required)\n' "$_req_mb" "$_margin_mb" "$_total_need_mb"
+  if [ -n "$_free_mb" ]; then
+    printf '  Available space  : %s MB\n' "$_free_mb"
+    if [ "$_free_mb" -lt "$_total_need_mb" ] 2>/dev/null; then
+      die "Insufficient disk space: ${_free_mb} MB available, ${_total_need_mb} MB required (incl. ${_margin_mb} MB margin)."
+    fi
+  fi
+  printf '  Optional flags   : --engine none | --no-ui-build | --agent-only | --yes\n'
+
+  if [ "$SPLITCH_YES" = "1" ]; then
+    ok "Auto-approved via --yes / SPLITCH_YES=1"
+    return 0
+  fi
+
+  _ans=""
+  if [ -r /dev/tty ] && [ -t 1 ]; then
+    printf '\n  Proceed with installation? [y/N]: '
+    read -r _ans </dev/tty || _ans=""
+  else
+    printf '\n  Proceed with installation? [y/N]: '
+    read -r _ans || _ans=""
+  fi
+  case "$_ans" in
+    y|Y|yes|YES)
+      ok "Installation approved."
+      return 0
+      ;;
+    *)
+      log "Installation cancelled by user (0 files modified)."
+      exit 0
+      ;;
+  esac
+}
+
+confirm_install_plan
+trap 'rollback_install; cleanup_installer' EXIT INT TERM
+journal_path "$SPLITCH_HOME"
+journal_path "$SPLITCH_BIN_DIR/splitch"
+
 step_bar 1 "$TOTAL_STEPS" "Checking uv runtime"
 export PATH="$SPLITCH_BIN_DIR:$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 
@@ -777,6 +921,7 @@ else
 fi
 
 echo ""
+INSTALL_COMPLETED=1
 log "Splitch is ready!"
 ok "Hardware: $HW_SUMMARY"
 ok "Engine:   $ENGINE_HINT"

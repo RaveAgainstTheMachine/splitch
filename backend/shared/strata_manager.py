@@ -42,6 +42,7 @@ from backend.shared.models import (
     StrataModelSpec,
 )
 from backend.shared.progress import TerminalProgress, null_download, null_step
+from backend.shared.subproc import run_hidden
 
 STRATA_RELEASES_BASE = "https://github.com/Niko1221/Strata/releases"
 STRATA_MANIFEST_LATEST_URL = f"{STRATA_RELEASES_BASE}/latest/download/install-manifest.txt"
@@ -693,7 +694,7 @@ def install_or_update_strata(
         else:
             smoke_cmd = [str(entry_bin), "--version"]
         try:
-            smoke_proc = subprocess.run(
+            smoke_proc = run_hidden(
                 smoke_cmd,
                 capture_output=True,
                 text=True,
@@ -992,7 +993,7 @@ def list_installed_strata_models(storage_root: Path | None = None) -> list[Strat
     if strata_bin is None:
         return []
     try:
-        proc = subprocess.run(
+        proc = run_hidden(
             [str(strata_bin), "models", "list", "--installed", "--output", "json"],
             env=strata_env(storage_root),
             capture_output=True,
@@ -1032,7 +1033,7 @@ def list_strata_presets(storage_root: Path | None = None) -> list[str]:
     if strata_bin is None:
         return []
     try:
-        proc = subprocess.run(
+        proc = run_hidden(
             [str(strata_bin), "launch", "--list-presets", "--output", "json"],
             env=strata_env(storage_root),
             capture_output=True,
@@ -1060,7 +1061,7 @@ def stop_strata_server(storage_root: Path | None = None) -> tuple[bool, str]:
     if strata_bin is None:
         return True, "Strata not installed"
     try:
-        proc = subprocess.run(
+        proc = run_hidden(
             [str(strata_bin), "launch", "--stop"],
             env=strata_env(storage_root),
             capture_output=True,
@@ -1080,7 +1081,7 @@ def import_strata_gguf_plan(model_path: str, storage_root: Path) -> dict[str, An
         raise FileNotFoundError("Strata is not installed on this node")
     resolved = _validate_strata_args(model_path=model_path, storage_root=storage_root)
     assert resolved is not None
-    proc = subprocess.run(
+    proc = run_hidden(
         [str(strata_bin), "models", "import", str(resolved), "--plan", "--output", "json"],
         env=strata_env(storage_root),
         capture_output=True,

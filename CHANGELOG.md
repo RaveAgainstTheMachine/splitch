@@ -3,6 +3,25 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.74.0] - 2026-12-26
+
+### Windows & Installer Hardening: Zero Flashing `cmd` Windows, UTF-8 CLI, Node 22.24.0 LTS, Honest Doctor & Pre-Install Consent Gate
+- **WI-1 — Zero Flashing `cmd.exe` Windows (`backend/shared/subproc.py`, all 15 backend subprocess modules, `tests/test_windows_hardening.py`):**
+  - Added `win_subprocess_kwargs()`, `run_hidden()`, and `popen_hidden()` setting `CREATE_NO_WINDOW` and `STARTF_USESHOWWINDOW` (`SW_HIDE`) on `win32` while preserving caller `creationflags` via bitwise OR.
+  - Migrated all 67 `subprocess.run` / `subprocess.Popen` sites across `backend/` (including `shortcuts.py`, `tray.py`, `cli.py`, `updater.py`, `engines.py`, `gpu_probe.py`, `strata_manager.py`, `colibri_manager.py`, `cluster_join.py`, `tools.py`, `win_sandbox.py`, `workspace_git.py`, `engine_config_routes.py`, `runtime_manifest.py`, `tls.py`) and added a static AST enforcement test.
+- **WI-2 — UTF-8 Output & Clean Progress on Windows PowerShell 5.1 (`backend/cli.py`, `install.ps1`, `tests/test_windows_hardening.py`):**
+  - Added `ensure_utf8_stdio()` in `backend/cli.py` reconfiguring `stdout`/`stderr` to UTF-8 (`errors="replace"`) to eliminate `cp1252` `UnicodeEncodeError` crashes.
+  - Set `$env:PYTHONUTF8 = "1"`, `$env:PYTHONIOENCODING = "utf-8"`, and UTF-8 console output in `install.ps1`, and cleared `Write-Progress -Completed` before child command output.
+- **WI-3 — Node.js 22.24.0 LTS Bump (`backend/shared/runtime_manifest.py`, `install.ps1`, `install.sh`, `tests/test_windows_hardening.py`):**
+  - Bumped pinned managed Node.js from `22.14.0` to `22.24.0` with verified official `nodejs.org` SHA-256 digests across all 6 platform archives (eliminates `npm warn EBADENGINE` from `jsdom@31`/`undici@8`).
+- **WI-4 — Windows Engine Dedup & Honest Doctor Diagnostics (`backend/shared/engines.py`, `backend/shared/updater.py`, `tests/test_windows_hardening.py`):**
+  - Normalized `seen_paths` and `shim_path` via `os.path.normcase` in `detect_installed_engines()` so `llama-server.CMD` never duplicates `llama-server.exe`.
+  - Updated `_probe_local_engines(installed_engines)` to report `info` (`llama.cpp installed (idle)`) when an engine binary is installed on disk instead of a misleading `warn`.
+  - Updated `_detect_accelerator(installed_engines)` to detect Vulkan / Intel SYCL GPU/iGPU backends from managed engine metadata instead of reporting `CPU-only host`.
+- **WI-5 — Pre-Install Disk Space Check, Dependency Consent Gate & Transactional Rollback (`install.ps1`, `install.sh`, `.github/workflows/ci.yml`, `tests/test_windows_hardening.py`):**
+  - Displays a single upfront table of external dependencies, sources, `Reuse`/`Download` actions, estimated disk footprint, and free volume space (enforcing `+500 MB` safety margin) before touching disk, requiring single `[y/N]` approval (bypassable with `-Yes` / `--yes` / `SPLITCH_YES=1`).
+  - Added transactional install journals and rollback (`Invoke-InstallRollback` / `rollback_install`) that clean up only paths created during the interrupted/failed run while preserving pre-existing `models/` and `data/`.
+
 ## [0.73.0] - 2026-12-26
 
 ### Harness Resilience Sprint: Multi-Pass `edit_file`, Tool-Arg JSON Repair, Parallel Read Fan-Out, Output Decay, Undo Turn & Walkthroughs

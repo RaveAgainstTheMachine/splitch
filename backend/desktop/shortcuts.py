@@ -42,6 +42,7 @@ from backend.desktop.icons import (
 from backend.router.config import default_data_root
 from backend.shared.models import UiThemeConfig
 from backend.shared.secrets import SecretVault, resolve_secret_value
+from backend.shared.subproc import popen_hidden, run_hidden
 from backend.version import __version__ as VERSION
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -267,7 +268,7 @@ def resolve_splitch_gui_cmd(splitch_bin: str | None = None) -> tuple[str, list[s
 def _xdg_desktop_dir() -> Path:
     if sys.platform.startswith("linux") and shutil.which("xdg-user-dir"):
         try:
-            res = subprocess.run(
+            res = run_hidden(
                 ["xdg-user-dir", "DESKTOP"],
                 capture_output=True,
                 text=True,
@@ -372,7 +373,7 @@ def _mark_desktop_file_trusted(desk_file: Path) -> None:
     if not sys.platform.startswith("linux") or not desk_file.is_file() or not shutil.which("gio"):
         return
     with contextlib.suppress(OSError, subprocess.TimeoutExpired):
-        subprocess.run(
+        run_hidden(
             ["gio", "set", "-t", "string", str(desk_file), "metadata::trusted", "true"],
             env=_linux_desktop_env(),
             stdout=subprocess.DEVNULL,
@@ -445,7 +446,7 @@ def _refresh_linux_icon_caches(app_dir: Path | None = None) -> None:
     for cmd in cmds:
         if shutil.which(cmd[0]):
             with contextlib.suppress(OSError, subprocess.TimeoutExpired):
-                subprocess.run(
+                run_hidden(
                     cmd,
                     env=env,
                     stdout=subprocess.DEVNULL,
@@ -477,7 +478,7 @@ def _refresh_linux_icon_caches(app_dir: Path | None = None) -> None:
             ],
         ):
             with contextlib.suppress(OSError, subprocess.TimeoutExpired):
-                subprocess.run(
+                run_hidden(
                     sig_cmd,
                     env=env,
                     stdout=subprocess.DEVNULL,
@@ -668,7 +669,7 @@ def _sync_macos_app_bundle_icon(
         lsreg = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
         if Path(lsreg).is_file():
             with contextlib.suppress(OSError, subprocess.TimeoutExpired):
-                subprocess.run(
+                run_hidden(
                     [lsreg, "-f", str(app_dir)],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
@@ -682,7 +683,7 @@ def _sync_macos_app_bundle_icon(
                 f"$.NSWorkspace.sharedWorkspace.noteFileSystemChanged($({app_json}));"
             )
             with contextlib.suppress(OSError, subprocess.TimeoutExpired):
-                subprocess.run(
+                run_hidden(
                     ["osascript", "-l", "JavaScript", "-e", jxa],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
@@ -714,7 +715,7 @@ def _update_windows_shortcuts_icons(lnk_paths: list[Path], icon_path: Path) -> l
         )
     script = "; ".join(lines)
     with contextlib.suppress(OSError, subprocess.TimeoutExpired):
-        proc = subprocess.run(
+        proc = run_hidden(
             [ps_bin, "-NoProfile", "-Command", script],
             capture_output=True,
             text=True,
@@ -923,11 +924,11 @@ def set_tray_autostart(enabled: bool, *, splitch_bin: str | None = None) -> Path
                 mode=0o644,
             )
             with contextlib.suppress(OSError, subprocess.TimeoutExpired):
-                subprocess.run(["launchctl", "load", "-w", str(plist)], timeout=4.0, check=False)
+                run_hidden(["launchctl", "load", "-w", str(plist)], timeout=4.0, check=False)
             return plist
         if plist.exists():
             with contextlib.suppress(OSError, subprocess.TimeoutExpired):
-                subprocess.run(["launchctl", "unload", str(plist)], timeout=4.0, check=False)
+                run_hidden(["launchctl", "unload", str(plist)], timeout=4.0, check=False)
             plist.unlink()
         return None
 
@@ -971,7 +972,7 @@ def _create_windows_shortcut(
         "$sc.Save()"
     )
     with contextlib.suppress(OSError, subprocess.TimeoutExpired):
-        subprocess.run([ps_bin, "-NoProfile", "-Command", script], timeout=8.0, check=False)
+        run_hidden([ps_bin, "-NoProfile", "-Command", script], timeout=8.0, check=False)
 
 
 def install_desktop_integration(
@@ -1214,7 +1215,7 @@ def send_desktop_notification(title: str, body: str) -> None:
         themed_icon = default_data_root() / "icons" / f"splitch-256-{theme_tag(cfg.theme)}.png"
         icon_arg = str(themed_icon) if themed_icon.is_file() else "splitch"
         with contextlib.suppress(OSError, subprocess.TimeoutExpired):
-            subprocess.run(
+            run_hidden(
                 ["notify-send", "-a", "Splitch", "-i", icon_arg, title, body],
                 env=_linux_desktop_env(),
                 stdout=subprocess.DEVNULL,
@@ -1226,7 +1227,7 @@ def send_desktop_notification(title: str, body: str) -> None:
         safe_t = title.replace('"', '\\"')
         safe_b = body.replace('"', '\\"')
         with contextlib.suppress(OSError, subprocess.TimeoutExpired):
-            subprocess.run(
+            run_hidden(
                 ["osascript", "-e", f'display notification "{safe_b}" with title "{safe_t}"'],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
@@ -1249,7 +1250,7 @@ def send_desktop_notification(title: str, body: str) -> None:
                 "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Splitch').Show($toast)"
             )
             with contextlib.suppress(OSError, subprocess.TimeoutExpired):
-                subprocess.Popen(
+                popen_hidden(
                     [ps_bin, "-NoProfile", "-WindowStyle", "Hidden", "-Command", script],
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.DEVNULL,
@@ -1275,7 +1276,7 @@ def copy_to_clipboard(text: str) -> bool:
 
     for cmd in cmds:
         try:
-            proc = subprocess.run(cmd, input=text, text=True, timeout=3.0, check=False)
+            proc = run_hidden(cmd, input=text, text=True, timeout=3.0, check=False)
             if proc.returncode == 0:
                 return True
         except (OSError, subprocess.TimeoutExpired):
@@ -1292,7 +1293,7 @@ def _spawn_detached(cmd: list[str]) -> bool:
     if sys.platform != "win32":
         kwargs["start_new_session"] = True
     try:
-        subprocess.Popen(cmd, **kwargs)
+        popen_hidden(cmd, **kwargs)
         return True
     except OSError:
         return False
@@ -1306,7 +1307,7 @@ def _find_firefoxpwa_site_id(url: str) -> str | None:
     parsed = urlparse(url)
     origin = f"{parsed.scheme}://{parsed.netloc}".lower() if parsed.netloc else url.lower()
     with contextlib.suppress(OSError, subprocess.TimeoutExpired):
-        res = subprocess.run(
+        res = run_hidden(
             [ffpwa, "site", "list"],
             capture_output=True,
             text=True,
@@ -1399,7 +1400,7 @@ def open_url_in_app_mode(
 def open_url_in_browser(url: str) -> bool:
     if sys.platform.startswith("linux") and shutil.which("xdg-open"):
         with contextlib.suppress(OSError):
-            subprocess.Popen(
+            popen_hidden(
                 ["xdg-open", url],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
@@ -1408,7 +1409,7 @@ def open_url_in_browser(url: str) -> bool:
             return True
     if sys.platform == "darwin" and shutil.which("open"):
         with contextlib.suppress(OSError):
-            subprocess.Popen(["open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            popen_hidden(["open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             return True
     return bool(webbrowser.open(url))
 
@@ -1417,7 +1418,7 @@ def open_path_in_file_manager(path: Path) -> None:
     path.mkdir(parents=True, exist_ok=True)
     if sys.platform.startswith("linux") and shutil.which("xdg-open"):
         with contextlib.suppress(OSError):
-            subprocess.Popen(
+            popen_hidden(
                 ["xdg-open", str(path)],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
@@ -1425,7 +1426,7 @@ def open_path_in_file_manager(path: Path) -> None:
             )
     elif sys.platform == "darwin" and shutil.which("open"):
         with contextlib.suppress(OSError):
-            subprocess.Popen(["open", str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            popen_hidden(["open", str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     elif sys.platform == "win32":
         with contextlib.suppress(OSError):
             os.startfile(str(path))  # type: ignore[attr-defined]
@@ -1486,7 +1487,7 @@ def start_tray_detached(router_url: str | None = None) -> int | None:
             *cmd,
         ]
         try:
-            res = subprocess.run(
+            res = run_hidden(
                 sr_cmd,
                 env=env,
                 stdin=subprocess.DEVNULL,
@@ -1519,7 +1520,7 @@ def start_tray_detached(router_url: str | None = None) -> int | None:
             kwargs["start_new_session"] = True
             if sys.platform.startswith("linux"):
                 kwargs["env"] = _linux_desktop_env()
-        proc = subprocess.Popen(cmd, **kwargs)
+        proc = popen_hidden(cmd, **kwargs)
         return proc.pid
     except OSError:
         return None
@@ -1534,7 +1535,7 @@ def ensure_splitch_running(cfg: DesktopConfig) -> tuple[bool, str]:
     if cfg.mode == "remote":
         if cfg.local_service and sys.platform.startswith("linux") and shutil.which("systemctl"):
             with contextlib.suppress(OSError, subprocess.TimeoutExpired):
-                st = subprocess.run(
+                st = run_hidden(
                     ["systemctl", "--user", "is-active", cfg.local_service],
                     capture_output=True,
                     text=True,
@@ -1542,7 +1543,7 @@ def ensure_splitch_running(cfg: DesktopConfig) -> tuple[bool, str]:
                     check=False,
                 )
                 if st.stdout.strip() != "active":
-                    subprocess.run(
+                    run_hidden(
                         ["systemctl", "--user", "start", cfg.local_service],
                         timeout=6.0,
                         check=False,
@@ -1566,7 +1567,7 @@ def ensure_splitch_running(cfg: DesktopConfig) -> tuple[bool, str]:
         unit = Path.home() / ".config" / "systemd" / "user" / "splitch-router.service"
         if unit.is_file():
             with contextlib.suppress(OSError, subprocess.TimeoutExpired):
-                subprocess.run(["systemctl", "--user", "start", "splitch-router.service"], timeout=6.0, check=False)
+                run_hidden(["systemctl", "--user", "start", "splitch-router.service"], timeout=6.0, check=False)
                 for _ in range(30):
                     if _check_router_healthy(url, timeout=0.8):
                         return True, f"Started splitch-router.service at {url}"
@@ -1588,7 +1589,7 @@ def ensure_splitch_running(cfg: DesktopConfig) -> tuple[bool, str]:
             kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS  # type: ignore[attr-defined]
         else:
             kwargs["start_new_session"] = True
-        proc = subprocess.Popen([gui_exe, *gui_prefix, "up"], **kwargs)
+        proc = popen_hidden([gui_exe, *gui_prefix, "up"], **kwargs)
         write_pid_file(default_data_root() / "router.pid", proc.pid)
     except OSError as exc:
         return False, f"Failed to launch Splitch: {exc}"
@@ -1632,7 +1633,7 @@ def restart_splitch_service() -> tuple[bool, str]:
     cfg = load_desktop_config()
     if cfg.mode == "remote":
         if cfg.local_service and sys.platform.startswith("linux") and shutil.which("systemctl"):
-            res = subprocess.run(
+            res = run_hidden(
                 ["systemctl", "--user", "restart", cfg.local_service],
                 capture_output=True,
                 text=True,
@@ -1683,7 +1684,7 @@ def stop_splitch_graceful(*, stop_tray: bool = True) -> list[str]:
             units.append(cfg.local_service)
         for unit in units:
             with contextlib.suppress(OSError, subprocess.TimeoutExpired):
-                st = subprocess.run(
+                st = run_hidden(
                     ["systemctl", "--user", "is-active", unit],
                     capture_output=True,
                     text=True,
@@ -1691,7 +1692,7 @@ def stop_splitch_graceful(*, stop_tray: bool = True) -> list[str]:
                     check=False,
                 )
                 if st.stdout.strip() == "active":
-                    subprocess.run(["systemctl", "--user", "stop", unit], timeout=8.0, check=False)
+                    run_hidden(["systemctl", "--user", "stop", unit], timeout=8.0, check=False)
                     stopped.append(unit)
 
     # 3. Optionally stop tray daemon

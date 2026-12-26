@@ -38,10 +38,14 @@ param(
     [string]$YieldGpus = "",
     [switch]$EnableTools,
     [switch]$NoDesktop,
+    [switch]$Yes,
     [string]$ModelsDir = ""
 )
 
 $ErrorActionPreference = "Stop"
+$env:PYTHONUTF8 = "1"
+$env:PYTHONIOENCODING = "utf-8"
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 
 $DataRoot = if ($env:SPLITCH_DATA_ROOT) { $env:SPLITCH_DATA_ROOT } else { Join-Path $env:LOCALAPPDATA "splitch" }
 $StoragePath = if ($ModelsDir) { $ModelsDir } elseif ($env:SPLITCH_STORAGE_PATH) { $env:SPLITCH_STORAGE_PATH } else { "" }
@@ -52,10 +56,11 @@ $TargetBranch = if ($Branch) { $Branch } elseif ($env:SPLITCH_BRANCH) { $env:SPL
 $TargetEngine = if ($Engine) { $Engine } elseif ($env:SPLITCH_ENGINE) { $env:SPLITCH_ENGINE } else { "auto" }
 $TargetBackend = if ($Backend) { $Backend } elseif ($env:SPLITCH_ENGINE_BACKEND) { $env:SPLITCH_ENGINE_BACKEND } else { "auto" }
 $UvVersion = if ($env:SPLITCH_UV_VERSION) { $env:SPLITCH_UV_VERSION } else { "0.13.5" }
-$NodeVersion = if ($env:SPLITCH_NODE_VERSION) { $env:SPLITCH_NODE_VERSION } else { "22.14.0" }
+$NodeVersion = if ($env:SPLITCH_NODE_VERSION) { $env:SPLITCH_NODE_VERSION } else { "22.24.0" }
 if ($env:SPLITCH_AGENT_ONLY -eq "1") { $AgentOnly = $true }
 if ($env:SPLITCH_NO_UI_BUILD -eq "1") { $NoUiBuild = $true }
 if ($env:SPLITCH_WITH_MEDIA -eq "1") { $WithMedia = $true }
+if ($env:SPLITCH_YES -eq "1") { $Yes = $true }
 
 $UninstallRegPath = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Splitch"
 
@@ -465,12 +470,145 @@ $PinnedUvSha256 = @{
     "0.13.5:uv-aarch64-pc-windows-msvc.zip" = "09f47edf90726084a70f9426f6e3ca4f46e9bf7cbf23b1716ec64d60b055fae3"
 }
 $PinnedNodeSha256 = @{
-    "22.14.0:node-v22.14.0-win-x64.zip"   = "55b639295920b219bb2acbcfa00f90393a2789095b7323f79475c9f34795f217"
-    "22.14.0:node-v22.14.0-win-arm64.zip" = "2d71f5f9b2fffa33baa108c07d74b0d24e0c3dd8f441d567772ae0e3dd4b1a22"
+    "22.24.0:node-v22.24.0-win-x64.zip"   = "4263b6f719b291ceec663d4416100e745429f3981e76eb97d362409e635e3366"
+    "22.24.0:node-v22.24.0-win-arm64.zip" = "05f458a6f16a9f035b1ee8e007416892b081fc3e3ce89f8f60feba99a8efae61"
 }
+
+$script:InstallJournal = [System.Collections.Generic.List[string]]::new()
+$script:InstallCompleted = $false
+
+function Add-InstallJournalPath([string]$PathToTrack) {
+    if ($PathToTrack -and -not (Test-Path $PathToTrack)) {
+        [void]$script:InstallJournal.Add($PathToTrack)
+    }
+}
+
+function Invoke-InstallRollback {
+    if ($script:InstallCompleted) { return }
+    if ($script:InstallJournal.Count -eq 0) { return }
+    Write-Warn "Rolling back artifacts created during this interrupted/failed install (preserving existing models/data)..."
+    for ($i = $script:InstallJournal.Count - 1; $i -ge 0; $i--) {
+        $Target = $script:InstallJournal[$i]
+        if (-not $Target) { continue }
+        $Lower = $Target.ToLowerInvariant()
+        $ModelsPrefix = (Join-Path $DataRoot "models").TrimEnd("\").ToLowerInvariant()
+        $DataPrefix = (Join-Path $DataRoot "data").TrimEnd("\").ToLowerInvariant()
+        if ($Lower -eq $ModelsPrefix -or $Lower.StartsWith("$ModelsPrefix\") -or $Lower -eq $DataPrefix -or $Lower.StartsWith("$DataPrefix\")) { continue }
+        try {
+            if (Test-Path $Target) {
+                Remove-Item -Path $Target -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        } catch {}
+    }
+}
+
+function Show-InstallPlanAndConfirm {
+    $ReqMb = 0
+    $UvAction = if ((Get-Command uv -ErrorAction SilentlyContinue) -or (Test-Path (Join-Path $BinDir "uv.exe"))) { "Reuse" } else { "Download" }
+    $UvMb = if ($UvAction -eq "Download") { 35 } else { 0 }
+    $ReqMb += $UvMb
+
+    $PyMb = 90
+    $ReqMb += $PyMb
+
+    $VcDll1Check = Join-Path $env:SystemRoot "System32\vcruntime140_1.dll"
+    $VcDll2Check = Join-Path $env:SystemRoot "System32\msvcp140.dll"
+    $VcAction = if ((Test-Path $VcDll1Check) -and (Test-Path $VcDll2Check)) { "Reuse" } else { "Download" }
+    $VcMb = if ($VcAction -eq "Download") { 25 } else { 0 }
+    $ReqMb += $VcMb
+
+    $NodeAction = "Skip"
+    $NodeMb = 0
+    $UiMb = 0
+    if (-not $AgentOnly -and -not $NoUiBuild) {
+        if ((Get-Command node -ErrorAction SilentlyContinue) -or (Test-Path (Join-Path (Join-Path $DataRoot "node") "node.exe"))) {
+            $NodeAction = "Reuse"
+        } else {
+            $NodeAction = "Download"
+            $NodeMb = 110
+            $ReqMb += $NodeMb
+        }
+        $UiMb = 220
+        $ReqMb += $UiMb
+    }
+
+    $EngAction = "Skip"
+    $EngMb = 0
+    if ($TargetEngine -ne "none") {
+        if ((Get-Command llama-server -ErrorAction SilentlyContinue) -or (Test-Path (Join-Path $DataRoot "engines\llama.cpp\llama-server.exe"))) {
+            $EngAction = "Reuse"
+        } else {
+            $EngAction = "Download"
+            $EngMb = 120
+            $ReqMb += $EngMb
+        }
+    }
+
+    $MediaAction = "Skip"
+    $MediaMb = 0
+    if ($WithMedia) {
+        $MediaAction = "Download"
+        $MediaMb = 80
+        $ReqMb += $MediaMb
+    }
+
+    $MarginMb = 500
+    $TotalNeedMb = $ReqMb + $MarginMb
+
+    $RootQual = [System.IO.Path]::GetPathRoot($DataRoot)
+    $DriveName = if ($RootQual) { $RootQual.TrimEnd("\").TrimEnd(":") } else { "C" }
+    $FreeMb = $null
+    try {
+        $PsDrive = Get-PSDrive -Name $DriveName -ErrorAction Stop
+        if ($PsDrive.Free -ne $null) { $FreeMb = [int][Math]::Floor($PsDrive.Free / 1MB) }
+    } catch {}
+
+    Write-Host ""
+    Write-Step "Pre-Install Space & External Dependency Plan"
+    Write-Host ("  {0,-24} {1,-22} {2,-12} {3}" -f "Component", "Source", "Action", "Est. Size")
+    Write-Host ("  {0,-24} {1,-22} {2,-12} {3}" -f "------------------------", "----------------------", "------------", "---------")
+    Write-Host ("  {0,-24} {1,-22} {2,-12} {3} MB" -f "VC++ Redistributable", "Microsoft / winget", $VcAction, $VcMb)
+    Write-Host ("  {0,-24} {1,-22} {2,-12} {3} MB" -f "uv ($UvVersion)", "astral.sh / GitHub", $UvAction, $UvMb)
+    Write-Host ("  {0,-24} {1,-22} {2,-12} {3} MB" -f "Python $Python + deps", "uv / PyPI", "Download/Sync", $PyMb)
+    if (-not $AgentOnly -and -not $NoUiBuild) {
+        Write-Host ("  {0,-24} {1,-22} {2,-12} {3} MB" -f "Node.js $NodeVersion", "nodejs.org", $NodeAction, $NodeMb)
+        Write-Host ("  {0,-24} {1,-22} {2,-12} {3} MB" -f "dashboard node_modules", "registry.npmjs.org", "Install", $UiMb)
+    }
+    Write-Host ("  {0,-24} {1,-22} {2,-12} {3} MB" -f "Inference ($TargetEngine)", "llama.cpp GitHub", $EngAction, $EngMb)
+    if ($WithMedia) {
+        Write-Host ("  {0,-24} {1,-22} {2,-12} {3} MB" -f "Media (sd.cpp)", "sd.cpp GitHub", $MediaAction, $MediaMb)
+    }
+    Write-Host ""
+    Write-Host "  Target directory : $DataRoot"
+    Write-Host "  Estimated install: ~$ReqMb MB (+ $MarginMb MB safety margin = $TotalNeedMb MB required)"
+    if ($FreeMb -ne $null) {
+        Write-Host "  Available space  : $FreeMb MB (drive ${DriveName}:)"
+        if ($FreeMb -lt $TotalNeedMb) {
+            throw "Insufficient disk space on drive ${DriveName}: ($FreeMb MB available, $TotalNeedMb MB required incl. $MarginMb MB margin)."
+        }
+    }
+    Write-Host "  Optional flags   : -Engine none | -NoUiBuild | -AgentOnly | -Yes"
+
+    if ($Yes) {
+        Write-Ok "Auto-approved via -Yes / SPLITCH_YES=1"
+        return
+    }
+    $Ans = Read-Host "  Proceed with installation? [y/N]"
+    if ($Ans -notin @("y", "Y", "yes", "YES")) {
+        Write-Step "Installation cancelled by user (0 files modified)."
+        exit 0
+    }
+    Write-Ok "Installation approved."
+}
+
+Show-InstallPlanAndConfirm
+Write-Progress -Activity "Splitch Installer" -Completed
+Add-InstallJournalPath $AppDir
+Add-InstallJournalPath (Join-Path $BinDir "splitch.cmd")
 
 # Step 1: Ensure System Prerequisites (ExecutionPolicy, VC++ Redistributable + Git)
 Show-StepBar 1 $TotalSteps "Checking Windows prerequisites (policy, VC++ runtime & Git)"
+Write-Progress -Activity "Splitch Installer" -Completed
 Test-AndMitigateExecutionPolicy | Out-Null
 $VcDll1 = Join-Path $env:SystemRoot "System32\vcruntime140_1.dll"
 $VcDll2 = Join-Path $env:SystemRoot "System32\msvcp140.dll"
@@ -898,6 +1036,7 @@ if ($Join) {
         if ($Restarted) { Write-Ok "Restarted active services: $Restarted" }
     } catch {}
 }
+$script:InstallCompleted = $true
 Write-Host ""
 Write-Step "Splitch is ready!"
 if ($AgentOnly) {
@@ -911,6 +1050,7 @@ if ($AgentOnly) {
     Write-Host "    powershell -ExecutionPolicy Bypass -File `"$UninstWrapper`"  # interactive uninstaller (keep models/data or purge)"
 }
 } finally {
+    Invoke-InstallRollback
     Set-OscProgress 0 0
     Write-Progress -Activity "Splitch Installer" -Completed
 }

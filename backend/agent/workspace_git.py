@@ -3,7 +3,7 @@ Workspace-confined File Tree, File Reader, and Safe Local Git Operations for `sp
 
 Security invariants:
   - All paths are resolved and confined inside `WORKSPACE_ROOT` via `resolve_workspace_path()`.
-  - All git commands execute via `subprocess.run(["git", ...], shell=False)` with explicit `--` separators.
+  - All git commands execute via `run_hidden(["git", ...], shell=False)` with explicit `--` separators.
   - No `git push`, `git reset --hard`, `git clean -fd`, or branch switching is exposed.
 """
 
@@ -39,6 +39,7 @@ from backend.shared.models import (
     WorktreeDiffResponse,
     WorktreeFileDelta,
 )
+from backend.shared.subproc import run_hidden
 
 MAX_FILE_READ_BYTES = 256 * 1024  # 256 KB cap
 MAX_DIFF_BYTES = 200 * 1024  # 200 KB cap
@@ -79,7 +80,7 @@ def _run_git(ws_root: Path, args: list[str], timeout: float = 15.0) -> tuple[int
         git_env["GIT_CONFIG_NOSYSTEM"] = "1"
     git_env["GIT_TERMINAL_PROMPT"] = "0"
     try:
-        proc = subprocess.run(
+        proc = run_hidden(
             [
                 "git",
                 "-c",

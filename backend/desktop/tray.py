@@ -66,6 +66,7 @@ from backend.desktop.shortcuts import (
 )
 from backend.router.config import default_data_root
 from backend.shared.engines import get_engine_status
+from backend.shared.subproc import popen_hidden
 from backend.shared.updater import check_update
 from backend.version import __version__ as VERSION
 
@@ -856,7 +857,7 @@ def _reexec_tray(router_url: str | None = None) -> None:
         if plist.is_file() and launchctl:
             uid = os.getuid()
             with contextlib.suppress(OSError):
-                subprocess.Popen(
+                popen_hidden(
                     [launchctl, "kickstart", "-k", f"gui/{uid}/com.splitch.tray"],
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.DEVNULL,

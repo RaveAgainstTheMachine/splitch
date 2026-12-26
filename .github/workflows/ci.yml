@@ -221,7 +221,7 @@ jobs:
           trap 'rm -rf "$TMP_HOME"' EXIT
           mkdir -p "$TMP_HOME/run"
           HOME="$TMP_HOME" XDG_CONFIG_HOME="$TMP_HOME/.config" XDG_DATA_HOME="$TMP_HOME/.local/share" XDG_RUNTIME_DIR="$TMP_HOME/run" \
-            SPLITCH_NO_DESKTOP=1 sh install.sh --local --no-ui-build --engine none
+            SPLITCH_NO_DESKTOP=1 sh install.sh --local --no-ui-build --engine none --yes
           test -f "$TMP_HOME/.config/splitch/install.json"
           test -z "$(git status --porcelain)"
           HOME="$TMP_HOME" XDG_CONFIG_HOME="$TMP_HOME/.config" XDG_DATA_HOME="$TMP_HOME/.local/share" XDG_RUNTIME_DIR="$TMP_HOME/run" \

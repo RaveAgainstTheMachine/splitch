@@ -25,9 +25,10 @@ from pydantic import BaseModel, Field
 
 from backend.router.config import default_data_root
 from backend.shared.archive import safe_extract_archive
+from backend.shared.subproc import run_hidden
 
 PINNED_UV_VERSION = "0.13.5"
-PINNED_NODE_VERSION = "22.14.0"
+PINNED_NODE_VERSION = "22.24.0"
 
 EngineChannel = Literal["tested", "latest"]
 
@@ -75,12 +76,12 @@ PINNED_UV_SHA256: dict[str, str] = {
 }
 
 PINNED_NODE_SHA256: dict[str, str] = {
-    "node-v22.14.0-linux-x64.tar.xz": "69b09dba5c8dcb05c4e4273a4340db1005abeafe3927efda2bc5b249e80437ec",
-    "node-v22.14.0-linux-arm64.tar.xz": "08bfbf538bad0e8cbb0269f0173cca28d705874a67a22f60b57d99dc99e30050",
-    "node-v22.14.0-darwin-x64.tar.gz": "6698587713ab565a94a360e091df9f6d91c8fadda6d00f0cf6526e9b40bed250",
-    "node-v22.14.0-darwin-arm64.tar.gz": "e9404633bc02a5162c5c573b1e2490f5fb44648345d64a958b17e325729a5e42",
-    "node-v22.14.0-win-x64.zip": "55b639295920b219bb2acbcfa00f90393a2789095b7323f79475c9f34795f217",
-    "node-v22.14.0-win-arm64.zip": "2d71f5f9b2fffa33baa108c07d74b0d24e0c3dd8f441d567772ae0e3dd4b1a22",
+    "node-v22.24.0-linux-x64.tar.xz": "d97f6cf3dcda8aac8401ffc168b0e6b6debb387a10816752e40e4bc88de33fa2",
+    "node-v22.24.0-linux-arm64.tar.xz": "2c80687029b236cb3db838be270e061391b6cee0bf32ac9aa303a3f15c405152",
+    "node-v22.24.0-darwin-x64.tar.gz": "c31d8e8e0312aa534472f9bbc08745cc00df11ec32038a29a52c34a486478741",
+    "node-v22.24.0-darwin-arm64.tar.gz": "3c50870c74752340f1413be9b5005f1b1d71dbbe8e1a890a9425568614a75b5b",
+    "node-v22.24.0-win-x64.zip": "4263b6f719b291ceec663d4416100e745429f3981e76eb97d362409e635e3366",
+    "node-v22.24.0-win-arm64.zip": "05f458a6f16a9f035b1ee8e007416892b081fc3e3ce89f8f60feba99a8efae61",
 }
 
 _SEMVER_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)")
@@ -116,7 +117,7 @@ def _probe_binary_version(path: Path) -> str:
     if not path.is_file():
         return ""
     try:
-        proc = subprocess.run(
+        proc = run_hidden(
             [str(path), "--version"],
             capture_output=True,
             text=True,

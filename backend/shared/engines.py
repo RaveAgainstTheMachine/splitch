@@ -45,6 +45,7 @@ from backend.shared.runtime_manifest import (
     resolve_engine_channel,
     resolve_target_engine_version,
 )
+from backend.shared.subproc import run_hidden
 
 EngineBackend = Literal["auto", "cuda", "rocm", "vulkan", "sycl", "metal", "cpu"]
 EngineTarget = Literal["llama.cpp", "ollama", "sd.cpp", "mlx-lm", "strata"]
@@ -177,7 +178,7 @@ def _run_cmd(
     env: dict[str, str] | None = None,
 ) -> tuple[int, str, str]:
     try:
-        proc = subprocess.run(
+        proc = run_hidden(
             cmd,
             env=env,
             capture_output=True,
@@ -292,7 +293,7 @@ def detect_installed_engines() -> list[EngineBinaryInfo]:
         text = out or err
         first_line = text.splitlines()[0] if text else ""
         tag = parse_llama_build_tag(text) or str(meta.get("tag") or "")
-        seen_paths.add(str(managed_bin.resolve()))
+        seen_paths.add(os.path.normcase(str(managed_bin.resolve())))
         found.append(
             EngineBinaryInfo(
                 engine="llama.cpp",
@@ -307,9 +308,11 @@ def detect_installed_engines() -> list[EngineBinaryInfo]:
     # 2. System PATH llama-server
     sys_llama = shutil.which("llama-server")
     if sys_llama:
-        resolved = str(Path(sys_llama).resolve())
-        # Avoid duplicating if PATH shim simply points to managed binary
-        is_managed_shim = str(meta.get("shim_path") or "") == sys_llama
+        resolved = os.path.normcase(str(Path(sys_llama).resolve()))
+        shim_raw = str(meta.get("shim_path") or "")
+        norm_shim = os.path.normcase(str(Path(shim_raw).resolve())) if shim_raw else ""
+        # Avoid duplicating if PATH shim simply points to managed binary (case-insensitive on Windows)
+        is_managed_shim = bool(norm_shim) and resolved == norm_shim
         if resolved not in seen_paths and not is_managed_shim:
             _, out, err = _run_cmd([sys_llama, "--version"], timeout=5.0)
             text = out or err

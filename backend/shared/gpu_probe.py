@@ -30,6 +30,7 @@ from typing import Any
 import psutil
 
 from backend.shared.models import GpuDevice, GpuProcess, GpuVendor
+from backend.shared.subproc import run_hidden
 
 LLM_PROCESS_TOKENS = (
     "llama-server",
@@ -118,7 +119,7 @@ async def _run_async(args: list[str], timeout: float = 3.0) -> tuple[int, str]:
 
 def _run_sync(args: list[str], timeout: float = 3.0) -> tuple[int, str]:
     try:
-        proc = subprocess.run(
+        proc = run_hidden(
             args,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,

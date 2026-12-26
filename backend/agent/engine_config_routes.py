@@ -10,7 +10,6 @@ import plistlib
 import re
 import shlex
 import shutil
-import subprocess
 import sys
 import tempfile
 from collections.abc import Callable
@@ -24,6 +23,7 @@ from backend.shared.models import (
     StorageCleanResponse,
     StorageUsageResponse,
 )
+from backend.shared.subproc import run_hidden
 
 
 def engine_runtime_state_file() -> Path:
@@ -201,13 +201,13 @@ def apply_engine_runtime_config(
             f"[Service]\n{mkdir_line}ExecStart=\nExecStart={escaped_cmd}\n", encoding="utf-8"
         )
         if cfg.apply_restart and shutil.which("systemctl"):
-            subprocess.run(
+            run_hidden(
                 ["systemctl", "--user", "daemon-reload"],
                 capture_output=True,
                 timeout=8.0,
                 check=False,
             )
-            subprocess.run(
+            run_hidden(
                 ["systemctl", "--user", "restart", name],
                 capture_output=True,
                 timeout=12.0,
@@ -224,7 +224,7 @@ def apply_engine_runtime_config(
                 target_path.write_bytes(plistlib.dumps(plist_data))
                 if cfg.apply_restart and shutil.which("launchctl"):
                     uid = os.getuid()
-                    subprocess.run(
+                    run_hidden(
                         ["launchctl", "kickstart", "-k", f"gui/{uid}/{name}"],
                         capture_output=True,
                         timeout=10.0,

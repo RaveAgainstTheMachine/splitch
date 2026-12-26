@@ -20,6 +20,7 @@ import httpx
 from backend.router.config import default_data_root
 from backend.shared.models.platform import JoinClusterResult
 from backend.shared.models.telemetry import NodeRole
+from backend.shared.subproc import run_hidden
 from backend.shared.tls import generate_agent_csr
 from backend.shared.updater import read_install_meta, write_install_meta
 
@@ -54,7 +55,7 @@ def _stop_and_disable_local_router(data_root: Path) -> list[str]:
     if sys.platform.startswith("linux") and shutil.which("systemctl"):
         unit = "splitch-router.service"
         with contextlib.suppress(OSError, subprocess.TimeoutExpired):
-            rc = subprocess.run(
+            rc = run_hidden(
                 ["systemctl", "--user", "is-active", unit],
                 capture_output=True,
                 text=True,
@@ -62,7 +63,7 @@ def _stop_and_disable_local_router(data_root: Path) -> list[str]:
                 check=False,
             )
             if rc.stdout.strip() == "active":
-                subprocess.run(
+                run_hidden(
                     ["systemctl", "--user", "disable", "--now", unit],
                     capture_output=True,
                     timeout=10.0,
@@ -73,14 +74,14 @@ def _stop_and_disable_local_router(data_root: Path) -> list[str]:
         label = "com.splitch.router"
         target = f"gui/{os.getuid()}/{label}"
         with contextlib.suppress(OSError, subprocess.TimeoutExpired):
-            rc = subprocess.run(
+            rc = run_hidden(
                 ["launchctl", "print", target],
                 capture_output=True,
                 timeout=4.0,
                 check=False,
             )
             if rc.returncode == 0:
-                subprocess.run(
+                run_hidden(
                     ["launchctl", "bootout", target],
                     capture_output=True,
                     timeout=10.0,

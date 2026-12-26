@@ -32,6 +32,7 @@ from fastapi import HTTPException
 from backend.router.config import default_data_root
 from backend.shared.models import ToolExecRequest, ToolExecResponse, WorkspaceDirListing
 from backend.shared.secrets import is_secret_env_key
+from backend.shared.subproc import run_hidden
 
 _SANDBOX_ENV_DENYLIST = frozenset(
     {
@@ -138,7 +139,7 @@ def run_post_edit_verification(target: Path, ws_root: Path) -> dict[str, str | b
         ruff_bin = shutil.which("ruff")
         if ruff_bin:
             try:
-                proc = subprocess.run(
+                proc = run_hidden(
                     [ruff_bin, "check", "--output-format=concise", str(target)],
                     cwd=str(ws_root),
                     capture_output=True,
@@ -167,7 +168,7 @@ def run_post_edit_verification(target: Path, ws_root: Path) -> dict[str, str | b
     if ext in (".sh", ".bash"):
         shell_bin = "bash" if ext == ".bash" and shutil.which("bash") else "sh"
         try:
-            proc = subprocess.run(
+            proc = run_hidden(
                 [shell_bin, "-n", str(target)],
                 cwd=str(ws_root),
                 capture_output=True,
@@ -207,7 +208,7 @@ def run_post_edit_verification(target: Path, ws_root: Path) -> dict[str, str | b
 
     if ext in (".js", ".mjs", ".cjs") and shutil.which("node"):
         try:
-            proc = subprocess.run(
+            proc = run_hidden(
                 ["node", "--check", str(target)],
                 cwd=str(ws_root),
                 capture_output=True,
@@ -757,7 +758,7 @@ def _probe_bwrap_works() -> bool:
         _BWRAP_PROBE_CACHE = False
         return False
     try:
-        proc = subprocess.run(
+        proc = run_hidden(
             [
                 bwrap,
                 "--ro-bind",

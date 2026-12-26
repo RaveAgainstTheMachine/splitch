@@ -22,7 +22,6 @@ import os
 import re
 import shutil
 import socket
-import subprocess
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -35,6 +34,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 from backend.router.config import default_data_root
+from backend.shared.subproc import run_hidden
 
 DOMAIN_RE = re.compile(
     r"^(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$",
@@ -638,7 +638,7 @@ def issue_letsencrypt_cert(
             "`brew install certbot`) or terminate Let's Encrypt via Caddy / Nginx / Traefik."
         )
 
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180.0, check=False)
+    proc = run_hidden(cmd, capture_output=True, text=True, timeout=180.0, check=False)
     if proc.returncode != 0:
         raise RuntimeError(
             f"certbot failed (exit {proc.returncode}): {(proc.stderr or proc.stdout).strip()[-600:]}"
