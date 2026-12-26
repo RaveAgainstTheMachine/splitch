@@ -197,19 +197,30 @@ def _start_agent_uvicorn(
         port=port,
         log_level="error",
         access_log=False,
+        lifespan="off",
     )
     server = uvicorn.Server(cfg)
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
 
     url = f"http://127.0.0.1:{port}"
-    deadline = time.time() + 10.0
+    deadline = time.time() + 15.0
+    ready = False
     while time.time() < deadline:
-        try:
-            with socket.create_connection(("127.0.0.1", port), timeout=0.25):
-                break
-        except OSError:
-            time.sleep(0.05)
+        if not thread.is_alive():
+            break
+        if server.started:
+            try:
+                with socket.create_connection(("127.0.0.1", port), timeout=0.5):
+                    ready = True
+                    break
+            except OSError:
+                pass
+        time.sleep(0.05)
+    if not ready:
+        server.should_exit = True
+        thread.join(timeout=3)
+        raise RuntimeError(f"Test agent uvicorn failed to start on {url}")
     try:
         yield url
     finally:
