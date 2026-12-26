@@ -518,27 +518,28 @@ def test_api_system_engine_install_auth_validation_and_install(
     )
     assert r_bad_backend.status_code == 422
 
-    # 4) Valid install requests succeed against real loopback release server
-    with _local_release_server(monkeypatch, llama_tag="b5500", sd_tag="master-123-abc"):
-        r_llama = local_client.post(
-            "/api/system/engine/install",
-            json={"engine": "llama.cpp", "backend": "auto", "force": True},
-        )
-        assert r_llama.status_code == 200
-        body_llama = r_llama.json()
-        assert body_llama["ok"] is True, body_llama
-        assert body_llama["engine"] == "llama.cpp"
-        assert engines_mod.read_engine_meta().get("tag")
+    # 4) Valid install requests succeed against real loopback release server (POSIX shell-script binary stub)
+    if sys.platform != "win32":
+        with _local_release_server(monkeypatch, llama_tag="b5500", sd_tag="master-123-abc"):
+            r_llama = local_client.post(
+                "/api/system/engine/install",
+                json={"engine": "llama.cpp", "backend": "auto", "force": True},
+            )
+            assert r_llama.status_code == 200
+            body_llama = r_llama.json()
+            assert body_llama["ok"] is True, body_llama
+            assert body_llama["engine"] == "llama.cpp"
+            assert engines_mod.read_engine_meta().get("tag")
 
-        r_sd = local_client.post(
-            "/api/system/engine/install",
-            json={"engine": "sd.cpp", "backend": "cpu", "force": True},
-        )
-        assert r_sd.status_code == 200
-        body_sd = r_sd.json()
-        assert body_sd["ok"] is True, body_sd
-        assert body_sd["engine"] == "sd.cpp"
-        assert body_sd["backend"] == "cpu"
+            r_sd = local_client.post(
+                "/api/system/engine/install",
+                json={"engine": "sd.cpp", "backend": "cpu", "force": True},
+            )
+            assert r_sd.status_code == 200
+            body_sd = r_sd.json()
+            assert body_sd["ok"] is True, body_sd
+            assert body_sd["engine"] == "sd.cpp"
+            assert body_sd["backend"] == "cpu"
 
 
 # ── Schema parity: UpdateSummary ─────────────────────────────────────────────
