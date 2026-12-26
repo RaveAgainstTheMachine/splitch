@@ -58,6 +58,9 @@ class ToolExecOutcome:
     media_kind: str | None = None
     pause_after_round: bool = False
     active_swarm_run: SwarmRunRecord | None = None
+    turn_mutated_files: list[str] | None = None
+    turn_verifications: list[dict[str, Any]] | None = None
+    walkthrough_written: bool = False
 
 
 async def _handle_remember_shortcut(
@@ -310,13 +313,39 @@ async def execute_chat_tool_call(
             outcome.ok = False
             outcome.output = "Artifact content cannot be empty."
         else:
+            kind_str = str(parsed_args.get("kind") or "report")
+            if kind_str == "walkthrough":
+                outcome.walkthrough_written = True
+                if "## Harness Verification Receipt" not in raw_content:
+                    mut_files = list(outcome.turn_mutated_files or [])
+                    ver_items = list(outcome.turn_verifications or [])
+                    receipt_lines = [
+                        "",
+                        "---",
+                        "",
+                        "## Harness Verification Receipt",
+                        "",
+                        f"- **Mutated files ({len(mut_files)}):** "
+                        + (", ".join(f"`{f}`" for f in mut_files) if mut_files else "none recorded"),
+                    ]
+                    if ver_items:
+                        receipt_lines.append("- **Post-edit checks:**")
+                        for v in ver_items:
+                            mark = "PASS" if v.get("ok") else "FAIL"
+                            f_lbl = v.get("file") or "file"
+                            chk = v.get("checker") or "check"
+                            out_s = str(v.get("output") or "").strip().replace("\n", " ")[:160]
+                            receipt_lines.append(f"  - `{f_lbl}` ({chk}): **{mark}**" + (f" — {out_s}" if out_s else ""))
+                    else:
+                        receipt_lines.append("- **Post-edit checks:** none executed")
+                    raw_content = raw_content.rstrip() + "\n" + "\n".join(receipt_lines) + "\n"
             req_approval = bool(parsed_args.get("request_approval", False))
             art = await asyncio.to_thread(
                 store.upsert_artifact,
                 conversation_id=conv_id,
                 slug=str(parsed_args.get("slug") or "artifact.md"),
                 title=str(parsed_args.get("title") or "Artifact"),
-                kind=str(parsed_args.get("kind") or "report"),
+                kind=kind_str,
                 content=raw_content,
                 summary=str(parsed_args.get("summary") or ""),
                 status=("awaiting_approval" if req_approval else "draft"),
@@ -355,8 +384,22 @@ async def execute_chat_tool_call(
                     "steps": [s.model_dump() for s in step_items],
                 },
             )
+            all_terminal = (
+                bool(step_items)
+                and all(s.status in ("done", "skipped") for s in step_items)
+                and any(s.status == "done" for s in step_items)
+            )
+            mutated_files = list(outcome.turn_mutated_files or [])
+            resp_payload: dict[str, Any] = {"ok": True, "count": len(step_items)}
+            if all_terminal and mutated_files and not outcome.walkthrough_written:
+                resp_payload["walkthrough_recommended"] = True
+                resp_payload["hint"] = (
+                    "All steps are complete after editing files. Call "
+                    "write_artifact(slug='walkthrough.md', kind='walkthrough', ...) "
+                    "to summarize changes and verification."
+                )
             outcome.ok = True
-            outcome.output = json.dumps({"ok": True, "count": len(step_items)})
+            outcome.output = json.dumps(resp_payload)
     elif t_name == "spawn_agent":
         if not active_conv.swarm_enabled:
             outcome.ok = False

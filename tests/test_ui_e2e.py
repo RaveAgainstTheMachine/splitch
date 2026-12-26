@@ -2008,3 +2008,106 @@ async def test_ui_e2e_chat_fork_branch_workflow(tmp_path: Path) -> None:
         await eval_js(
             "document.querySelector('button[aria-label=\"Close Screen Capture\"]')?.click()"
         )
+
+
+@pytest.mark.skipif(
+    not CHROMIUM_BIN or not (DIST_DIR / "index.html").exists(),
+    reason="Chromium or dashboard/dist bundle unavailable",
+)
+@pytest.mark.asyncio
+async def test_ui_e2e_undo_turn_checkpoint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Headless Chromium E2E: clicking 'Undo Turn' restores real git checkpoint and shows 'Undone'."""
+    import subprocess
+
+    import backend.agent.main as agent_main
+    from backend.router.chat_store import ChatStore
+    from backend.shared.models import ChatMessageRecord
+
+    repo_dir = tmp_path / "repo"
+    repo_dir.mkdir()
+    tracked = repo_dir / "app.py"
+
+    def _setup_repo() -> str:
+        subprocess.run(["git", "init"], cwd=str(repo_dir), check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(repo_dir), check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.name", "Test User"], cwd=str(repo_dir), check=True, capture_output=True)
+        tracked.write_text("value = 1\n", encoding="utf-8")
+        subprocess.run(["git", "add", "app.py"], cwd=str(repo_dir), check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", "init"], cwd=str(repo_dir), check=True, capture_output=True)
+        sha = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=str(repo_dir), check=True, capture_output=True, text=True
+        ).stdout.strip()
+        tracked.write_text("value = 999\n", encoding="utf-8")
+        return sha
+
+    head_sha = await asyncio.to_thread(_setup_repo)
+
+    monkeypatch.setattr(agent_main, "WORKSPACE_ROOT", str(repo_dir))
+    monkeypatch.setattr(agent_main, "ENABLE_TOOLS", True)
+    monkeypatch.setattr(agent_main, "AGENT_TOKEN", "")
+    agent_port = _free_port()
+    agent_server = uvicorn.Server(
+        uvicorn.Config(agent_main.app, host="127.0.0.1", port=agent_port, log_level="error")
+    )
+    agent_task = asyncio.create_task(agent_server.serve())
+    try:
+        for _ in range(50):
+            if agent_server.started:
+                break
+            await asyncio.sleep(0.05)
+
+        async with _chromium_session(tmp_path) as (port, client, _cdp, eval_js, wait_until, app, _media_state):
+            app.state.cluster.nodes["dual-rig"].agent_url = f"http://127.0.0.1:{agent_port}"
+            app.state.cluster.nodes["dual-rig"].online = True
+
+            c_resp = await client.post(
+                f"http://127.0.0.1:{port}/api/chat/conversations",
+                json={"title": "E2E Undo Turn", "exec_node": "dual-rig", "workspace_subpath": ""},
+            )
+            assert c_resp.status_code == 200
+            conv_id = c_resp.json()["id"]
+
+            store = ChatStore(tmp_path / "data" / "chats.db")
+            store.add_message(
+                ChatMessageRecord(
+                    id="undo_u1", conversation_id=conv_id, role="user", content="Edit app.py", created_at=100.0
+                )
+            )
+            store.add_message(
+                ChatMessageRecord(
+                    id="undo_a1",
+                    conversation_id=conv_id,
+                    role="assistant",
+                    content="Updated app.py.",
+                    meta={
+                        "turn_checkpoint": {
+                            "node_id": "dual-rig",
+                            "workspace_subpath": "",
+                            "head_sha": head_sha,
+                            "stash_sha": "",
+                            "existing_untracked": [],
+                            "touched_files": ["app.py"],
+                            "undone": False,
+                        }
+                    },
+                    created_at=101.0,
+                )
+            )
+
+            await eval_js("window.location.reload()")
+            await wait_until(
+                "Array.from(document.querySelectorAll('.chat-conv-item__btn')).some("
+                "el => (el.textContent || '').includes('E2E Undo Turn'))"
+            )
+            await eval_js("""(() => {
+                const btn = Array.from(document.querySelectorAll('.chat-conv-item__btn'))
+                  .find(el => (el.textContent || '').includes('E2E Undo Turn'));
+                btn?.click();
+            })()""")
+            await wait_until("Boolean(document.querySelector('[data-testid=\"undo-turn-btn\"]'))")
+            await eval_js("document.querySelector('[data-testid=\"undo-turn-btn\"]')?.click()")
+            await wait_until("Boolean(document.querySelector('[data-testid=\"undo-turn-done\"]'))")
+            assert tracked.read_text(encoding="utf-8") == "value = 1\n"
+    finally:
+        agent_server.should_exit = True
+        await agent_task

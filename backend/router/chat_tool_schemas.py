@@ -114,13 +114,26 @@ WORKSPACE_TOOLS_SCHEMA: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "edit_file",
-            "description": "Surgically replace an exact target text block inside an existing workspace file (automatically runs post-edit syntax/lint verification).",
+            "description": "Surgically replace a target text block inside an existing workspace file (supports exact, trailing-whitespace, and indentation-flexible matching; automatically runs post-edit syntax/lint verification).",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "path": {"type": "string", "description": "Relative file path"},
-                    "target": {"type": "string", "description": "Exact existing string to replace"},
+                    "target": {"type": "string", "description": "Existing text block to replace"},
                     "replacement": {"type": "string", "description": "New replacement string"},
+                    "start_line": {
+                        "type": "integer",
+                        "description": "Optional 1-based start line to restrict the search window",
+                    },
+                    "end_line": {
+                        "type": "integer",
+                        "description": "Optional 1-based inclusive end line to restrict the search window",
+                    },
+                    "replace_all": {
+                        "type": "boolean",
+                        "default": False,
+                        "description": "If true, replace all matching occurrences instead of rejecting ambiguous matches",
+                    },
                 },
                 "required": ["path", "target", "replacement"],
             },

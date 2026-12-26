@@ -13,7 +13,7 @@ class AgentStepItem(BaseModel):
     status: Literal["pending", "in_progress", "done", "skipped", "failed"] = "pending"
 
 
-ArtifactKind = Literal["plan", "report", "diagram", "html", "code"]
+ArtifactKind = Literal["plan", "report", "diagram", "html", "code", "walkthrough"]
 ArtifactStatus = Literal["draft", "awaiting_approval", "approved", "superseded"]
 AgentMode = Literal["plan", "build"]
 

@@ -149,6 +149,7 @@ from backend.agent.tools import (
 )
 from backend.agent.workspace_acl import require_workspace_acl, required_level_for_tool
 from backend.agent.workspace_git import (
+    create_git_checkpoint,
     create_git_worktree,
     get_git_commit_detail,
     get_git_diff,
@@ -163,6 +164,7 @@ from backend.agent.workspace_git import (
     merge_git_worktree,
     read_workspace_file,
     remove_git_worktree,
+    restore_git_checkpoint,
     run_git_sync,
     search_workspace_files,
 )
@@ -201,6 +203,10 @@ from backend.shared.models import (
     EngineKind,
     EngineRuntimeConfig,
     GitActionResponse,
+    GitCheckpointCreateRequest,
+    GitCheckpointCreateResponse,
+    GitCheckpointRestoreRequest,
+    GitCheckpointRestoreResponse,
     GitCommitDetailResponse,
     GitCommitRequest,
     GitDiffResponse,
@@ -1383,6 +1389,24 @@ async def post_workspace_git_sync(req: GitSyncRequest) -> GitActionResponse:
     _require_tools_enabled()
     require_workspace_acl(req.subpath, "read-write")
     return await asyncio.to_thread(run_git_sync, WORKSPACE_ROOT, req.subpath, req.action)
+
+
+@app.post("/workspace/git/checkpoint/create", response_model=GitCheckpointCreateResponse)
+async def post_workspace_git_checkpoint_create(
+    req: GitCheckpointCreateRequest,
+) -> GitCheckpointCreateResponse:
+    _require_tools_enabled()
+    require_workspace_acl(req.subpath, "read-only")
+    return await asyncio.to_thread(create_git_checkpoint, WORKSPACE_ROOT, req.subpath)
+
+
+@app.post("/workspace/git/checkpoint/restore", response_model=GitCheckpointRestoreResponse)
+async def post_workspace_git_checkpoint_restore(
+    req: GitCheckpointRestoreRequest,
+) -> GitCheckpointRestoreResponse:
+    _require_tools_enabled()
+    require_workspace_acl(req.subpath, "read-write")
+    return await asyncio.to_thread(restore_git_checkpoint, WORKSPACE_ROOT, req)
 
 
 @app.post("/workspace/worktree/create", response_model=WorktreeActionResponse)

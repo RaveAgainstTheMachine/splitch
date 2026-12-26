@@ -74,6 +74,7 @@ from backend.shared.models import (
     ConversationUpdate,
     ForkConversationRequest,
     ForkConversationResponse,
+    GitCheckpointRestoreResponse,
     RulesAuditSnapshot,
     ScopedExtensionsConfig,
     ScopeRule,
@@ -653,6 +654,63 @@ def build_chat_router(
             raise HTTPException(status_code=404, detail="Approval request expired or not found")
         fut.set_result(decision.approved)
         return {"ok": True, "approved": decision.approved}
+
+    @router.post(
+        "/conversations/{conv_id}/messages/{msg_id}/undo-turn",
+        response_model=GitCheckpointRestoreResponse,
+    )
+    async def undo_turn_checkpoint(
+        conv_id: str, msg_id: str, force: bool = False
+    ) -> GitCheckpointRestoreResponse:
+        conv = await asyncio.to_thread(store.get_conversation, conv_id)
+        if not conv:
+            raise HTTPException(status_code=404, detail="Conversation not found")
+        msg = await asyncio.to_thread(store.get_message, msg_id)
+        if not msg or msg.conversation_id != conv_id:
+            raise HTTPException(status_code=404, detail="Message not found in conversation")
+        meta = dict(msg.meta or {})
+        ckpt = meta.get("turn_checkpoint")
+        if not isinstance(ckpt, dict) or not ckpt.get("touched_files"):
+            raise HTTPException(status_code=400, detail="Message has no undoable turn checkpoint")
+        if ckpt.get("undone"):
+            raise HTTPException(status_code=409, detail="Turn checkpoint was already undone")
+
+        target_node = resolve_exec_node(cluster, str(ckpt.get("node_id") or conv.exec_node))
+        if not target_node or not target_node.online:
+            raise HTTPException(status_code=503, detail="Workspace node is offline")
+
+        payload = {
+            "subpath": str(ckpt.get("workspace_subpath", conv.workspace_subpath)),
+            "head_sha": str(ckpt.get("head_sha") or ""),
+            "stash_sha": str(ckpt.get("stash_sha") or ""),
+            "touched_files": list(ckpt.get("touched_files") or []),
+            "existing_untracked": list(ckpt.get("existing_untracked") or []),
+            "force": force,
+        }
+        try:
+            async with cluster.agent_http(timeout=15.0) as client:
+                r = await client.post(
+                    f"{target_node.agent_url}/workspace/git/checkpoint/restore",
+                    json=payload,
+                    timeout=15.0,
+                )
+        except httpx.HTTPError as exc:
+            raise HTTPException(status_code=502, detail=f"Agent restore failed: {exc}") from exc
+
+        if r.status_code >= 400:
+            try:
+                detail = r.json().get("detail", r.text[:300])
+            except ValueError:
+                detail = r.text[:300]
+            raise HTTPException(status_code=r.status_code, detail=detail)
+
+        res = GitCheckpointRestoreResponse.model_validate(r.json())
+        new_ckpt = dict(ckpt)
+        new_ckpt["undone"] = True
+        new_ckpt["backup_stash_sha"] = res.backup_stash_sha
+        meta["turn_checkpoint"] = new_ckpt
+        await asyncio.to_thread(store.update_message_meta, msg_id, meta)
+        return res
 
     @router.post("/conversations/{conv_id}/compact", response_model=CompactResponse)
     async def compact_conversation(conv_id: str, keep_recent: int = 4) -> CompactResponse:

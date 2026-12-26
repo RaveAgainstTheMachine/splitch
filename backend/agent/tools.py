@@ -271,6 +271,251 @@ def _is_sensitive_read_path(target: Path, ws_root: Path) -> bool:
     return ".aws" in rel_parts and "credentials" in rel_parts
 
 
+def _leading_indent(line: str) -> str:
+    idx = 0
+    while idx < len(line) and line[idx] in (" ", "\t"):
+        idx += 1
+    return line[:idx]
+
+
+def _find_nearest_lines_snippet(
+    file_lines: list[str], target_lines: list[str], *, line_offset: int = 1, max_lines: int = 10
+) -> str:
+    """Return up to `max_lines` numbered lines around the closest SequenceMatcher window."""
+    if not file_lines or not target_lines:
+        return ""
+    norm_target = "\n".join(ln.strip() for ln in target_lines)
+    win = max(1, min(len(target_lines), len(file_lines)))
+    best_ratio = 0.0
+    best_idx = 0
+    max_start = max(0, len(file_lines) - win)
+    # Cap scan steps on very large files so edit_file miss stays fast
+    step = 1 if max_start <= 800 else max(1, max_start // 400)
+    for i in range(0, max_start + 1, step):
+        cand = "\n".join(ln.strip() for ln in file_lines[i : i + win])
+        ratio = difflib.SequenceMatcher(None, norm_target, cand).ratio()
+        if ratio > best_ratio:
+            best_ratio = ratio
+            best_idx = i
+    if best_ratio < 0.35:
+        return ""
+    half_pad = max(0, (max_lines - win) // 2)
+    s_idx = max(0, best_idx - half_pad)
+    e_idx = min(len(file_lines), s_idx + max_lines)
+    if e_idx - s_idx < max_lines and s_idx > 0:
+        s_idx = max(0, e_idx - max_lines)
+    start_ln = line_offset + s_idx
+    end_ln = line_offset + e_idx - 1
+    body = "\n".join(
+        f"{line_offset + idx}: {file_lines[idx].rstrip(chr(10) + chr(13))}"
+        for idx in range(s_idx, e_idx)
+    )
+    pct = round(best_ratio * 100)
+    return f" Nearest lines (L{start_ln}-L{end_ln}, {pct}% match):\n{body}"
+
+
+def _reindent_replacement(
+    matched_lines: list[str], target_lines: list[str], replacement_lines: list[str]
+) -> list[str]:
+    """Adjust replacement block indentation by the base-indent delta between match and target."""
+    src_base = ""
+    for ln in target_lines:
+        if ln.strip():
+            src_base = _leading_indent(ln)
+            break
+    dst_base = ""
+    for ln in matched_lines:
+        if ln.strip():
+            dst_base = _leading_indent(ln)
+            break
+    if src_base == dst_base:
+        return replacement_lines
+    out: list[str] = []
+    for ln in replacement_lines:
+        if not ln.strip():
+            out.append(ln)
+            continue
+        if src_base and ln.startswith(src_base):
+            out.append(dst_base + ln[len(src_base) :])
+        elif not src_base:
+            out.append(dst_base + ln)
+        else:
+            out.append(dst_base + ln.lstrip(" \t"))
+    return out
+
+
+def _apply_resilient_edit(
+    old_text: str,
+    target_str: str,
+    replacement_str: str,
+    *,
+    start_line: int | None = None,
+    end_line: int | None = None,
+    replace_all: bool = False,
+) -> tuple[bool, str, str, str]:
+    """
+    Multi-pass resilient file edit:
+      1. `exact`: exact substring match (optional line window)
+      2. `rstrip`: line-by-line match ignoring trailing spaces/tabs/CR (preserves file EOL)
+      3. `indent_flex`: line-by-line match ignoring leading/trailing whitespace with re-indent
+    Returns `(ok, new_text, match_mode, message)`.
+    """
+    if not target_str:
+        return False, old_text, "none", "Missing 'target' argument."
+
+    orig_lines = old_text.splitlines(keepends=True)
+    total_lines = len(orig_lines)
+    if start_line is not None or end_line is not None:
+        s_ln = max(1, int(start_line or 1))
+        e_ln = min(total_lines, int(end_line or total_lines))
+        if s_ln > e_ln or s_ln > total_lines:
+            return (
+                False,
+                old_text,
+                "none",
+                f"Invalid line range L{s_ln}-L{e_ln} (file has {total_lines} lines).",
+            )
+        prefix_text = "".join(orig_lines[: s_ln - 1])
+        window_lines = orig_lines[s_ln - 1 : e_ln]
+        suffix_text = "".join(orig_lines[e_ln:])
+        line_offset = s_ln
+    else:
+        prefix_text = ""
+        window_lines = orig_lines
+        suffix_text = ""
+        line_offset = 1
+
+    window_text = "".join(window_lines)
+    eol = "\r\n" if "\r\n" in window_text else ("\r\n" if "\r\n" in old_text else "\n")
+
+    # Pass 1: exact substring match
+    exact_count = window_text.count(target_str)
+    if exact_count > 1 and not replace_all:
+        hit_lines: list[int] = []
+        pos = 0
+        while True:
+            idx = window_text.find(target_str, pos)
+            if idx < 0:
+                break
+            hit_lines.append(line_offset + window_text.count("\n", 0, idx))
+            pos = idx + max(1, len(target_str))
+        return (
+            False,
+            old_text,
+            "exact",
+            (
+                f"Ambiguous match: target appears {exact_count} times at lines {hit_lines}. "
+                "Pass start_line/end_line or replace_all=true."
+            ),
+        )
+    if exact_count >= 1:
+        replaced = (
+            window_text.replace(target_str, replacement_str)
+            if replace_all
+            else window_text.replace(target_str, replacement_str, 1)
+        )
+        return True, prefix_text + replaced + suffix_text, "exact", f"Replaced {exact_count} occurrence(s) (exact)."
+
+    target_lines_no_eol = target_str.splitlines()
+    if not target_lines_no_eol:
+        return False, old_text, "none", "Target string is empty."
+    repl_lines_no_eol = replacement_str.splitlines()
+    repl_had_trailing_nl = replacement_str.endswith(("\n", "\r\n"))
+    win_no_eol = [ln.rstrip("\r\n") for ln in window_lines]
+    t_len = len(target_lines_no_eol)
+
+    def _build_replaced(match_starts: list[int], *, reindent: bool) -> str:
+        out_parts: list[str] = []
+        cursor = 0
+        for st in match_starts:
+            out_parts.extend(window_lines[cursor:st])
+            matched_block = win_no_eol[st : st + t_len]
+            last_orig = window_lines[st + t_len - 1]
+            block_had_nl = last_orig.endswith(("\n", "\r\n"))
+            r_lines = (
+                _reindent_replacement(matched_block, target_lines_no_eol, repl_lines_no_eol)
+                if reindent
+                else repl_lines_no_eol
+            )
+            if r_lines:
+                block_text = eol.join(r_lines)
+                if block_had_nl or repl_had_trailing_nl:
+                    block_text += eol
+                out_parts.append(block_text)
+            cursor = st + t_len
+        out_parts.extend(window_lines[cursor:])
+        return "".join(out_parts)
+
+    def _find_non_overlapping(norm_fn) -> list[int]:
+        if t_len > len(win_no_eol):
+            return []
+        t_norm = [norm_fn(ln) for ln in target_lines_no_eol]
+        hits: list[int] = []
+        i = 0
+        while i <= len(win_no_eol) - t_len:
+            if [norm_fn(win_no_eol[i + j]) for j in range(t_len)] == t_norm:
+                hits.append(i)
+                i += t_len
+            else:
+                i += 1
+        return hits
+
+    # Pass 2: trailing-whitespace / CRLF tolerant
+    rstrip_hits = _find_non_overlapping(lambda s: s.rstrip(" \t\r"))
+    if len(rstrip_hits) > 1 and not replace_all:
+        hit_lines = [line_offset + idx for idx in rstrip_hits]
+        return (
+            False,
+            old_text,
+            "rstrip",
+            (
+                f"Ambiguous match (rstrip): target appears {len(rstrip_hits)} times at lines {hit_lines}. "
+                "Pass start_line/end_line or replace_all=true."
+            ),
+        )
+    if len(rstrip_hits) >= 1:
+        replaced = _build_replaced(rstrip_hits if replace_all else rstrip_hits[:1], reindent=False)
+        return (
+            True,
+            prefix_text + replaced + suffix_text,
+            "rstrip",
+            f"Replaced {len(rstrip_hits) if replace_all else 1} occurrence(s) (rstrip).",
+        )
+
+    # Pass 3: indentation-flexible (for multi-line or distinctive >=12-char blocks)
+    if t_len >= 2 or len(target_str.strip()) >= 12:
+        indent_hits = _find_non_overlapping(lambda s: s.strip())
+        if len(indent_hits) > 1 and not replace_all:
+            hit_lines = [line_offset + idx for idx in indent_hits]
+            return (
+                False,
+                old_text,
+                "indent_flex",
+                (
+                    f"Ambiguous match (indent_flex): target appears {len(indent_hits)} times at lines {hit_lines}. "
+                    "Pass start_line/end_line or replace_all=true."
+                ),
+            )
+        if len(indent_hits) >= 1:
+            replaced = _build_replaced(
+                indent_hits if replace_all else indent_hits[:1], reindent=True
+            )
+            return (
+                True,
+                prefix_text + replaced + suffix_text,
+                "indent_flex",
+                f"Replaced {len(indent_hits) if replace_all else 1} occurrence(s) (indent_flex).",
+            )
+
+    hint = _find_nearest_lines_snippet(window_lines, target_lines_no_eol, line_offset=line_offset)
+    return (
+        False,
+        old_text,
+        "none",
+        f"Target string not found. Read the file first to verify exact lines.{hint}",
+    )
+
+
 def exec_fs_tool(req: ToolExecRequest, workspace_root: str) -> ToolExecResponse:
     ws_root, _ = resolve_workspace_path(workspace_root, req.workspace_subpath)
     args = req.arguments
@@ -371,13 +616,24 @@ def exec_fs_tool(req: ToolExecRequest, workspace_root: str) -> ToolExecResponse:
         if not target.is_file():
             return ToolExecResponse(ok=False, output=f"File not found: {rel}")
         old_text = target.read_text(encoding="utf-8", errors="replace")
-        if target_str not in old_text:
+        raw_sl = args.get("start_line")
+        raw_el = args.get("end_line")
+        start_line = int(raw_sl) if raw_sl is not None else None
+        end_line = int(raw_el) if raw_el is not None else None
+        replace_all = bool(args.get("replace_all", False))
+        ok_edit, new_text, match_mode, edit_msg = _apply_resilient_edit(
+            old_text,
+            target_str,
+            replacement_str,
+            start_line=start_line,
+            end_line=end_line,
+            replace_all=replace_all,
+        )
+        if not ok_edit:
             return ToolExecResponse(
                 ok=False,
-                output=f"Target string not found in {rel}. Read the file first to verify exact lines.",
+                output=f"{rel}: {edit_msg}",
             )
-        count = old_text.count(target_str)
-        new_text = old_text.replace(target_str, replacement_str)
         target.write_text(new_text, encoding="utf-8")
         diff_lines = list(
             difflib.unified_diff(
@@ -396,7 +652,7 @@ def exec_fs_tool(req: ToolExecRequest, workspace_root: str) -> ToolExecResponse:
             ver_note = f"\n[post-edit verification ({ver['checker']}): {mark} {ver['output']}]"
         return ToolExecResponse(
             ok=True,
-            output=f"Replaced {count} occurrence(s) in {rel}{ver_note}",
+            output=f"{edit_msg} in {rel} [match={match_mode}]{ver_note}",
             diff=diff_str,
             verification=ver,
         )

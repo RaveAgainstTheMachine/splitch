@@ -3,6 +3,27 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.73.0] - 2026-12-26
+
+### Harness Resilience Sprint: Multi-Pass `edit_file`, Tool-Arg JSON Repair, Parallel Read Fan-Out, Output Decay, Undo Turn & Walkthroughs
+- **HR-1 — Resilient Multi-Pass `edit_file` (`backend/agent/tools.py`, `backend/router/chat_tool_schemas.py`, `tests/test_harness_resilience.py`):**
+  - Added `_apply_resilient_edit()` with `exact`, trailing-whitespace/CRLF (`rstrip`, preserving original EOL), and indentation-flexible (`indent_flex`, re-indenting replacement lines) passes, plus optional `start_line`, `end_line`, and `replace_all` arguments.
+  - Rejects ambiguous multi-match edits unless `replace_all=True`, and returns up to 10 numbered nearest lines (`difflib.SequenceMatcher` >= 0.35) on miss so local models self-correct in 1 round.
+- **HR-2 — Deterministic Tool-Argument JSON Repair (`backend/shared/tool_arg_repair.py`, `backend/router/chat_stream_runner.py`, `tests/test_harness_resilience.py`):**
+  - Added `parse_and_repair_tool_args()` to repair markdown fences, trailing commas, raw control characters inside strings, truncated closing delimiters (up to 4), and single-quoted Python dict literals, with lightweight schema type coercion (`integer`, `number`, `boolean`).
+  - Fails closed with `ok=False` and expected property hints when unrepairable instead of silently executing tools with `{}`.
+- **HR-3 — Parallel Read-Only Tool Fan-Out (`backend/router/chat_stream_runner.py`, `tests/test_harness_resilience.py`):**
+  - Partitioned each round into concurrent read-only batches (`PARALLEL_READONLY_TOOLS`, bounded `asyncio.Semaphore(6)`) and sequential barriers for mutating, approval-gated (including tainted `web_search`), or external MCP calls while preserving exact SSE/DB/message ordering.
+  - Invalidates prior `read_file` loop-guard signatures for a path whenever `write_file`/`edit_file` mutates it in the same turn so `[read, edit, read]` barriers execute cleanly.
+- **HR-4 — Mid-Loop Rolling Tool-Output Decay (`backend/shared/log_compressor.py`, `backend/router/chat_stream_runner.py`, `tests/test_harness_resilience.py`):**
+  - Added `decay_stale_tool_outputs()` to compact verbose tool outputs (>1,500 chars) from rounds older than the last 2 tool-bearing assistant rounds once in-flight tool chars exceed 24,000, archiving raw text in `RawOutputStore` without mutating SQLite history or in-place lists.
+- **HR-5 — Per-Turn Ephemeral Git Checkpoints & 1-Click Undo Turn (`backend/agent/workspace_git.py`, `backend/agent/main.py`, `backend/router/chat_api.py`, `backend/router/chat_store.py`, `backend/shared/models/platform.py`, `dashboard/src/types.ts`, `dashboard/src/components/chat/ChatMessageList.tsx`, `dashboard/src/components/ChatTab.tsx`, `tests/test_harness_resilience.py`, `tests/test_ui_e2e.py`):**
+  - Added non-destructive `POST /workspace/git/checkpoint/create` (`git stash create`) and scoped `POST /workspace/git/checkpoint/restore` (never calls `git reset --hard` or `git clean -fd`; saves safety `backup_stash_sha`; rejects moved `HEAD` with HTTP `409` unless `force=true`; blocks traversal/`.git` with HTTP `403`).
+  - Added router `POST /api/chat/conversations/{conv_id}/messages/{msg_id}/undo-turn` (rejecting double-undo with HTTP `409`) and `Undo Turn` / `Undone` UI controls verified end-to-end in headless Chromium.
+- **HR-6 — State-Triggered Post-Task Walkthroughs (`backend/shared/models/chat.py`, `backend/router/chat_store.py`, `backend/router/chat_builtin_tools.py`, `dashboard/src/types.ts`, `tests/test_harness_resilience.py`):**
+  - Added `"walkthrough"` to `ArtifactKind` across Pydantic, `ChatStore`, `ARTIFACT_TOOLS_SCHEMA`, and TypeScript.
+  - Emits zero-Zone-A-cost `walkthrough_recommended: true` inside `update_steps` when all steps reach terminal state after file edits, and automatically appends a deterministic `## Harness Verification Receipt` footer to `write_artifact(kind="walkthrough")`.
+
 ## [0.72.9] - 2026-12-26
 
 ### R2 Correctness & Reliability Hardening: Streaming KV, Multi-Turn Vision Relay, Second Opinion GPU Leases, Colibri Gaming-Mode & FastAPI Matrix

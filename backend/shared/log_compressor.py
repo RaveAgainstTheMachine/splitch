@@ -14,6 +14,7 @@ import re
 import uuid
 from collections import OrderedDict
 from dataclasses import dataclass
+from typing import Any
 
 _PROTECTED_LINE_RE = re.compile(
     r"(?:"
@@ -214,3 +215,77 @@ def truncate_structured_output(
         dropped_lines=dropped_lines,
         kept_error_lines=0,
     )
+
+
+_EXISTING_RAW_ID_RE = re.compile(r"raw_id=([0-9a-fA-F]{6,16})")
+
+
+def decay_stale_tool_outputs(
+    messages: list[dict[str, Any]],
+    *,
+    keep_recent_rounds: int = 2,
+    trigger_total_chars: int = 24_000,
+    per_msg_threshold: int = 1_500,
+    store: RawOutputStore | None = default_raw_output_store,
+) -> tuple[list[dict[str, Any]], int]:
+    """
+    Compact verbose `role == "tool"` messages from rounds older than the last
+    `keep_recent_rounds` tool-bearing assistant messages once total in-flight tool
+    chars exceed `trigger_total_chars`. Never mutates `messages` in place.
+    """
+    tool_indices = [
+        idx
+        for idx, m in enumerate(messages)
+        if m.get("role") == "tool" and isinstance(m.get("content"), str)
+    ]
+    total_tool_chars = sum(len(messages[idx]["content"]) for idx in tool_indices)
+    if total_tool_chars <= trigger_total_chars:
+        return messages, 0
+
+    round_asst_indices = [
+        idx
+        for idx, m in enumerate(messages)
+        if m.get("role") == "assistant" and bool(m.get("tool_calls"))
+    ]
+    if len(round_asst_indices) <= keep_recent_rounds:
+        return messages, 0
+
+    cutoff_idx = round_asst_indices[-keep_recent_rounds] if keep_recent_rounds > 0 else len(messages)
+    out = list(messages)
+    decayed_count = 0
+
+    for idx in tool_indices:
+        if idx >= cutoff_idx:
+            continue
+        msg = messages[idx]
+        content: str = msg["content"]
+        if len(content) <= per_msg_threshold:
+            continue
+        existing_match = _EXISTING_RAW_ID_RE.search(content)
+        if existing_match:
+            raw_id = existing_match.group(1)
+        elif store is not None:
+            raw_id = store.put(content)
+        else:
+            raw_id = ""
+        non_empty = [ln for ln in content.splitlines() if ln.strip()]
+        head = non_empty[:3]
+        tail = non_empty[-2:] if len(non_empty) > 3 else []
+        preview_parts = list(head)
+        if tail:
+            preview_parts.append("...")
+            preview_parts.extend(tail)
+        preview = "\n".join(preview_parts)
+        omitted = max(0, len(content) - len(preview))
+        raw_note = f"; raw_id={raw_id}" if raw_id else ""
+        decayed_text = (
+            f"{preview}\n"
+            f"[decayed: {omitted} chars omitted from earlier round{raw_note}; "
+            f"call read_file/grep_search again if exact lines needed]"
+        )
+        new_msg = dict(msg)
+        new_msg["content"] = decayed_text
+        out[idx] = new_msg
+        decayed_count += 1
+
+    return out, decayed_count

@@ -1168,7 +1168,7 @@ class ChatStore:
     @staticmethod
     def _row_to_artifact(row: sqlite3.Row) -> ArtifactRecord:
         raw_kind = str(row["kind"] or "report")
-        valid_kinds = ("plan", "report", "diagram", "html", "code")
+        valid_kinds = ("plan", "report", "diagram", "html", "code", "walkthrough")
         kind: ArtifactKind = raw_kind if raw_kind in valid_kinds else "report"  # type: ignore[assignment]
         raw_status = str(row["status"] or "draft")
         valid_statuses = ("draft", "awaiting_approval", "approved", "superseded")
@@ -1214,7 +1214,11 @@ class ChatStore:
         now = time.time()
         clean_slug = (slug or "artifact.md").strip()[:120] or "artifact.md"
         clean_title = (title or clean_slug).strip()[:160] or clean_slug
-        valid_kind = kind if kind in ("plan", "report", "diagram", "html", "code") else "report"
+        valid_kind = (
+            kind
+            if kind in ("plan", "report", "diagram", "html", "code", "walkthrough")
+            else "report"
+        )
         valid_status = (
             status
             if status in ("draft", "awaiting_approval", "approved", "superseded")
@@ -1388,6 +1392,28 @@ class ChatStore:
             )
         return steps
 
+    def get_message(self, message_id: str) -> ChatMessageRecord | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM messages WHERE id = ?", (message_id,)
+            ).fetchone()
+            return self._row_to_msg(row) if row else None
+
+    def update_message_meta(
+        self, message_id: str, meta: dict[str, Any]
+    ) -> ChatMessageRecord | None:
+        with self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE messages SET meta_json = ? WHERE id = ?",
+                (json.dumps(meta), message_id),
+            )
+            if cur.rowcount == 0:
+                return None
+            row = conn.execute(
+                "SELECT * FROM messages WHERE id = ?", (message_id,)
+            ).fetchone()
+            return self._row_to_msg(row) if row else None
+
 
 ARTIFACT_TOOLS_SCHEMA: list[dict[str, Any]] = [
     {
@@ -1408,7 +1434,7 @@ ARTIFACT_TOOLS_SCHEMA: list[dict[str, Any]] = [
                     "title": {"type": "string", "description": "Human-readable artifact title."},
                     "kind": {
                         "type": "string",
-                        "enum": ["plan", "report", "diagram", "html", "code"],
+                        "enum": ["plan", "report", "diagram", "html", "code", "walkthrough"],
                         "default": "report",
                     },
                     "content": {"type": "string", "description": "Full artifact content (Markdown/Mermaid/HTML/code)."},

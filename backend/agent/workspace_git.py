@@ -13,6 +13,7 @@ import contextlib
 import os
 import re
 import subprocess
+import time
 from pathlib import Path
 
 from fastapi import HTTPException
@@ -20,6 +21,9 @@ from fastapi import HTTPException
 from backend.agent.tools import IGNORED_DIRS, resolve_workspace_path
 from backend.shared.models import (
     GitActionResponse,
+    GitCheckpointCreateResponse,
+    GitCheckpointRestoreRequest,
+    GitCheckpointRestoreResponse,
     GitCommitDetailResponse,
     GitDiffResponse,
     GitFileChange,
@@ -780,3 +784,116 @@ def run_git_sync(
     if rc != 0:
         return GitActionResponse(ok=False, output=combined, error=err.strip() or out.strip() or f"git {action} failed")
     return GitActionResponse(ok=True, output=combined or f"git {action} completed")
+
+
+def _validate_checkpoint_rel_path(workspace_root: str, subpath: str, rel_path: str) -> tuple[Path, Path, str]:
+    clean = (rel_path or "").replace("\\", "/").strip()
+    if not clean or clean.startswith("/") or clean == ".":
+        raise HTTPException(status_code=403, detail=f"Invalid checkpoint file path: {rel_path}")
+    ws_root, target = resolve_workspace_path(workspace_root, subpath, clean)
+    try:
+        rel_parts = target.resolve().relative_to(ws_root.resolve()).parts
+    except ValueError as exc:
+        raise HTTPException(status_code=403, detail=f"Path traversal blocked: {rel_path}") from exc
+    if any(p == ".git" for p in rel_parts):
+        raise HTTPException(status_code=403, detail=f"Refusing to touch protected .git path: {rel_path}")
+    return ws_root, target, "/".join(rel_parts)
+
+
+def create_git_checkpoint(workspace_root: str, subpath: str = "") -> GitCheckpointCreateResponse:
+    """Create an ephemeral `git stash create` checkpoint without altering working tree or stash list."""
+    ws_root, _ = resolve_workspace_path(workspace_root, subpath, ".")
+    rc_top, top_out, _ = _run_git(ws_root, ["rev-parse", "--is-inside-work-tree"])
+    if rc_top != 0 or top_out.strip() != "true":
+        return GitCheckpointCreateResponse(
+            ok=True,
+            is_git_repo=False,
+            message="Not a git repository",
+        )
+    rc_head, head_out, head_err = _run_git(ws_root, ["rev-parse", "HEAD"])
+    if rc_head != 0:
+        return GitCheckpointCreateResponse(
+            ok=False,
+            is_git_repo=True,
+            message=head_err.strip() or "Could not resolve HEAD",
+        )
+    head_sha = head_out.strip()
+    rc_untr, untr_out, _ = _run_git(ws_root, ["ls-files", "--others", "--exclude-standard"])
+    existing_untracked = (
+        [ln.strip().replace("\\", "/") for ln in untr_out.splitlines() if ln.strip()]
+        if rc_untr == 0
+        else []
+    )
+    rc_stash, stash_out, _ = _run_git(ws_root, ["stash", "create", "splitch-turn-checkpoint"])
+    stash_sha = stash_out.strip() if rc_stash == 0 else ""
+    return GitCheckpointCreateResponse(
+        ok=True,
+        is_git_repo=True,
+        head_sha=head_sha,
+        stash_sha=stash_sha,
+        clean=(not bool(stash_sha)),
+        existing_untracked=existing_untracked,
+        created_at=time.time(),
+        message="Checkpoint created" if stash_sha else "Clean tree checkpoint recorded",
+    )
+
+
+def restore_git_checkpoint(
+    workspace_root: str, req: GitCheckpointRestoreRequest
+) -> GitCheckpointRestoreResponse:
+    """Safely restore only `req.touched_files` to a prior checkpoint (no `reset --hard` or `clean -fd`)."""
+    ws_root, _ = resolve_workspace_path(workspace_root, req.subpath, ".")
+    validated: list[tuple[Path, str]] = []
+    for raw_p in req.touched_files:
+        _root, target, rel_norm = _validate_checkpoint_rel_path(workspace_root, req.subpath, raw_p)
+        validated.append((target, rel_norm))
+
+    rc_top, top_out, _ = _run_git(ws_root, ["rev-parse", "--is-inside-work-tree"])
+    if rc_top != 0 or top_out.strip() != "true":
+        raise HTTPException(status_code=400, detail="Not a git repository")
+
+    rc_head, cur_head_out, _ = _run_git(ws_root, ["rev-parse", "HEAD"])
+    cur_head = cur_head_out.strip() if rc_head == 0 else ""
+    if req.head_sha and cur_head and cur_head != req.head_sha and not req.force:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"HEAD moved since checkpoint ({req.head_sha[:8]} -> {cur_head[:8]}). "
+                "Pass force=true to restore touched files anyway."
+            ),
+        )
+
+    # Safety backup before mutating any file on disk
+    rc_bak, bak_out, _ = _run_git(ws_root, ["stash", "create", "splitch-undo-backup"])
+    backup_stash_sha = bak_out.strip() if rc_bak == 0 else ""
+
+    base_ref = (req.stash_sha or req.head_sha).strip()
+    if not base_ref or not re.fullmatch(r"[0-9a-fA-F]{7,40}", base_ref):
+        raise HTTPException(status_code=400, detail="Invalid checkpoint ref")
+
+    pre_untracked = {p.replace("\\", "/").strip() for p in req.existing_untracked if p.strip()}
+    restored_files: list[str] = []
+    removed_files: list[str] = []
+
+    for target, rel_norm in validated:
+        # Check whether the path existed in the checkpoint tree
+        rc_ex, _, _ = _run_git(ws_root, ["cat-file", "-e", f"{base_ref}:{rel_norm}"])
+        if rc_ex == 0:
+            rc_co, _, co_err = _run_git(ws_root, ["checkout", base_ref, "--", rel_norm])
+            if rc_co != 0:
+                raise HTTPException(
+                    status_code=500,
+                    detail=f"Failed to restore {rel_norm}: {co_err.strip()}",
+                )
+            restored_files.append(rel_norm)
+        elif rel_norm not in pre_untracked and target.is_file():
+            target.unlink(missing_ok=True)
+            removed_files.append(rel_norm)
+
+    return GitCheckpointRestoreResponse(
+        ok=True,
+        restored_files=restored_files,
+        removed_files=removed_files,
+        backup_stash_sha=backup_stash_sha,
+        message=f"Restored {len(restored_files)} file(s), removed {len(removed_files)} new file(s).",
+    )

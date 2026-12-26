@@ -1063,7 +1063,7 @@ wheels = [
 
 [[package]]
 name = "splitch"
-version = "0.72.9"
+version = "0.73.0"
 source = { editable = "." }
 dependencies = [
     { name = "cryptography" },

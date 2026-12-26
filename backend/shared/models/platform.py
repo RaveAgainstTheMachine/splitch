@@ -667,6 +667,38 @@ class GitCommitDetailResponse(BaseModel):
     truncated: bool = False
 
 
+class GitCheckpointCreateRequest(BaseModel):
+    subpath: str = ""
+
+
+class GitCheckpointCreateResponse(BaseModel):
+    ok: bool
+    is_git_repo: bool
+    head_sha: str = ""
+    stash_sha: str = ""
+    clean: bool = True
+    existing_untracked: list[str] = Field(default_factory=list)
+    created_at: float = 0.0
+    message: str = ""
+
+
+class GitCheckpointRestoreRequest(BaseModel):
+    subpath: str = ""
+    head_sha: str = ""
+    stash_sha: str = ""
+    touched_files: list[str] = Field(default_factory=list)
+    existing_untracked: list[str] = Field(default_factory=list)
+    force: bool = False
+
+
+class GitCheckpointRestoreResponse(BaseModel):
+    ok: bool
+    restored_files: list[str] = Field(default_factory=list)
+    removed_files: list[str] = Field(default_factory=list)
+    backup_stash_sha: str = ""
+    message: str = ""
+
+
 class JoinClusterRequest(BaseModel):
     router_url: str
     join_token: str = ""

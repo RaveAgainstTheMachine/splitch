@@ -62,6 +62,7 @@ from backend.router.telemetry import ClusterState
 from backend.router.vision_relay import run_vision_relay
 from backend.shared.log_compressor import (
     compress_tool_output,
+    decay_stale_tool_outputs,
     truncate_structured_output,
 )
 from backend.shared.models import (
@@ -72,6 +73,22 @@ from backend.shared.models import (
     TraceEntry,
 )
 from backend.shared.tasks import spawn_bg
+from backend.shared.tool_arg_repair import parse_and_repair_tool_args
+
+PARALLEL_READONLY_TOOLS = frozenset(
+    {
+        "list_dir",
+        "read_file",
+        "grep_search",
+        "memory_search",
+        "vault_search",
+        "vault_read",
+        "web_search",
+        "list_agents",
+    }
+)
+_MUTATING_WORKSPACE_TOOL_NAMES = frozenset({"write_file", "edit_file", "run_command"})
+_PARALLEL_TOOL_CONCURRENCY = 6
 
 
 def _select_kv_slot(
@@ -233,6 +250,45 @@ async def stream_chat_events(
             user_mentioned_urls.update(_extract_user_urls(_m["content"]))
     blocked_count = 0
     verified_edits = 0
+    turn_checkpoint: dict[str, Any] | None = None
+    turn_checkpoint_attempted = False
+    turn_mutated_files: list[str] = []
+    turn_verifications: list[dict[str, Any]] = []
+    walkthrough_written = False
+    tool_schema_by_name: dict[str, dict[str, Any]] = {
+        str(s.get("function", {}).get("name") or ""): s
+        for s in (tools_payload or [])
+        if isinstance(s, dict) and isinstance(s.get("function"), dict)
+    }
+
+    async def _ensure_turn_checkpoint() -> None:
+        nonlocal turn_checkpoint, turn_checkpoint_attempted
+        if turn_checkpoint_attempted:
+            return
+        turn_checkpoint_attempted = True
+        ckpt_node = resolve_exec_node(cluster, active_conv.exec_node)
+        if ckpt_node is None or not ckpt_node.online:
+            return
+        with contextlib.suppress(httpx.HTTPError, OSError, ValueError):
+            async with cluster.agent_http(timeout=5.0) as http:
+                r = await http.post(
+                    f"{ckpt_node.agent_url}/workspace/git/checkpoint/create",
+                    json={"subpath": active_conv.workspace_subpath},
+                    timeout=5.0,
+                )
+            if r.status_code == 200:
+                body = r.json()
+                if body.get("ok") and body.get("is_git_repo") and body.get("head_sha"):
+                    turn_checkpoint = {
+                        "node_id": ckpt_node.node_id,
+                        "workspace_subpath": active_conv.workspace_subpath,
+                        "head_sha": body["head_sha"],
+                        "stash_sha": body.get("stash_sha") or "",
+                        "existing_untracked": list(body.get("existing_untracked") or []),
+                        "created_at": body.get("created_at") or time.time(),
+                        "touched_files": [],
+                        "undone": False,
+                    }
 
     try:
         for _round in range(max_rounds):
@@ -265,11 +321,14 @@ async def stream_chat_events(
             if req.enable_thinking is not None:
                 req_body["chat_template_kwargs"] = {"enable_thinking": req.enable_thinking}
             round_messages = openai_msgs
+            if _round >= 1:
+                round_messages, _decayed_n = decay_stale_tool_outputs(round_messages)
+                req_body["messages"] = round_messages
             if tools_payload and not disable_tools_next_round:
                 req_body["tools"] = tools_payload
             elif disable_tools_next_round:
                 round_messages = [
-                    *openai_msgs,
+                    *round_messages,
                     {
                         "role": "system",
                         "content": (
@@ -766,6 +825,11 @@ async def stream_chat_events(
                     "verified_edits": verified_edits,
                 }
             ).model_dump()
+            if not assembled_tools and turn_checkpoint is not None and turn_mutated_files:
+                assistant_meta["turn_checkpoint"] = {
+                    **turn_checkpoint,
+                    "touched_files": list(turn_mutated_files),
+                }
             raw_kv_min = os.environ.get("SPLITCH_KV_SAVE_MIN_TOKENS", "1024").strip()
             try:
                 kv_save_min_tokens = max(128, int(raw_kv_min or "1024"))
@@ -890,160 +954,33 @@ async def stream_chat_events(
 
             round_hit_loop_guard = False
             pause_after_round = False
-            for tc in assembled_tools:
-                t_id = tc["id"]
-                t_name = tc["function"]["name"]
-                raw_args = tc["function"]["arguments"]
-                try:
-                    parsed_args = json.loads(raw_args) if raw_args else {}
-                except ValueError:
-                    parsed_args = {}
 
-                yield _sse("tool_call", {"id": t_id, "name": t_name, "arguments": parsed_args})
-
-                sig_key = f"{t_name}:{json.dumps(parsed_args, sort_keys=True, ensure_ascii=False)}"
-                call_count = seen_tool_calls.get(sig_key, 0) + 1
-                seen_tool_calls[sig_key] = call_count
-                if call_count >= 2:
-                    round_hit_loop_guard = True
-                    tool_msg = ChatMessageRecord(
-                        id=uuid.uuid4().hex[:12],
-                        conversation_id=conv_id,
-                        role="tool",
-                        content=(
-                            f"[LOOP GUARD] Identical tool call '{t_name}' with the same "
-                            "arguments already ran in this turn. Do NOT repeat it; pivot "
-                            "to a different approach or summarize your findings now."
-                        ),
-                        tool_call_id=t_id,
-                        tool_name=t_name,
-                        meta={"ok": False, "loop_guard": True},
-                        created_at=time.time(),
-                    )
-                    await asyncio.to_thread(store.add_message, tool_msg)
-                    openai_msgs.append(
-                        {
-                            "role": "tool",
-                            "tool_call_id": t_id,
-                            "name": t_name,
-                            "content": tool_msg.content,
-                        }
-                    )
-                    yield _sse(
-                        "tool_result",
-                        {
-                            "id": t_id,
-                            "name": t_name,
-                            "ok": False,
-                            "output": tool_msg.content,
-                        },
-                    )
-                    continue
-
-                is_external_mcp = False
-                external_mcp_target: str | None = None
-                if t_name.startswith("mcp__"):
-                    _m_parts = t_name.split("__", 2)
-                    _m_srv = mcp_map.get(_m_parts[1] if len(_m_parts) == 3 else "")
-                    if _m_srv and _m_srv.egress != "local":
-                        is_external_mcp = True
-                        external_mcp_target = _m_srv.egress_target or _m_srv.url or _m_srv.id
-
-                target_sandbox: str | None = None
-                target_node_label = conv.exec_node
-                if not is_external_mcp:
-                    preview_node = resolve_exec_node(cluster, active_conv.exec_node)
-                    if preview_node is not None:
-                        target_node_label = preview_node.node_id
-                        if t_name == "run_command":
-                            target_sandbox = (
-                                (preview_node.telemetry.cmd_sandbox or "unknown")
-                                if preview_node.telemetry
-                                else "unknown"
-                            )
-
-                has_local_file_reads = turn_read_local or _is_turn_tainted(openai_msgs)
-                if _is_tainting_tool(t_name):
-                    turn_read_local = True
-                needs_approval = not (
-                    active_conv.agent_mode == "plan"
-                    and t_name in APPROVAL_REQUIRED_TOOLS
-                ) and _requires_tool_approval(
-                    t_name,
-                    parsed_args,
-                    is_external_mcp=is_external_mcp,
-                    conv_auto_approve=conv.auto_approve,
-                    router_cfg=cluster.config.router,
-                    has_local_file_reads=has_local_file_reads,
-                    turn_tainted=has_local_file_reads,
-                    user_mentioned_urls=user_mentioned_urls,
-                    target_sandbox=target_sandbox,
-                )
-                approved = True
-                if needs_approval:
-                    approval_id = uuid.uuid4().hex[:10]
-                    fut: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
-                    pending_approvals[approval_id] = fut
-                    yield _sse(
-                        "approval_required",
-                        {
-                            "approval_id": approval_id,
-                            "tool_call_id": t_id,
-                            "name": t_name,
-                            "arguments": parsed_args,
-                            "exec_node": (
-                                f"EXTERNAL MCP ({external_mcp_target})"
-                                if is_external_mcp
-                                else target_node_label
-                            ),
-                            "sandbox": target_sandbox,
-                        },
-                    )
-                    try:
-                        approved = await asyncio.wait_for(fut, timeout=300.0)
-                    except TimeoutError:
-                        approved = False
-                    finally:
-                        pending_approvals.pop(approval_id, None)
-
-                tool_diff: str | None = None
-                outcome = ToolExecOutcome(active_swarm_run=active_swarm_run)
-                async for pkt in execute_chat_tool_call(
-                    t_name=t_name,
-                    parsed_args=parsed_args,
-                    approved=approved,
-                    conv_id=conv_id,
-                    conv=conv,
-                    active_conv=active_conv,
-                    cluster=cluster,
-                    store=store,
-                    mem_store=mem_store,
-                    swarm_mgr=swarm_mgr,
-                    media_service=media_service,
-                    data_dir=data_dir,
-                    skills_dir=skills_dir,
-                    eff_skills=eff_skills,
-                    mcp_map=mcp_map,
-                    mcp_tools_only=mcp_tools_only,
-                    exec_node=exec_node,
-                    drain_swarm=_drain_swarm,
-                    outcome=outcome,
-                ):
-                    yield pkt
-                active_swarm_run = outcome.active_swarm_run
-                if outcome.pause_after_round:
-                    pause_after_round = True
-                tool_ok = outcome.ok
-                tool_output = outcome.output
-                tool_diff = outcome.diff
-                tool_verification = outcome.verification
-                tool_sandbox = outcome.sandbox
-                tool_media_url = outcome.media_url
-                tool_media_kind = outcome.media_kind
-
+            async def _finalize_tool_result(
+                *,
+                t_id: str,
+                t_name: str,
+                parsed_args: dict[str, Any],
+                tool_ok: bool,
+                tool_output: str,
+                tool_diff: str | None,
+                tool_verification: dict[str, Any] | None,
+                tool_sandbox: str | None,
+                tool_media_url: str | None,
+                tool_media_kind: str | None,
+                extra_meta: dict[str, Any] | None = None,
+                _active_conv: ConversationSummary = active_conv,
+                _openai_msgs: list[dict[str, Any]] = openai_msgs,
+            ) -> list[bytes]:
+                nonlocal blocked_count, verified_edits
+                emitted: list[bytes] = []
                 if not tool_ok and any(
                     kw in tool_output.lower()
-                    for kw in ("denied by user", "disabled in plan mode", "refusing to", "redirect blocked")
+                    for kw in (
+                        "denied by user",
+                        "disabled in plan mode",
+                        "refusing to",
+                        "redirect blocked",
+                    )
                 ):
                     blocked_count += 1
                 if (
@@ -1052,15 +989,21 @@ async def stream_chat_events(
                     and tool_verification.get("ok")
                 ):
                     verified_edits += 1
+                if tool_ok and t_name in ("write_file", "edit_file"):
+                    rel_mut = str(parsed_args.get("path") or "").strip().replace("\\", "/")
+                    if rel_mut and rel_mut not in turn_mutated_files:
+                        turn_mutated_files.append(rel_mut)
+                    if isinstance(tool_verification, dict) and tool_verification.get("checked"):
+                        turn_verifications.append({"file": rel_mut, **tool_verification})
 
                 if (
                     tool_ok
                     and t_name in ("read_file", "edit_file", "write_file")
-                    and active_conv.memory_mode != "off"
+                    and _active_conv.memory_mode != "off"
                 ):
                     rel_path = str(parsed_args.get("path") or "").strip()
                     if rel_path:
-                        ws_key = norm_ws_key(active_conv.workspace_subpath)
+                        ws_key = norm_ws_key(_active_conv.workspace_subpath)
                         file_mems = await asyncio.to_thread(
                             mem_store.search_by_file_ref,
                             ["global", f"project:{ws_key}"],
@@ -1119,6 +1062,16 @@ async def stream_chat_events(
                         "kept_error_lines": comp.kept_error_lines,
                     }
 
+                meta_dict: dict[str, Any] = {
+                    "ok": tool_ok,
+                    **({"compression": comp_meta} if comp_meta else {}),
+                    **(extra_meta or {}),
+                    "diff": tool_diff,
+                    "verification": tool_verification,
+                    "sandbox": tool_sandbox,
+                    "media_url": tool_media_url,
+                    "media_kind": tool_media_kind,
+                }
                 tool_msg = ChatMessageRecord(
                     id=uuid.uuid4().hex[:12],
                     conversation_id=conv_id,
@@ -1126,19 +1079,11 @@ async def stream_chat_events(
                     content=tool_output,
                     tool_call_id=t_id,
                     tool_name=t_name,
-                    meta={
-                        "ok": tool_ok,
-                        **({"compression": comp_meta} if comp_meta else {}),
-                        "diff": tool_diff,
-                        "verification": tool_verification,
-                        "sandbox": tool_sandbox,
-                        "media_url": tool_media_url,
-                        "media_kind": tool_media_kind,
-                    },
+                    meta=meta_dict,
                     created_at=time.time(),
                 )
                 await asyncio.to_thread(store.add_message, tool_msg)
-                openai_msgs.append(
+                _openai_msgs.append(
                     {
                         "role": "tool",
                         "tool_call_id": t_id,
@@ -1146,20 +1091,339 @@ async def stream_chat_events(
                         "content": tool_output,
                     }
                 )
-                yield _sse(
-                    "tool_result",
-                    {
-                        "id": t_id,
-                        "name": t_name,
-                        "ok": tool_ok,
-                        "output": tool_output,
-                        "diff": tool_diff,
-                        "verification": tool_verification,
-                        "sandbox": tool_sandbox,
-                        "media_url": tool_media_url,
-                        "media_kind": tool_media_kind,
-                    },
+                emitted.append(
+                    _sse(
+                        "tool_result",
+                        {
+                            "id": t_id,
+                            "name": t_name,
+                            "ok": tool_ok,
+                            "output": tool_output,
+                            "diff": tool_diff,
+                            "verification": tool_verification,
+                            "sandbox": tool_sandbox,
+                            "media_url": tool_media_url,
+                            "media_kind": tool_media_kind,
+                        },
+                    )
                 )
+                return emitted
+
+            # Phase 1: HR-2 parse/repair + loop-guard + taint/approval classification
+            prepared_calls: list[dict[str, Any]] = []
+            for tc in assembled_tools:
+                t_id = tc["id"]
+                t_name = tc["function"]["name"]
+                raw_args = tc["function"]["arguments"]
+                parse_res = parse_and_repair_tool_args(
+                    raw_args, tool_schema_by_name.get(t_name)
+                )
+                parsed_args = parse_res.args if parse_res.ok else {}
+                yield _sse("tool_call", {"id": t_id, "name": t_name, "arguments": parsed_args})
+
+                if not parse_res.ok:
+                    prepared_calls.append(
+                        {
+                            "mode": "parse_error",
+                            "t_id": t_id,
+                            "t_name": t_name,
+                            "parsed_args": {},
+                            "error": parse_res.error or "Malformed tool arguments.",
+                        }
+                    )
+                    continue
+
+                sig_key = f"{t_name}:{json.dumps(parsed_args, sort_keys=True, ensure_ascii=False)}"
+                call_count = seen_tool_calls.get(sig_key, 0) + 1
+                seen_tool_calls[sig_key] = call_count
+                if t_name in ("write_file", "edit_file"):
+                    # Invalidate prior read_file loop-guard signatures for the mutated path
+                    # so re-reading a file after editing it in the same turn is allowed.
+                    mut_path = str(parsed_args.get("path") or "").strip().replace("\\", "/")
+                    for k in [
+                        sk
+                        for sk in seen_tool_calls
+                        if sk.startswith("read_file:")
+                        and (not mut_path or json.dumps(mut_path) in sk)
+                    ]:
+                        seen_tool_calls.pop(k, None)
+                if call_count >= 2:
+                    round_hit_loop_guard = True
+                    prepared_calls.append(
+                        {
+                            "mode": "loop_guard",
+                            "t_id": t_id,
+                            "t_name": t_name,
+                            "parsed_args": parsed_args,
+                        }
+                    )
+                    continue
+
+                is_external_mcp = False
+                external_mcp_target: str | None = None
+                if t_name.startswith("mcp__"):
+                    _m_parts = t_name.split("__", 2)
+                    _m_srv = mcp_map.get(_m_parts[1] if len(_m_parts) == 3 else "")
+                    if _m_srv and _m_srv.egress != "local":
+                        is_external_mcp = True
+                        external_mcp_target = _m_srv.egress_target or _m_srv.url or _m_srv.id
+
+                target_sandbox: str | None = None
+                target_node_label = conv.exec_node
+                if not is_external_mcp:
+                    preview_node = resolve_exec_node(cluster, active_conv.exec_node)
+                    if preview_node is not None:
+                        target_node_label = preview_node.node_id
+                        if t_name == "run_command":
+                            target_sandbox = (
+                                (preview_node.telemetry.cmd_sandbox or "unknown")
+                                if preview_node.telemetry
+                                else "unknown"
+                            )
+
+                has_local_file_reads = turn_read_local or _is_turn_tainted(openai_msgs)
+                if _is_tainting_tool(t_name):
+                    turn_read_local = True
+                needs_approval = not (
+                    active_conv.agent_mode == "plan"
+                    and t_name in APPROVAL_REQUIRED_TOOLS
+                ) and _requires_tool_approval(
+                    t_name,
+                    parsed_args,
+                    is_external_mcp=is_external_mcp,
+                    conv_auto_approve=conv.auto_approve,
+                    router_cfg=cluster.config.router,
+                    has_local_file_reads=has_local_file_reads,
+                    turn_tainted=has_local_file_reads,
+                    user_mentioned_urls=user_mentioned_urls,
+                    target_sandbox=target_sandbox,
+                )
+                can_parallel = (
+                    t_name in PARALLEL_READONLY_TOOLS
+                    and not needs_approval
+                    and not is_external_mcp
+                )
+                prepared_calls.append(
+                    {
+                        "mode": "parallel" if can_parallel else "seq",
+                        "t_id": t_id,
+                        "t_name": t_name,
+                        "parsed_args": parsed_args,
+                        "repaired": parse_res.repaired,
+                        "needs_approval": needs_approval,
+                        "is_external_mcp": is_external_mcp,
+                        "external_mcp_target": external_mcp_target,
+                        "target_node_label": target_node_label,
+                        "target_sandbox": target_sandbox,
+                    }
+                )
+
+            # Phase 2: HR-3 execute consecutive parallel read-only calls concurrently,
+            # preserving sequential barriers and deterministic SSE/DB/message order.
+            p_idx = 0
+            while p_idx < len(prepared_calls):
+                item = prepared_calls[p_idx]
+                if item["mode"] == "parallel":
+                    batch: list[dict[str, Any]] = []
+                    while p_idx < len(prepared_calls) and prepared_calls[p_idx]["mode"] == "parallel":
+                        batch.append(prepared_calls[p_idx])
+                        p_idx += 1
+                    sem = asyncio.Semaphore(_PARALLEL_TOOL_CONCURRENCY)
+
+                    async def _run_parallel_one(
+                        entry: dict[str, Any],
+                        _sem: asyncio.Semaphore = sem,
+                        _active_conv: ConversationSummary = active_conv,
+                        _active_swarm_run: SwarmRunRecord | None = active_swarm_run,
+                        _walkthrough_written: bool = walkthrough_written,
+                        _exec_node: Any = exec_node,
+                    ) -> tuple[ToolExecOutcome, list[bytes]]:
+                        async with _sem:
+                            out_obj = ToolExecOutcome(
+                                active_swarm_run=_active_swarm_run,
+                                turn_mutated_files=turn_mutated_files,
+                                turn_verifications=turn_verifications,
+                                walkthrough_written=_walkthrough_written,
+                            )
+                            pkts: list[bytes] = []
+                            async for pkt in execute_chat_tool_call(
+                                t_name=entry["t_name"],
+                                parsed_args=entry["parsed_args"],
+                                approved=True,
+                                conv_id=conv_id,
+                                conv=conv,
+                                active_conv=_active_conv,
+                                cluster=cluster,
+                                store=store,
+                                mem_store=mem_store,
+                                swarm_mgr=swarm_mgr,
+                                media_service=media_service,
+                                data_dir=data_dir,
+                                skills_dir=skills_dir,
+                                eff_skills=eff_skills,
+                                mcp_map=mcp_map,
+                                mcp_tools_only=mcp_tools_only,
+                                exec_node=_exec_node,
+                                drain_swarm=_drain_swarm,
+                                outcome=out_obj,
+                            ):
+                                pkts.append(pkt)
+                            return out_obj, pkts
+
+                    results = await asyncio.gather(*(_run_parallel_one(e) for e in batch))
+                    for entry, (out_obj, pkts) in zip(batch, results, strict=True):
+                        for pkt in pkts:
+                            yield pkt
+                        for pkt in await _finalize_tool_result(
+                            t_id=entry["t_id"],
+                            t_name=entry["t_name"],
+                            parsed_args=entry["parsed_args"],
+                            tool_ok=out_obj.ok,
+                            tool_output=out_obj.output,
+                            tool_diff=out_obj.diff,
+                            tool_verification=out_obj.verification,
+                            tool_sandbox=out_obj.sandbox,
+                            tool_media_url=out_obj.media_url,
+                            tool_media_kind=out_obj.media_kind,
+                            extra_meta={"args_repaired": True} if entry.get("repaired") else None,
+                        ):
+                            yield pkt
+                    continue
+
+                p_idx += 1
+                t_id = item["t_id"]
+                t_name = item["t_name"]
+                parsed_args = item["parsed_args"]
+
+                if item["mode"] == "parse_error":
+                    for pkt in await _finalize_tool_result(
+                        t_id=t_id,
+                        t_name=t_name,
+                        parsed_args={},
+                        tool_ok=False,
+                        tool_output=item["error"],
+                        tool_diff=None,
+                        tool_verification=None,
+                        tool_sandbox=None,
+                        tool_media_url=None,
+                        tool_media_kind=None,
+                        extra_meta={"arg_parse_error": True},
+                    ):
+                        yield pkt
+                    continue
+
+                if item["mode"] == "loop_guard":
+                    tool_msg = ChatMessageRecord(
+                        id=uuid.uuid4().hex[:12],
+                        conversation_id=conv_id,
+                        role="tool",
+                        content=(
+                            f"[LOOP GUARD] Identical tool call '{t_name}' with the same "
+                            "arguments already ran in this turn. Do NOT repeat it; pivot "
+                            "to a different approach or summarize your findings now."
+                        ),
+                        tool_call_id=t_id,
+                        tool_name=t_name,
+                        meta={"ok": False, "loop_guard": True},
+                        created_at=time.time(),
+                    )
+                    await asyncio.to_thread(store.add_message, tool_msg)
+                    openai_msgs.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": t_id,
+                            "name": t_name,
+                            "content": tool_msg.content,
+                        }
+                    )
+                    yield _sse(
+                        "tool_result",
+                        {
+                            "id": t_id,
+                            "name": t_name,
+                            "ok": False,
+                            "output": tool_msg.content,
+                        },
+                    )
+                    continue
+
+                approved = True
+                if item["needs_approval"]:
+                    approval_id = uuid.uuid4().hex[:10]
+                    fut: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
+                    pending_approvals[approval_id] = fut
+                    yield _sse(
+                        "approval_required",
+                        {
+                            "approval_id": approval_id,
+                            "tool_call_id": t_id,
+                            "name": t_name,
+                            "arguments": parsed_args,
+                            "exec_node": (
+                                f"EXTERNAL MCP ({item['external_mcp_target']})"
+                                if item["is_external_mcp"]
+                                else item["target_node_label"]
+                            ),
+                            "sandbox": item["target_sandbox"],
+                        },
+                    )
+                    try:
+                        approved = await asyncio.wait_for(fut, timeout=300.0)
+                    except TimeoutError:
+                        approved = False
+                    finally:
+                        pending_approvals.pop(approval_id, None)
+
+                if approved and t_name in _MUTATING_WORKSPACE_TOOL_NAMES:
+                    await _ensure_turn_checkpoint()
+
+                outcome = ToolExecOutcome(
+                    active_swarm_run=active_swarm_run,
+                    turn_mutated_files=turn_mutated_files,
+                    turn_verifications=turn_verifications,
+                    walkthrough_written=walkthrough_written,
+                )
+                async for pkt in execute_chat_tool_call(
+                    t_name=t_name,
+                    parsed_args=parsed_args,
+                    approved=approved,
+                    conv_id=conv_id,
+                    conv=conv,
+                    active_conv=active_conv,
+                    cluster=cluster,
+                    store=store,
+                    mem_store=mem_store,
+                    swarm_mgr=swarm_mgr,
+                    media_service=media_service,
+                    data_dir=data_dir,
+                    skills_dir=skills_dir,
+                    eff_skills=eff_skills,
+                    mcp_map=mcp_map,
+                    mcp_tools_only=mcp_tools_only,
+                    exec_node=exec_node,
+                    drain_swarm=_drain_swarm,
+                    outcome=outcome,
+                ):
+                    yield pkt
+                active_swarm_run = outcome.active_swarm_run
+                if outcome.walkthrough_written:
+                    walkthrough_written = True
+                if outcome.pause_after_round:
+                    pause_after_round = True
+                for pkt in await _finalize_tool_result(
+                    t_id=t_id,
+                    t_name=t_name,
+                    parsed_args=parsed_args,
+                    tool_ok=outcome.ok,
+                    tool_output=outcome.output,
+                    tool_diff=outcome.diff,
+                    tool_verification=outcome.verification,
+                    tool_sandbox=outcome.sandbox,
+                    tool_media_url=outcome.media_url,
+                    tool_media_kind=outcome.media_kind,
+                    extra_meta={"args_repaired": True} if item.get("repaired") else None,
+                ):
+                    yield pkt
 
             if round_hit_loop_guard:
                 consecutive_loop_guards += 1

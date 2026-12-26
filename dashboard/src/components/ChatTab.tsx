@@ -1035,6 +1035,46 @@ export function ChatTab({
     }
   };
 
+  const undoTurn = async (msg: ChatMessageRecord) => {
+    if (streaming || !activeId) return;
+    try {
+      const res = await fetch(
+        `/api/chat/conversations/${encodeURIComponent(activeId)}/messages/${encodeURIComponent(msg.id)}/undo-turn`,
+        { method: "POST" }
+      );
+      if (!res.ok) {
+        let detail = `HTTP ${res.status}`;
+        try {
+          const body = (await res.json()) as { detail?: string };
+          if (body?.detail) detail = body.detail;
+        } catch {
+          // ignore
+        }
+        throw new Error(detail);
+      }
+      const data = (await res.json()) as { backup_stash_sha?: string };
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === msg.id
+            ? {
+                ...m,
+                meta: {
+                  ...m.meta,
+                  turn_checkpoint: {
+                    ...(m.meta.turn_checkpoint ?? {}),
+                    undone: true,
+                    backup_stash_sha: data.backup_stash_sha
+                  }
+                }
+              }
+            : m
+        )
+      );
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Failed to undo turn");
+    }
+  };
+
   const editAndBranch = async (msg: ChatMessageRecord) => {
     if (streaming) return;
     try {
@@ -1409,6 +1449,7 @@ export function ChatTab({
           resolveApproval={resolveApproval}
           editAndBranch={editAndBranch}
           onForkFromMessage={forkFromMessage}
+          onUndoTurn={undoTurn}
           copyMessage={copyMessage}
           regenerateFromAssistant={regenerateFromAssistant}
           clearCompaction={clearCompaction}

@@ -520,7 +520,7 @@ export interface AgentStepItem {
   status: AgentStepStatus;
 }
 
-export type ArtifactKind = "plan" | "report" | "diagram" | "html" | "code";
+export type ArtifactKind = "plan" | "report" | "diagram" | "html" | "code" | "walkthrough";
 export type ArtifactStatus = "draft" | "awaiting_approval" | "approved" | "superseded";
 
 export interface ArtifactRecord {
@@ -690,6 +690,17 @@ export interface ChatMessageRecord {
     media_url?: string | null;
     media_kind?: MediaKind | null;
     rules_audit?: RulesAuditSnapshot;
+    turn_checkpoint?: {
+      node_id?: string;
+      workspace_subpath?: string;
+      head_sha?: string;
+      stash_sha?: string;
+      existing_untracked?: string[];
+      touched_files?: string[];
+      created_at?: number;
+      undone?: boolean;
+      backup_stash_sha?: string;
+    } | null;
   };
   created_at: number;
 }

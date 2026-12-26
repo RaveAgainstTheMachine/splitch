@@ -16,6 +16,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   Terminal,
+  Undo2,
   User,
   X,
   Zap
@@ -59,6 +60,7 @@ export interface ChatMessageListProps {
   resolveApproval: (approval: PendingApproval, approved: boolean) => Promise<void>;
   editAndBranch: (msg: ChatMessageRecord) => Promise<void>;
   onForkFromMessage?: (msg: ChatMessageRecord) => Promise<void>;
+  onUndoTurn?: (msg: ChatMessageRecord) => Promise<void>;
   copyMessage: (msg: ChatMessageRecord) => Promise<void>;
   regenerateFromAssistant: (idx: number) => Promise<void>;
   clearCompaction: () => Promise<void>;
@@ -141,6 +143,7 @@ interface ChatMessageRowProps {
   resolveApproval: (approval: PendingApproval, approved: boolean) => Promise<void>;
   editAndBranch: (msg: ChatMessageRecord) => Promise<void>;
   onForkFromMessage?: (msg: ChatMessageRecord) => Promise<void>;
+  onUndoTurn?: (msg: ChatMessageRecord) => Promise<void>;
   copyMessage: (msg: ChatMessageRecord) => Promise<void>;
   regenerateFromAssistant: (idx: number) => Promise<void>;
   clearCompaction: () => Promise<void>;
@@ -176,6 +179,7 @@ const ChatMessageRow = memo(
     resolveApproval,
     editAndBranch,
     onForkFromMessage,
+    onUndoTurn,
     copyMessage,
     regenerateFromAssistant,
     clearCompaction,
@@ -674,6 +678,30 @@ const ChatMessageRow = memo(
                         )}
                       {isAssistant && !streaming && !msg.id.startsWith("stream-") && (
                         <>
+                          {onUndoTurn &&
+                            msg.meta.turn_checkpoint?.touched_files &&
+                            msg.meta.turn_checkpoint.touched_files.length > 0 &&
+                            (msg.meta.turn_checkpoint.undone ? (
+                              <span
+                                className="pill pill--ok"
+                                data-testid="undo-turn-done"
+                                title="Turn file edits restored from ephemeral git checkpoint"
+                              >
+                                <Check size={11} aria-hidden="true" />
+                                Undone
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                className="btn btn--sm btn--ghost"
+                                data-testid="undo-turn-btn"
+                                onClick={() => void onUndoTurn(msg)}
+                                title={`Undo ${msg.meta.turn_checkpoint.touched_files.length} file edit(s) from this turn`}
+                              >
+                                <Undo2 size={11} aria-hidden="true" />
+                                Undo Turn
+                              </button>
+                            ))}
                           <button
                             type="button"
                             className="btn btn--sm btn--ghost"
@@ -797,6 +825,7 @@ export function ChatMessageList({
   resolveApproval,
   editAndBranch,
   onForkFromMessage,
+  onUndoTurn,
   copyMessage,
   regenerateFromAssistant,
   clearCompaction,
@@ -867,6 +896,7 @@ export function ChatMessageList({
               resolveApproval={resolveApproval}
               editAndBranch={editAndBranch}
               onForkFromMessage={onForkFromMessage}
+              onUndoTurn={onUndoTurn}
               copyMessage={copyMessage}
               regenerateFromAssistant={regenerateFromAssistant}
               clearCompaction={clearCompaction}
