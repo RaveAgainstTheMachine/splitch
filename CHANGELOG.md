@@ -3,6 +3,25 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.72.9] - 2026-12-26
+
+### R2 Correctness & Reliability Hardening: Streaming KV, Multi-Turn Vision Relay, Second Opinion GPU Leases, Colibri Gaming-Mode & FastAPI Matrix
+- **Streaming KV Export, Router Relay & Import (`backend/agent/kv_routes.py`, `backend/router/kv_api.py`, `tests/test_r2_reliability.py`, `tests/test_kv_migration_and_slots.py`):**
+  - Replaced full-blob in-memory buffering (`read_bytes()`, `request.body()`, `r_get.content`) with chunked streaming end-to-end (`StreamingResponse` with `Content-Length` + `X-Splitch-KV-Sha256` on export, `client.stream()` + async generator relay in `migrate_kv_snapshot()`, and `request.stream()` directly into unique `O_EXCL` temp files on import).
+  - Enforced budget limits both up front via `Content-Length` and live mid-stream (returning HTTP `413` and removing temp/target files immediately when exceeded), plus incremental SHA-256 verification and defensive target cleanup on post-stream digest mismatch.
+- **Vision Relay Preserves Earlier Image Descriptions (`backend/router/vision_relay.py`, `backend/router/chat_stream_runner.py`, `tests/test_r2_reliability.py`):**
+  - Replaced latest-image-only rewriting (`[Prior image omitted for text-only model]`) with deterministic image-part fingerprinting (`_image_parts_fingerprint()`), bounded LRU caching (`_VISION_DESC_CACHE`), and persisted `vision_descriptions` lookup across turns so every earlier image keeps its factual `[Vision Context]` block without redundant vision calls.
+- **Second Opinion `GpuSlotLease` & Explicit KV Slot Binding (`backend/router/review_api.py`, `tests/test_r2_reliability.py`):**
+  - Wrapped local reviewer `/kv/restore` + `/v1/chat/completions` and synthesizer calls in `cluster.acquire_gpu_lease(...)` with guaranteed release on errors.
+  - Assigned `slot_id = (reviewer_idx - 1) % kv_slots_total` and passed it to both `POST /kv/restore` (`slot_id`) and upstream `llama-server` (`id_slot`).
+- **Colibri Gaming-Mode Yield & Binary Version Verification (`backend/shared/colibri_manager.py`, `backend/shared/models/telemetry.py`, `backend/agent/main.py`, `backend/router/telemetry.py`, `backend/router/colibri_api.py`, `dashboard/src/types.ts`, `tests/test_r2_reliability.py`, `tests/test_engines_and_recommender.py`):**
+  - Added `probe_colibri_version()`, `versions_match()`, `detected_version`, and `version_verified` (cached per `(path, mtime)`); `ColibriSidecarManager.start()` now fails closed on version mismatch against `PINNED_COLIBRI_TAG` unless `SPLITCH_COLIBRI_ALLOW_UNVERIFIED=1`.
+  - Added `colibri_healthy` to `NodeTelemetry`, wired `ClusterState._auto_evict_loaded_models()` to `POST /colibri/stop` during Gaming Mode, and blocked `POST /api/colibri/nodes/{node_id}/start` with HTTP `503` on yielded gaming nodes.
+- **Raw Tool Output Truncation Marker (`backend/shared/log_compressor.py`, `tests/test_r2_reliability.py`):**
+  - Updated `RawOutputStore.put()` to append an explicit truncation marker (`raw output truncated at <max> chars; original length <orig> chars`) whenever stored payloads exceed `max_item_chars` (`200_000`).
+- **CI Minimum & Latest FastAPI Compatibility Matrix (`.github/workflows/ci.yml`, `tests/test_r2_reliability.py`):**
+  - Added `verify-fastapi-compat` matrix job testing both `fastapi==0.115.12` and latest `fastapi` across `test_auth_matrix.py`, `test_csrf_guard.py`, `test_router_agent_contract.py`, `test_r0_security_and_tools.py`, and `test_r1_security_hardening.py`.
+
 ## [0.72.8] - 2026-12-25
 
 ### R1 Security Hardening: Symlink-Safe Vault Writes, Approval Gates, Sandbox Env Scrub, Node-Bound Certs & Fail-Closed KV/Windows Sandbox

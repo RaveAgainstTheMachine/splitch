@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -40,9 +41,40 @@ class ColibriNodeStatus(BaseModel):
     port: int = DEFAULT_COLIBRI_PORT
     endpoint_url: str = f"http://127.0.0.1:{DEFAULT_COLIBRI_PORT}/v1"
     pinned_version: str = PINNED_COLIBRI_TAG
+    detected_version: str = ""
+    version_verified: bool = False
     active_model: str = ""
     yield_on_gaming: bool = True
     error: str = ""
+
+
+_COLIBRI_VER_RE = re.compile(r"\bv?\d+\.\d+\.\d+(?:[-+][A-Za-z0-9._-]+)?\b")
+
+
+def probe_colibri_version(binary: Path, *, timeout_s: float = 3.0) -> str:
+    """Run `<binary> --version` and return the extracted version token (or empty string)."""
+    try:
+        proc = subprocess.run(
+            [str(binary), "--version"],
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    if proc.returncode != 0:
+        return ""
+    combined = f"{proc.stdout or ''}\n{proc.stderr or ''}".strip()
+    m = _COLIBRI_VER_RE.search(combined)
+    return m.group(0) if m else ""
+
+
+def versions_match(detected: str, pinned: str) -> bool:
+    """Return True if `detected` and `pinned` represent the same version (ignoring leading `v`)."""
+    d = (detected or "").strip().lower().lstrip("v")
+    p = (pinned or "").strip().lower().lstrip("v")
+    return bool(d and p and d == p)
 
 
 class ColibriStartRequest(BaseModel):
@@ -141,6 +173,18 @@ class ColibriSidecarManager:
         self._port: int = colibri_port()
         self._active_model: str = ""
         self._last_error: str = ""
+        self._ver_cache: dict[tuple[str, float], str] = {}
+
+    def _get_cached_version(self, binary: Path) -> str:
+        try:
+            key = (str(binary.resolve()), binary.stat().st_mtime)
+        except OSError:
+            return ""
+        if key not in self._ver_cache:
+            if len(self._ver_cache) > 16:
+                self._ver_cache.clear()
+            self._ver_cache[key] = probe_colibri_version(binary)
+        return self._ver_cache[key]
 
     def _is_running(self) -> bool:
         return self._proc is not None and self._proc.poll() is None
@@ -160,6 +204,8 @@ class ColibriSidecarManager:
         binary = find_colibri_binary()
         running = self._is_running()
         healthy = await self._probe_health(self._port) if running else False
+        pinned = os.getenv("SPLITCH_COLIBRI_TAG", PINNED_COLIBRI_TAG)
+        detected = await asyncio.to_thread(self._get_cached_version, binary) if binary is not None else ""
         return ColibriNodeStatus(
             node_id=node_id,
             installed=binary is not None,
@@ -167,7 +213,9 @@ class ColibriSidecarManager:
             healthy=healthy,
             port=self._port,
             endpoint_url=f"http://127.0.0.1:{self._port}/v1",
-            pinned_version=os.getenv("SPLITCH_COLIBRI_TAG", PINNED_COLIBRI_TAG),
+            pinned_version=pinned,
+            detected_version=detected,
+            version_verified=versions_match(detected, pinned),
             active_model=self._active_model if running else "",
             yield_on_gaming=True,
             error=self._last_error,
@@ -186,6 +234,16 @@ class ColibriSidecarManager:
             self._last_error = (
                 f"Colibri binary not found (install {PINNED_COLIBRI_REPO} {PINNED_COLIBRI_TAG} "
                 "or set SPLITCH_COLIBRI_BIN)"
+            )
+            return await self.status(node_id)
+
+        pinned = os.getenv("SPLITCH_COLIBRI_TAG", PINNED_COLIBRI_TAG)
+        allow_unverified = os.getenv("SPLITCH_COLIBRI_ALLOW_UNVERIFIED", "").strip() == "1"
+        detected = await asyncio.to_thread(self._get_cached_version, binary)
+        if not allow_unverified and not versions_match(detected, pinned):
+            self._last_error = (
+                f"Colibri version mismatch: detected '{detected or 'unknown'}', "
+                f"expected '{pinned}' (set SPLITCH_COLIBRI_ALLOW_UNVERIFIED=1 to override)"
             )
             return await self.status(node_id)
 

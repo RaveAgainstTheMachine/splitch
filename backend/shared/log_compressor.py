@@ -48,7 +48,15 @@ class RawOutputStore:
 
     def put(self, raw_text: str) -> str:
         oid = uuid.uuid4().hex[:10]
-        self._items[oid] = raw_text[: self._max_item_chars]
+        if len(raw_text) <= self._max_item_chars:
+            self._items[oid] = raw_text
+        else:
+            marker = (
+                f"\n... [raw output truncated at {self._max_item_chars} chars; "
+                f"original length {len(raw_text)} chars]"
+            )
+            keep = max(0, self._max_item_chars - len(marker))
+            self._items[oid] = raw_text[:keep] + marker
         while len(self._items) > self._max_items:
             self._items.popitem(last=False)
         return oid

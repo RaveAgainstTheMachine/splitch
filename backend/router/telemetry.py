@@ -619,6 +619,16 @@ class ClusterState:
                 )
                 if resp.status_code < 400:
                     telemetry.jeveration_healthy = False
+        if telemetry.colibri_healthy:
+            with contextlib.suppress(httpx.HTTPError, OSError):
+                resp = await self._poll_client.post(
+                    f"{node.agent_url}/colibri/stop",
+                    json={},
+                    auth=self.agent_auth(),
+                    timeout=12.0,
+                )
+                if resp.status_code < 400:
+                    telemetry.colibri_healthy = False
 
     async def persist_aliases(self) -> None:
         base_dir = self.data_dir or (default_data_root() / "data")

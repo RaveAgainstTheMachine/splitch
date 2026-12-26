@@ -109,6 +109,7 @@ class NodeTelemetry(BaseModel):
     mlx_active_model: str = ""
     mlx_models: list[LoadedModel] = Field(default_factory=list)
     jeveration_healthy: bool = False
+    colibri_healthy: bool = False
     kv_cache_keys: list[str] = Field(default_factory=list)
     kv_slots_total: int = 1
     engine_build: str = ""

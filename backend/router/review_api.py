@@ -24,7 +24,7 @@ from backend.router.chat_context import (
     matches_cmd_prefix_or_pattern,
 )
 from backend.router.chat_mcp import resolve_exec_node
-from backend.router.policy import resolve_route
+from backend.router.policy import estimate_node_model_vram_mb, resolve_route
 from backend.router.telemetry import ClusterState
 from backend.shared.models import (
     ClusterEvent,
@@ -300,34 +300,41 @@ async def _run_local_reviewer(
 
     req_body["model"] = decision.target_model
     kv_prefix_hit = False
-    if (
-        prefix_hash
-        and decision.node.telemetry is not None
+    est_mb = estimate_node_model_vram_mb(decision.node, decision.target_model)
+    lease = cluster.acquire_gpu_lease(decision.node, decision.target_model, est_vram_mb=est_mb)
+    is_llama = (
+        decision.node.telemetry is not None
         and decision.node.telemetry.engine == "llama-server"
         and not decision.use_strata_proxy
-    ):
-        req_body["cache_prompt"] = True
-        safe_slug = (
-            "".join(
-                c if c.isalnum() or c in "._-" else "_"
-                for c in decision.target_model
-            ).strip("._")[:64]
-            or "default"
-        )
-        pfx_key = f"pfx_{safe_slug}_{prefix_hash}"
-        if pfx_key in set(decision.node.telemetry.kv_cache_keys or ()):
-            with contextlib.suppress(httpx.HTTPError, OSError, ValueError):
-                r_kv = await cluster.proxy_client.post(
-                    f"{decision.node.agent_url}/kv/restore",
-                    json={"key": pfx_key, "model": decision.target_model, "slot_id": 0},
-                    auth=cluster.agent_auth(),
-                    timeout=8.0,
-                )
-                if r_kv.status_code == 200 and r_kv.json().get("ok"):
-                    kv_prefix_hit = True
-
-    target_url, upstream_auth = cluster.resolve_upstream_target(decision, "/v1/chat/completions")
+    )
+    kv_slots_total = max(
+        1, int(getattr(decision.node.telemetry, "kv_slots_total", 1) or 1)
+    )
+    slot_id = (reviewer_idx - 1) % kv_slots_total
     try:
+        if prefix_hash and is_llama:
+            req_body["cache_prompt"] = True
+            req_body["id_slot"] = slot_id
+            safe_slug = (
+                "".join(
+                    c if c.isalnum() or c in "._-" else "_"
+                    for c in decision.target_model
+                ).strip("._")[:64]
+                or "default"
+            )
+            pfx_key = f"pfx_{safe_slug}_{prefix_hash}"
+            if pfx_key in set(decision.node.telemetry.kv_cache_keys or ()):
+                with contextlib.suppress(httpx.HTTPError, OSError, ValueError):
+                    r_kv = await cluster.proxy_client.post(
+                        f"{decision.node.agent_url}/kv/restore",
+                        json={"key": pfx_key, "model": decision.target_model, "slot_id": slot_id},
+                        auth=cluster.agent_auth(),
+                        timeout=8.0,
+                    )
+                    if r_kv.status_code == 200 and r_kv.json().get("ok"):
+                        kv_prefix_hit = True
+
+        target_url, upstream_auth = cluster.resolve_upstream_target(decision, "/v1/chat/completions")
         resp = await cluster.proxy_client.post(
             target_url,
             json=req_body,
@@ -382,6 +389,8 @@ async def _run_local_reviewer(
             duration_ms=round((time.perf_counter() - t0) * 1000.0, 2),
             kv_prefix_hit=kv_prefix_hit,
         )
+    finally:
+        lease.release()
 
 
 async def _run_external_reviewer(
@@ -752,17 +761,22 @@ async def _synthesize_disagreements(
 
     synth_body["model"] = decision.target_model
     target_url, upstream_auth = cluster.resolve_upstream_target(decision, "/v1/chat/completions")
-    with contextlib.suppress(httpx.HTTPError, ValueError):
-        resp = await cluster.proxy_client.post(
-            target_url, json=synth_body, auth=upstream_auth, timeout=30.0
-        )
-        if resp.status_code == 200:
-            data = resp.json()
-            choices = data.get("choices") or []
-            if choices and isinstance(choices[0], dict):
-                txt = str((choices[0].get("message") or {}).get("content") or "").strip()
-                if txt:
-                    return txt
+    est_mb = estimate_node_model_vram_mb(decision.node, decision.target_model)
+    lease = cluster.acquire_gpu_lease(decision.node, decision.target_model, est_vram_mb=est_mb)
+    try:
+        with contextlib.suppress(httpx.HTTPError, ValueError):
+            resp = await cluster.proxy_client.post(
+                target_url, json=synth_body, auth=upstream_auth, timeout=30.0
+            )
+            if resp.status_code == 200:
+                data = resp.json()
+                choices = data.get("choices") or []
+                if choices and isinstance(choices[0], dict):
+                    txt = str((choices[0].get("message") or {}).get("content") or "").strip()
+                    if txt:
+                        return txt
+    finally:
+        lease.release()
     return fallback_summary
 
 

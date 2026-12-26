@@ -107,6 +107,7 @@ export interface NodeTelemetry {
   mlx_active_model?: string;
   mlx_models?: LoadedModel[];
   jeveration_healthy?: boolean;
+  colibri_healthy?: boolean;
   kv_cache_keys?: string[];
   kv_slots_total?: number;
   engine_build?: string;
@@ -1190,6 +1191,8 @@ export interface ColibriNodeStatus {
   port: number;
   endpoint_url: string;
   pinned_version: string;
+  detected_version?: string;
+  version_verified?: boolean;
   active_model: string;
   yield_on_gaming: boolean;
   error: string;

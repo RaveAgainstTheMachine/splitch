@@ -32,7 +32,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from backend.agent.colibri_routes import build_colibri_agent_router
+from backend.agent.colibri_routes import build_colibri_agent_router, colibri_manager
 from backend.agent.downloads import (
     DownloadSpeedTracker as _DownloadSpeedTracker,  # noqa: F401
 )
@@ -689,6 +689,7 @@ class AgentState:
             mlx_active_model=mlx_active_model,
             mlx_models=mlx_models,
             jeveration_healthy=jev_healthy,
+            colibri_healthy=colibri_manager._is_running(),
             kv_cache_keys=kv_keys,
             kv_slots_total=await asyncio.to_thread(configured_kv_slots),
             engine_build=await asyncio.to_thread(detected_engine_build),

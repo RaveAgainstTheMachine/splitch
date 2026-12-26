@@ -326,10 +326,18 @@ def _write_fake_colibri_script(path: Path, *, fail_immediately: bool = False) ->
         py_script = path.with_suffix(".py")
         cmd_script = path.with_suffix(".cmd")
         code = (
-            "import sys\nsys.stderr.write('colibri boot error\\n')\nsys.exit(2)\n"
+            "import sys\n"
+            "if '--version' in sys.argv:\n"
+            "    print('colibri v0.1.0')\n"
+            "    sys.exit(0)\n"
+            "sys.stderr.write('colibri boot error\\n')\n"
+            "sys.exit(2)\n"
             if fail_immediately
             else (
                 "import sys\n"
+                "if '--version' in sys.argv:\n"
+                "    print('colibri v0.1.0')\n"
+                "    sys.exit(0)\n"
                 "from http.server import BaseHTTPRequestHandler, HTTPServer\n"
                 "port = int(sys.argv[sys.argv.index('--port') + 1])\n"
                 "class H(BaseHTTPRequestHandler):\n"
@@ -346,11 +354,20 @@ def _write_fake_colibri_script(path: Path, *, fail_immediately: bool = False) ->
         return cmd_script
 
     code = (
-        f"#!{sys.executable}\nimport sys\nsys.stderr.write('colibri boot error\\n')\nsys.exit(2)\n"
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        "if '--version' in sys.argv:\n"
+        "    print('colibri v0.1.0')\n"
+        "    sys.exit(0)\n"
+        "sys.stderr.write('colibri boot error\\n')\n"
+        "sys.exit(2)\n"
         if fail_immediately
         else (
             f"#!{sys.executable}\n"
             "import sys\n"
+            "if '--version' in sys.argv:\n"
+            "    print('colibri v0.1.0')\n"
+            "    sys.exit(0)\n"
             "from http.server import BaseHTTPRequestHandler, HTTPServer\n"
             "port = int(sys.argv[sys.argv.index('--port') + 1])\n"
             "class H(BaseHTTPRequestHandler):\n"

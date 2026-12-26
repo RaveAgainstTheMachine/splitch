@@ -5,8 +5,11 @@ Router control-plane endpoints for Tiered KV-Prefix Paging (`/api/kv/*`).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
+import os
 import time
+from collections.abc import AsyncIterator
 
 import httpx
 from fastapi import APIRouter, HTTPException
@@ -22,6 +25,22 @@ from backend.shared.models import (
     NodeKvCacheStatus,
 )
 
+_KV_STREAM_CHUNK_BYTES = 256 * 1024
+_DEFAULT_KV_BUDGET_BYTES = 4 * 1024 * 1024 * 1024
+_MIN_KV_BUDGET_BYTES = 64 * 1024 * 1024
+
+
+def _max_kv_migrate_bytes() -> int:
+    raw = os.getenv("SPLITCH_KV_BUDGET_BYTES", "").strip()
+    if raw:
+        with contextlib.suppress(ValueError):
+            return max(_MIN_KV_BUDGET_BYTES, int(raw))
+    return _DEFAULT_KV_BUDGET_BYTES
+
+
+class _StreamLimitExceededError(Exception):
+    pass
+
 
 async def migrate_kv_snapshot(
     cluster: ClusterState,
@@ -34,8 +53,8 @@ async def migrate_kv_snapshot(
     timeout_s: float = 20.0,
 ) -> KvMigrateResponse:
     """
-    Safely migrate a `.kv` snapshot from `source_node_id` to `target_node_id`.
-    Fails closed when engine build, context length, or target model availability do not match.
+    Safely stream-migrate a `.kv` snapshot from `source_node_id` to `target_node_id`.
+    Fails closed when engine build, context length, model, SHA-256, or size budget checks fail.
     """
     t0 = time.perf_counter()
     eff_target_key = (target_key or key).strip()
@@ -85,17 +104,40 @@ async def migrate_kv_snapshot(
     if model and dst.telemetry.models and not any(m.id == model for m in dst.telemetry.models):
         return _fail(f"Model '{model}' is not available on target node '{target_node_id}'")
 
+    max_bytes = _max_kv_migrate_bytes()
+    hasher = hashlib.sha256()
+    bytes_relayed = 0
+    stream_failed_detail = ""
+
     try:
-        async with httpx.AsyncClient(
-            timeout=httpx.Timeout(timeout_s, connect=3.0),
-            verify=cluster.httpx_verify,
-        ) as client:
-            r_get = await client.get(
+        async with (
+            httpx.AsyncClient(
+                timeout=httpx.Timeout(timeout_s, connect=3.0),
+                verify=cluster.httpx_verify,
+            ) as client,
+            client.stream(
+                "GET",
                 f"{src.agent_url}/kv/entries/{key}/blob",
                 auth=cluster.agent_auth(),
-            )
+            ) as r_get,
+        ):
             if r_get.status_code >= 400:
-                return _fail(f"Source export failed (HTTP {r_get.status_code}): {r_get.text[:240]}")
+                err_body = await r_get.aread()
+                return _fail(
+                    f"Source export failed (HTTP {r_get.status_code}): "
+                    f"{err_body.decode('utf-8', errors='replace')[:240]}"
+                )
+
+            raw_cl = (r_get.headers.get("content-length") or "").strip()
+            if raw_cl:
+                try:
+                    cl_val = int(raw_cl)
+                except ValueError:
+                    return _fail(f"Invalid Content-Length header from source export: '{raw_cl}'")
+                if cl_val > max_bytes:
+                    return _fail(
+                        f"KV snapshot ({cl_val} bytes) exceeds migration budget ({max_bytes} bytes)"
+                    )
 
             blob_model = (r_get.headers.get("x-splitch-kv-model") or model).strip()
             if not blob_model:
@@ -108,9 +150,6 @@ async def migrate_kv_snapshot(
             export_sha = (r_get.headers.get("x-splitch-kv-sha256") or "").strip().lower()
             if len(export_sha) != 64 or any(c not in "0123456789abcdef" for c in export_sha):
                 return _fail("Missing or invalid SHA-256 header from source KV export")
-            actual_sha = hashlib.sha256(r_get.content).hexdigest()
-            if actual_sha != export_sha:
-                return _fail("KV snapshot SHA-256 mismatch during router relay")
 
             export_build = (r_get.headers.get("x-splitch-kv-build") or "").strip()
             if not export_build:
@@ -133,15 +172,44 @@ async def migrate_kv_snapshot(
                 "X-Splitch-KV-Context": str(export_ctx),
                 "X-Splitch-KV-Sha256": export_sha,
             }
+
+            async def _relay_chunks() -> AsyncIterator[bytes]:
+                nonlocal bytes_relayed, stream_failed_detail
+                async for chunk in r_get.aiter_bytes(chunk_size=_KV_STREAM_CHUNK_BYTES):
+                    if not chunk:
+                        continue
+                    bytes_relayed += len(chunk)
+                    if bytes_relayed > max_bytes:
+                        stream_failed_detail = (
+                            f"KV snapshot stream exceeded migration budget ({max_bytes} bytes)"
+                        )
+                        raise _StreamLimitExceededError(stream_failed_detail)
+                    hasher.update(chunk)
+                    yield chunk
+
             r_put = await client.post(
                 f"{dst.agent_url}/kv/import",
-                content=r_get.content,
+                content=_relay_chunks(),
                 headers=import_headers,
                 auth=cluster.agent_auth(),
             )
             if r_put.status_code >= 400:
                 return _fail(f"Target import failed (HTTP {r_put.status_code}): {r_put.text[:240]}")
+
+            actual_sha = hasher.hexdigest()
+            if actual_sha != export_sha:
+                with contextlib.suppress(httpx.HTTPError):
+                    await client.delete(
+                        f"{dst.agent_url}/kv/entries/{eff_target_key}",
+                        auth=cluster.agent_auth(),
+                    )
+                return _fail(
+                    f"KV snapshot SHA-256 mismatch during router relay "
+                    f"(expected {export_sha[:12]}, got {actual_sha[:12]})"
+                )
             res_body = KvSlotActionResponse.model_validate(r_put.json())
+    except _StreamLimitExceededError:
+        return _fail(stream_failed_detail or f"KV snapshot exceeded migration budget ({max_bytes} bytes)")
     except (httpx.HTTPError, ValueError) as exc:
         return _fail(f"Migration transport error: {exc}")
 

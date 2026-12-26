@@ -346,3 +346,41 @@ jobs:
 
       - name: Run pytest suite
         run: uv run --no-sync pytest -q --ignore=tests/test_ui_e2e.py
+
+  verify-fastapi-compat:
+    name: FastAPI Compatibility (${{ matrix.fastapi-spec }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        fastapi-spec: ["fastapi==0.115.12", "fastapi"]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Astral uv
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python 3.12
+        run: uv python install 3.12
+
+      - name: Sync Python dependencies & overlay FastAPI version
+        run: |
+          uv sync --python 3.12
+          uv pip install --python .venv/bin/python --upgrade "${{ matrix.fastapi-spec }}"
+          .venv/bin/python -c "import fastapi, starlette; print('Testing fastapi', fastapi.__version__, 'starlette', starlette.__version__)"
+
+      - name: Run security & contract compatibility suite
+        run: |
+          uv run --no-sync pytest \
+            tests/test_auth_matrix.py \
+            tests/test_csrf_guard.py \
+            tests/test_router_agent_contract.py \
+            tests/test_r0_security_and_tools.py \
+            tests/test_r1_security_hardening.py \
+            -q

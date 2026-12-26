@@ -74,6 +74,12 @@ def build_colibri_router(cluster: ClusterState) -> APIRouter:
 
     @router.post("/nodes/{node_id}/start", response_model=ColibriNodeStatus)
     async def start_colibri_on_node(node_id: str, req: ColibriStartRequest) -> dict:
+        node = cluster.nodes.get(node_id)
+        if node is not None and cluster.control.gaming_mode and node.yield_on_gaming:
+            raise HTTPException(
+                status_code=503,
+                detail=f"Node '{node_id}' is yielded during Gaming Mode; Colibri start blocked",
+            )
         return await _proxy_node_post(node_id, "/colibri/start", req.model_dump(), timeout=20.0)
 
     @router.post("/nodes/{node_id}/stop", response_model=ColibriNodeStatus)

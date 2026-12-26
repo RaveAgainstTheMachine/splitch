@@ -354,7 +354,19 @@ async def stream_chat_events(
                         else None
                     )
                     if target_obj is not None and "vision" not in (target_obj.capabilities or []):
-                        relay = await run_vision_relay(cluster, openai_msgs)
+                        prior_vision_descs: dict[str, str] = {}
+                        for hm in getattr(turn, "history_messages", ()) or ():
+                            hm_meta = getattr(hm, "meta", None) or {}
+                            vd = hm_meta.get("vision_descriptions")
+                            if isinstance(vd, dict):
+                                for k, v in vd.items():
+                                    if isinstance(k, str) and isinstance(v, str) and v.strip():
+                                        prior_vision_descs[k] = v.strip()
+                        relay = await run_vision_relay(
+                            cluster,
+                            openai_msgs,
+                            prior_descriptions=prior_vision_descs,
+                        )
                         if relay is not None and relay.relayed:
                             openai_msgs[:] = relay.rewritten_messages
                             req_body["messages"] = openai_msgs
@@ -364,6 +376,7 @@ async def stream_chat_events(
                                 "vision_model": relay.vision_model,
                                 "duration_ms": relay.duration_ms,
                                 "preview": relay.description[:280],
+                                "vision_descriptions": relay.descriptions_by_fingerprint,
                             }
                             yield _sse("vision_relay", vision_relay_info)
                         else:
