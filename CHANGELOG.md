@@ -16,6 +16,8 @@ This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0
   - Added `POST /api/desktop/shortcuts/recreate`, wired `desktop_icon` changes in `PATCH /api/desktop/config` to `install_desktop_integration()`, and added the **Desktop Shortcut Icon** toggle + **Recreate Shortcuts** button in Settings → Security & System.
 - **WF-7 — Fix Local Node Offline Under Auto-TLS (`backend/cli.py`, `tests/test_windows_standalone_fixes.py`):**
   - Fixed `_cmd_up()` setting `SPLITCH_CA_BUNDLE` to the leaf `router.crt` (`CA:FALSE`, rejected by OpenSSL 3 / Python 3.12+ with `CERTIFICATE_VERIFY_FAILED`) instead of the sibling `cluster-ca.pem` Root CA, which caused the local node (`:8090`) to stay permanently offline (`local_offline`) and block model pulls in the UI.
+- **WF-8 — Auto-Start Managed `llama-server` in `splitch up` & Fix Local Inventory `node_id` (`backend/cli.py`, `backend/router/models_api.py`, `dashboard/src/components/ModelsTab.tsx`, `tests/test_windows_standalone_fixes.py`):**
+  - `_cmd_up()` now automatically spawns the Splitch-managed `llama-server` in router mode (`--models-dir`, `--slot-save-path`, `--flash-attn on`) when no local engine is listening on `:8081` (and terminates it cleanly on exit), sets `SPLITCH_NODE_ID=local`, normalizes `inv.node_id = node.node_id` in `/api/models/inventory`, and displays `engine offline` instead of misleading `external` for managed GGUFs when no engine is running.
 
 ## [0.75.1] - 2026-12-26
 

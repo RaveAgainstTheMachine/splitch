@@ -778,6 +778,9 @@ def build_models_router(cluster: ClusterState, data_dir: Path) -> APIRouter:
                     r = await client.get(url)
                     if r.status_code == 200:
                         inv = NodeModelInventory.model_validate(r.json())
+                        inv.node_id = node.node_id
+                        for dl in inv.downloads:
+                            dl.node_id = node.node_id
             except (httpx.HTTPError, ValueError):
                 inv = None
 

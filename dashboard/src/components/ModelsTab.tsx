@@ -1266,7 +1266,18 @@ export function ModelsTab({
                               <Trash2 size={12} aria-hidden="true" /> Delete
                             </button>
                           ) : (
-                            !engineModel && <span className="muted">external</span>
+                            !engineModel && (
+                              <span
+                                className="muted"
+                                title={
+                                  f.managed
+                                    ? "Inference engine is offline or indexing this model"
+                                    : undefined
+                                }
+                              >
+                                {f.managed ? "engine offline" : "external"}
+                              </span>
+                            )
                           )}
                         </div>
                       </td>

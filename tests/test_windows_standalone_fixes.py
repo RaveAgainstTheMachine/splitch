@@ -406,3 +406,32 @@ def test_cmd_up_prefers_cluster_ca_pem_over_leaf_router_crt() -> None:
     assert "cluster-ca.pem" in seg, (
         "_cmd_up must resolve sibling cluster-ca.pem for SPLITCH_CA_BUNDLE instead of leaf router.crt"
     )
+    assert "_maybe_start_local_llama_server" in seg, (
+        "_cmd_up must auto-start managed llama-server when no local engine is listening"
+    )
+
+
+def test_maybe_start_local_llama_server_skips_when_disabled_or_remote(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SPLITCH_NO_AUTO_ENGINE", "1")
+    proc, fh = cli._maybe_start_local_llama_server("http://127.0.0.1:8081", tmp_path)
+    assert proc is None and fh is None
+
+    monkeypatch.delenv("SPLITCH_NO_AUTO_ENGINE", raising=False)
+    proc2, fh2 = cli._maybe_start_local_llama_server("http://192.0.2.50:8081", tmp_path)
+    assert proc2 is None and fh2 is None
+
+
+def test_maybe_start_local_llama_server_skips_when_port_already_listening(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import socket
+
+    monkeypatch.delenv("SPLITCH_NO_AUTO_ENGINE", raising=False)
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as srv:
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        port = srv.getsockname()[1]
+        proc, fh = cli._maybe_start_local_llama_server(f"http://127.0.0.1:{port}", tmp_path)
+        assert proc is None and fh is None

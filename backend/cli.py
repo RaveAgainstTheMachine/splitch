@@ -531,6 +531,92 @@ def _build_local_agent_cmd(
     return cmd
 
 
+def _resolve_local_llama_binary(data_root: Path) -> Path | None:
+    """Resolve direct `llama-server` executable (avoiding `.cmd` wrappers on Windows)."""
+    from backend.shared.engines import read_engine_meta
+
+    meta = read_engine_meta()
+    bin_path = str(meta.get("binary_path") or "").strip()
+    if bin_path:
+        p = Path(bin_path)
+        if p.is_file():
+            return p
+    managed_dir = data_root / "engines" / "llama.cpp"
+    for name in ("llama-server.exe", "llama-server"):
+        cand = managed_dir / name
+        if cand.is_file():
+            return cand
+    found = shutil.which("llama-server")
+    if found and not found.lower().endswith((".cmd", ".bat")):
+        return Path(found)
+    return None
+
+
+def _maybe_start_local_llama_server(
+    engine_url: str,
+    data_root: Path,
+) -> tuple[subprocess.Popen[bytes] | None, Any]:
+    """Auto-start managed `llama-server` in router mode when no local engine is listening."""
+    from urllib.parse import urlparse
+
+    if os.getenv("SPLITCH_NO_AUTO_ENGINE", "").strip().lower() in ("1", "true", "yes"):
+        return None, None
+    parsed = urlparse((engine_url or "").strip())
+    host = (parsed.hostname or "").strip().lower()
+    if host not in ("127.0.0.1", "localhost", "::1"):
+        return None, None
+    port = parsed.port or (443 if parsed.scheme == "https" else 8081)
+    # Skip if an engine (llama-server, Ollama, LM Studio, systemd/LaunchAgent) is already listening
+    try:
+        with socket.create_connection((host, port), timeout=0.25):
+            return None, None
+    except OSError:
+        pass
+    llama_bin = _resolve_local_llama_binary(data_root)
+    if llama_bin is None:
+        return None, None
+    storage_dir = Path(
+        os.getenv("SPLITCH_STORAGE_PATH", "").strip() or str(data_root / "models")
+    ).expanduser()
+    kv_dir = storage_dir / ".splitch_kv_cache"
+    logs_dir = data_root / "logs"
+    for d in (storage_dir, kv_dir, logs_dir):
+        d.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        str(llama_bin),
+        "--host",
+        "127.0.0.1",
+        "--port",
+        str(port),
+        "--models-dir",
+        str(storage_dir),
+        "--slot-save-path",
+        str(kv_dir),
+        "--models-max",
+        "1",
+        "--sleep-idle-seconds",
+        "600",
+        "--ctx-size",
+        "8192",
+        "--flash-attn",
+        "on",
+    ]
+    llama_log_path = logs_dir / "llama-server.log"
+    llama_log_fh = open(llama_log_path, "ab")  # noqa: SIM115
+    try:
+        proc = popen_hidden(
+            cmd,
+            stdout=llama_log_fh,
+            stderr=llama_log_fh,
+        )
+    except OSError:
+        with contextlib.suppress(OSError):
+            llama_log_fh.close()
+        return None, None
+    print(f"[splitch] Started managed llama-server (:{port}) -> models {storage_dir}")
+    return proc, llama_log_fh
+
+
 def _cmd_up(args: argparse.Namespace) -> int:
     """Zero-config single-machine startup: launches local agent + router + dashboard together."""
     engine_url = args.engine_url or _detect_local_engine()
@@ -569,6 +655,7 @@ def _cmd_up(args: argparse.Namespace) -> int:
     # Ensure persistent Ed25519 keypair for router <-> agent auth & signed tool approvals
     ephemeral_dir: tempfile.TemporaryDirectory[str] | None = None
     agent_env = dict(env)
+    agent_env.setdefault("SPLITCH_NODE_ID", "local")
     if priv_path.is_file() and not agent_env.get("SPLITCH_ROUTER_PUBLIC_KEY", "").strip():
         _, pub_compact = generate_ed25519_keypair(priv_path, data_dir / "router_ed25519.pub")
         env.setdefault("SPLITCH_ROUTER_PRIVATE_KEY", str(priv_path))
@@ -584,9 +671,11 @@ def _cmd_up(args: argparse.Namespace) -> int:
         env["SPLITCH_ROUTER_PRIVATE_KEY"] = str(ep_priv)
         agent_env["SPLITCH_ROUTER_PUBLIC_KEY"] = pub_compact
 
+    data_root = default_data_root()
+    llama_proc, llama_log_fh = _maybe_start_local_llama_server(engine_url, data_root)
     agent_cmd = _build_local_agent_cmd(args, engine_url, extra)
     print(f"[splitch] Starting local agent (:{args.agent_port}) -> engine {engine_url}")
-    logs_dir = default_data_root() / "logs"
+    logs_dir = data_root / "logs"
     logs_dir.mkdir(parents=True, exist_ok=True)
     agent_log_path = logs_dir / "agent.log"
     agent_log_fh = open(agent_log_path, "ab")  # noqa: SIM115
@@ -619,6 +708,15 @@ def _cmd_up(args: argparse.Namespace) -> int:
             agent_proc.kill()
         with contextlib.suppress(OSError):
             agent_log_fh.close()
+        if llama_proc is not None:
+            llama_proc.terminate()
+            try:
+                llama_proc.wait(timeout=3.0)
+            except subprocess.TimeoutExpired:
+                llama_proc.kill()
+        if llama_log_fh is not None:
+            with contextlib.suppress(OSError):
+                llama_log_fh.close()
         if ephemeral_dir is not None:
             ephemeral_dir.cleanup()
     return 0
