@@ -373,6 +373,10 @@ Authenticated with `SPLITCH_AGENT_TOKEN` when configured:
 | `POST` | `/api/kv/nodes/{node_id}/clear` | Clear all saved KV-prefix snapshots on the target node. |
 | `POST` | `/api/bench/run` | Run multi-node latency/throughput benchmark across aliases or nodes. |
 | `GET` | `/api/bench/history` | List persisted benchmark run history. |
+| `GET` / `POST` | `/api/schedules` | List or create GPU/Gaming-Mode aware scheduled tasks (`once`, `interval`, `cron`; read-only unattended default). |
+| `PATCH` / `DELETE` | `/api/schedules/{task_id}` | Update/pause/resume or delete a scheduled task (cascades run history). |
+| `POST` | `/api/schedules/{task_id}/run-now` | Trigger an immediate unattended read-only run for a scheduled task. |
+| `GET` | `/api/schedules/{task_id}/runs` | List run history for a scheduled task with clickable Agent Chat `conversation_id` links. |
 
 ---
 

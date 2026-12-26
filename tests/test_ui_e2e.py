@@ -191,6 +191,26 @@ def _build_test_spa_app(tmp_path: Path) -> tuple[FastAPI, dict]:
     app.state.chat_store = ChatStore(data_dir / "chats.db")
     app.state.swarm_mgr = chat_router.swarm_mgr  # type: ignore[attr-defined]
     app.include_router(chat_router)
+    from backend.router.memory_distiller import MemoryDistillScheduler
+    from backend.router.schedule_api import build_schedule_router
+    from backend.router.schedule_runner import ScheduleRunner
+    from backend.router.schedule_store import ScheduleStore
+
+    sched_store = ScheduleStore(data_dir / "chats.db")
+    sched_runner = ScheduleRunner(
+        cluster=cluster,
+        chat_store=app.state.chat_store,
+        schedule_store=sched_store,
+        mem_store=mem_store,
+        swarm_mgr=chat_router.swarm_mgr,  # type: ignore[attr-defined]
+        distill_scheduler=MemoryDistillScheduler(),
+        media_service=None,
+        data_dir=data_dir,
+        skills_dir=skills_dir,
+        scopes_file=data_dir / "workspace_scopes.json",
+    )
+    app.state.schedule_store = sched_store
+    app.include_router(build_schedule_router(sched_store, sched_runner, cluster))
     app.include_router(build_memory_router(data_dir, store=mem_store, cluster=cluster))
     app.include_router(build_models_router(cluster, data_dir))
     app.include_router(build_skills_router(cluster, skills_dir))
@@ -2111,3 +2131,62 @@ async def test_ui_e2e_undo_turn_checkpoint(tmp_path: Path, monkeypatch: pytest.M
     finally:
         agent_server.should_exit = True
         await agent_task
+
+
+@pytest.mark.skipif(
+    not CHROMIUM_BIN or not (DIST_DIR / "index.html").exists(),
+    reason="Chromium or dashboard/dist bundle unavailable",
+)
+@pytest.mark.asyncio
+async def test_ui_e2e_schedules_tab_workflow(tmp_path: Path) -> None:
+    """Headless Chromium E2E: create schedule, toggle pause/resume, and open seeded run transcript."""
+    async with _chromium_session(tmp_path) as (port, client, _cdp, eval_js, wait_until, app, _media_state):
+        await eval_js("document.querySelector('button[aria-label=\"Schedules\"]')?.click()")
+        await wait_until("Boolean(document.querySelector('[data-testid=\"schedule-new-btn\"]'))")
+
+        await eval_js("document.querySelector('[data-testid=\"schedule-new-btn\"]')?.click()")
+        await wait_until("Boolean(document.querySelector('[data-testid=\"schedule-create-form\"]'))")
+
+        await eval_js("""(() => {
+            const form = document.querySelector('[data-testid="schedule-create-form"]');
+            const setVal = (el, v) => {
+                const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+                Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, v);
+                el.dispatchEvent(new Event('input', { bubbles: true }));
+                el.dispatchEvent(new Event('change', { bubbles: true }));
+            };
+            setVal(form.querySelector('input[placeholder="Morning Repo Digest"]'), 'E2E Nightly Digest');
+            setVal(form.querySelector('textarea'), 'Summarize recent commits.');
+            form.querySelector('[data-testid="schedule-submit-btn"]').click();
+        })()""")
+        await wait_until(
+            "(document.querySelector('section[aria-label=\"Scheduled tasks\"]')?.textContent || '').includes('E2E Nightly Digest')"
+        )
+
+        # Toggle pause/resume on the created schedule
+        tasks = (await client.get(f"http://127.0.0.1:{port}/api/schedules")).json()
+        assert len(tasks) == 1
+        tid = tasks[0]["id"]
+        assert tasks[0]["enabled"] is True
+
+        await eval_js(f"document.querySelector('[data-testid=\"schedule-toggle-{tid}\"]')?.click()")
+        await wait_until(
+            f"(document.querySelector('[data-testid=\"schedule-row-{tid}\"]')?.textContent || '').includes('Paused')"
+        )
+
+        # Seed a conversation + run and click Open Transcript to navigate into Agent Chat
+        conv_res = await client.post(
+            f"http://127.0.0.1:{port}/api/chat/conversations",
+            json={"title": "E2E Schedule Transcript"},
+        )
+        conv_id = conv_res.json()["id"]
+        app.state.schedule_store.create_run(tid, status="succeeded", conversation_id=conv_id)
+
+        await eval_js(
+            f"document.querySelector('[data-testid=\"schedule-row-{tid}\"] button[aria-expanded]')?.click()"
+        )
+        await wait_until("Boolean(document.querySelector('[data-testid=\"schedule-open-transcript\"]'))")
+        await eval_js("document.querySelector('[data-testid=\"schedule-open-transcript\"]')?.click()")
+        await wait_until(
+            "document.querySelector('button[aria-label=\"Agent Chat\"]')?.getAttribute('aria-selected') === 'true'"
+        )

@@ -453,3 +453,100 @@ class AgentsMdWriteRequest(BaseModel):
     subpath: str = ""
     content: str = Field(default="", max_length=256000)
 
+
+ScheduleTriggerKind = Literal["once", "interval", "cron"]
+ScheduleMisfirePolicy = Literal["skip", "run_once"]
+ScheduleCapabilityScope = Literal["read_only"]
+ScheduleRunStatus = Literal[
+    "queued",
+    "running",
+    "deferred_gaming",
+    "skipped_overlap",
+    "succeeded",
+    "failed",
+    "timed_out",
+    "cancelled",
+]
+
+
+class ScheduledTaskCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    prompt: str = Field(min_length=1, max_length=16000)
+    model_or_alias: str = "auto"
+    trigger_kind: ScheduleTriggerKind
+    trigger_spec: str = Field(min_length=1, max_length=120)
+    timezone: str = "UTC"
+    enabled: bool = True
+    max_runs: int | None = Field(default=None, ge=1)
+    timeout_s: float = Field(default=180.0, ge=5.0, le=1800.0)
+    misfire_policy: ScheduleMisfirePolicy = "skip"
+    defer_during_gaming: bool = True
+    idle_gpu_only: bool = False
+    exec_node: str = ""
+    workspace_subpath: str = ""
+    vault_enabled: bool = False
+    notify_on_complete: bool = False
+    notify_on_failure: bool = True
+
+
+class ScheduledTaskUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    prompt: str | None = Field(default=None, min_length=1, max_length=16000)
+    model_or_alias: str | None = None
+    trigger_kind: ScheduleTriggerKind | None = None
+    trigger_spec: str | None = Field(default=None, min_length=1, max_length=120)
+    timezone: str | None = None
+    enabled: bool | None = None
+    max_runs: int | None = Field(default=None, ge=1)
+    timeout_s: float | None = Field(default=None, ge=5.0, le=1800.0)
+    misfire_policy: ScheduleMisfirePolicy | None = None
+    defer_during_gaming: bool | None = None
+    idle_gpu_only: bool | None = None
+    exec_node: str | None = None
+    workspace_subpath: str | None = None
+    vault_enabled: bool | None = None
+    notify_on_complete: bool | None = None
+    notify_on_failure: bool | None = None
+
+
+class ScheduledTaskRecord(BaseModel):
+    id: str
+    name: str
+    prompt: str
+    model_or_alias: str = "auto"
+    trigger_kind: ScheduleTriggerKind
+    trigger_spec: str
+    timezone: str = "UTC"
+    enabled: bool = True
+    next_run_at: float | None = None
+    last_run_at: float | None = None
+    run_count: int = 0
+    max_runs: int | None = None
+    timeout_s: float = 180.0
+    misfire_policy: ScheduleMisfirePolicy = "skip"
+    defer_during_gaming: bool = True
+    idle_gpu_only: bool = False
+    exec_node: str = ""
+    workspace_subpath: str = ""
+    capability_scope: ScheduleCapabilityScope = "read_only"
+    vault_enabled: bool = False
+    notify_on_complete: bool = False
+    notify_on_failure: bool = True
+    owner: str = "local"
+    created_at: float
+    updated_at: float
+
+
+class ScheduledTaskRunRecord(BaseModel):
+    id: str
+    task_id: str
+    conversation_id: str = ""
+    status: ScheduleRunStatus
+    started_at: float
+    finished_at: float | None = None
+    duration_ms: float | None = None
+    node_id: str = ""
+    model: str = ""
+    error: str | None = None
+    summary: str = ""
+

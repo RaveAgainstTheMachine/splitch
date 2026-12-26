@@ -2,6 +2,7 @@ import { Fragment, lazy, Suspense, useEffect, useId, useRef, useState } from "re
 import {
   Activity,
   BookOpen,
+  CalendarClock,
   Cpu,
   Download,
   Gamepad2,
@@ -32,6 +33,9 @@ const SettingsDialog = lazy(() =>
   import("./components/SettingsDialog").then((m) => ({ default: m.SettingsDialog }))
 );
 const SkillsTab = lazy(() => import("./components/SkillsTab").then((m) => ({ default: m.SkillsTab })));
+const SchedulesTab = lazy(() =>
+  import("./components/SchedulesTab").then((m) => ({ default: m.SchedulesTab }))
+);
 import { SplitchLogo } from "./components/SplitchLogo";
 import { SplitchWordmark } from "./components/SplitchWordmark";
 import {
@@ -49,8 +53,8 @@ import type {
   NodeStatus
 } from "./types";
 
-type TabId = "chat" | "media" | "overview" | "models" | "mcp" | "skills";
-const TAB_ORDER: TabId[] = ["chat", "media", "overview", "models", "mcp", "skills"];
+type TabId = "chat" | "media" | "overview" | "models" | "mcp" | "skills" | "schedules";
+const TAB_ORDER: TabId[] = ["chat", "media", "overview", "models", "mcp", "skills", "schedules"];
 
 function fmtGb(mb: number): string {
   return `${(mb / 1024).toFixed(1)} GB`;
@@ -132,7 +136,8 @@ export default function App() {
     overview: useId(),
     models: useId(),
     mcp: useId(),
-    skills: useId()
+    skills: useId(),
+    schedules: useId()
   };
 
   const checkAuthStatus = async () => {
@@ -561,7 +566,8 @@ export default function App() {
                 { id: "overview", label: "Overview", icon: Activity, dividerAfter: false },
                 { id: "models", label: "Models & Aliases", icon: Layers, dividerAfter: false },
                 { id: "mcp", label: "MCP Servers", icon: Wrench, dividerAfter: false },
-                { id: "skills", label: "Skills Library", icon: BookOpen, dividerAfter: false }
+                { id: "skills", label: "Skills Library", icon: BookOpen, dividerAfter: false },
+                { id: "schedules", label: "Schedules", icon: CalendarClock, dividerAfter: false }
               ] as const
             ).map(({ id, label, icon: Icon, dividerAfter }) => {
               const selected = activeTab === id;
@@ -1065,6 +1071,30 @@ export default function App() {
                   initialSearch={pendingSkillSearch}
                   onError={setErrorMsg}
                   onConfirm={setConfirmState}
+                />
+              </Suspense>
+            )}
+          </div>
+
+          <div
+            ref={(el) => {
+              panelRefs.current.schedules = el;
+            }}
+            role="tabpanel"
+            aria-labelledby={tabIds.schedules}
+            hidden={activeTab !== "schedules" ? ("until-found" as unknown as boolean) : undefined}
+          >
+            {(activeTab === "schedules" || visitedTabs.schedules) && (
+              <Suspense fallback={<div className="empty-state">Loading Schedules…</div>}>
+                <SchedulesTab
+                  nodes={snapshot?.nodes ?? []}
+                  onError={setErrorMsg}
+                  onOpenConversation={(convId) => {
+                    selectTab("chat");
+                    window.dispatchEvent(
+                      new CustomEvent("splitch:open-conversation", { detail: { id: convId } })
+                    );
+                  }}
                 />
               </Suspense>
             )}

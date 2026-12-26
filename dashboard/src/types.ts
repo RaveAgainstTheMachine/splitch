@@ -1542,3 +1542,77 @@ export interface NodeStrataStatus {
   job: StrataJobState;
   error: string | null;
 }
+
+export type ScheduleTriggerKind = "once" | "interval" | "cron";
+export type ScheduleMisfirePolicy = "skip" | "run_once";
+export type ScheduleRunStatus =
+  | "queued"
+  | "running"
+  | "deferred_gaming"
+  | "skipped_overlap"
+  | "succeeded"
+  | "failed"
+  | "timed_out"
+  | "cancelled";
+
+export interface ScheduledTaskCreate {
+  name: string;
+  prompt: string;
+  model_or_alias?: string;
+  trigger_kind: ScheduleTriggerKind;
+  trigger_spec: string;
+  timezone?: string;
+  enabled?: boolean;
+  max_runs?: number | null;
+  timeout_s?: number;
+  misfire_policy?: ScheduleMisfirePolicy;
+  defer_during_gaming?: boolean;
+  idle_gpu_only?: boolean;
+  exec_node?: string;
+  workspace_subpath?: string;
+  vault_enabled?: boolean;
+  notify_on_complete?: boolean;
+  notify_on_failure?: boolean;
+}
+
+export interface ScheduledTaskRecord {
+  id: string;
+  name: string;
+  prompt: string;
+  model_or_alias: string;
+  trigger_kind: ScheduleTriggerKind;
+  trigger_spec: string;
+  timezone: string;
+  enabled: boolean;
+  next_run_at: number | null;
+  last_run_at: number | null;
+  run_count: number;
+  max_runs: number | null;
+  timeout_s: number;
+  misfire_policy: ScheduleMisfirePolicy;
+  defer_during_gaming: boolean;
+  idle_gpu_only: boolean;
+  exec_node: string;
+  workspace_subpath: string;
+  capability_scope: "read_only";
+  vault_enabled: boolean;
+  notify_on_complete: boolean;
+  notify_on_failure: boolean;
+  owner: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface ScheduledTaskRunRecord {
+  id: string;
+  task_id: string;
+  conversation_id: string;
+  status: ScheduleRunStatus;
+  started_at: number;
+  finished_at: number | null;
+  duration_ms: number | null;
+  node_id: string;
+  model: string;
+  error: string | null;
+  summary: string;
+}

@@ -82,6 +82,7 @@ from backend.router.auth import (
     verify_session_token as _verify_session_token,
 )
 from backend.router.chat_api import build_chat_router
+from backend.router.chat_store import ChatStore
 from backend.router.colibri_api import build_colibri_router
 from backend.router.config import default_data_root, load_config
 from backend.router.http_utils import raise_for_agent_error
@@ -89,12 +90,16 @@ from backend.router.kv_api import build_kv_router
 from backend.router.mcp_api import build_mcp_router
 from backend.router.media_api import build_media_router
 from backend.router.memory_api import build_memory_router
+from backend.router.memory_distiller import MemoryDistillScheduler
 from backend.router.memory_store import MemoryStore
 from backend.router.metrics import render_prometheus_metrics
 from backend.router.models_api import build_models_router
 from backend.router.provision_api import JoinTokenManager, build_provision_router
 from backend.router.proxy import build_openai_models_list, forward_inference
 from backend.router.review_api import build_review_router
+from backend.router.schedule_api import build_schedule_router
+from backend.router.schedule_runner import ScheduleRunner
+from backend.router.schedule_store import ScheduleStore
 from backend.router.security_audit import run_security_audit
 from backend.router.settings_api import build_settings_router
 from backend.router.skills_api import build_skills_router
@@ -195,12 +200,14 @@ NODE_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_\-]{0,31}$")
 async def lifespan(_app: FastAPI):
     chats_db = DATA_DIR / "chats.db"
     if chats_db.is_file():
-        from backend.router.chat_store import ChatStore
-
         with contextlib.suppress(OSError, RuntimeError):
             await asyncio.to_thread(lambda: ChatStore(chats_db).recover_interrupted_swarms())
+    with contextlib.suppress(OSError, RuntimeError):
+        await asyncio.to_thread(_schedule_store.recover_interrupted_runs)
     await cluster.start()
+    await _schedule_runner.start()
     yield
+    await _schedule_runner.stop()
     await default_supervisor.shutdown()
     await cluster.stop()
 
@@ -546,6 +553,20 @@ _chat_router = build_chat_router(
     memory_store=_memory_store,
 )
 app.include_router(_chat_router)
+_schedule_store = ScheduleStore(DATA_DIR / "chats.db")
+_schedule_runner = ScheduleRunner(
+    cluster=cluster,
+    chat_store=ChatStore(DATA_DIR / "chats.db"),
+    schedule_store=_schedule_store,
+    mem_store=_memory_store,
+    swarm_mgr=_chat_router.swarm_mgr,  # type: ignore[attr-defined]
+    distill_scheduler=MemoryDistillScheduler(),
+    media_service=_media_service,
+    data_dir=DATA_DIR,
+    skills_dir=SKILLS_DIR,
+    scopes_file=DATA_DIR / "workspace_scopes.json",
+)
+app.include_router(build_schedule_router(_schedule_store, _schedule_runner, cluster))
 app.include_router(build_memory_router(DATA_DIR, store=_memory_store, cluster=cluster))
 app.include_router(build_models_router(cluster, DATA_DIR))
 app.include_router(build_strata_router(cluster))

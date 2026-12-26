@@ -3,6 +3,21 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.75.0] - 2026-12-26
+
+### Scheduled, Timed & Repeating Tasks (Phase 1 MVP)
+- **ST-1 — Zero-Dependency Trigger & 5-Field Cron Evaluator (`backend/shared/cron_eval.py`, `tests/test_scheduled_tasks.py`):**
+  - Added stdlib-only (`datetime` + `zoneinfo.ZoneInfo`) validator and next-fire calculator for `once` (ISO-8601 or finite positive epoch), `interval` (`60s`–`365d`), and DST-safe 5-field `cron` (`*`, `*/n`, `a-b`, `a-b/n`, lists, DOW `0`/`7` = Sunday).
+- **ST-2 — SQLite WAL `ScheduleStore` & Shared Schemas (`backend/shared/models/chat.py`, `backend/router/schedule_store.py`, `tests/test_scheduled_tasks.py`):**
+  - Added `scheduled_tasks` and `scheduled_task_runs` tables sharing `chats.db` (WAL mode, `ON DELETE CASCADE`, `recover_interrupted_runs()` marking abandoned `running`/`queued` rows `failed` on boot).
+- **ST-3 — GPU & Gaming-Mode Aware `ScheduleRunner` (`backend/router/schedule_runner.py`, `tests/test_scheduled_tasks.py`):**
+  - Background asyncio scheduler loop enforcing `overlap_policy: skip`, `misfire_policy: skip`, Gaming-Mode yield deferral (`yield_until_ts` / `cluster.control.gaming_mode`), and `idle_gpu_only` (`active_model_slots`) gating with rate-limited deferral logs.
+  - Executes unattended runs strictly in `read_only` mode (`agent_mode="plan"`, `auto_approve=False`, empty `pending_approvals` fail-closed map) into clickable Agent Chat conversations, auto-disabling `once` tasks and `max_runs`-exhausted schedules, with optional desktop notifications.
+- **ST-4 — Router HTTP API (`/api/schedules/*`) (`backend/router/schedule_api.py`, `backend/router/app.py`, `tests/test_scheduled_tasks.py`):**
+  - Added `GET/POST /api/schedules`, `PATCH/DELETE /api/schedules/{id}`, `POST /api/schedules/{id}/run-now`, and `GET /api/schedules/{id}/runs` (automatically covered by `test_auth_matrix.py` and `test_csrf_guard.py`).
+- **ST-5 — Dashboard `SchedulesTab` & Chromium E2E (`dashboard/src/components/SchedulesTab.tsx`, `dashboard/src/App.tsx`, `dashboard/src/components/ChatTab.tsx`, `dashboard/src/types.ts`, `tests/test_ui_e2e.py`):**
+  - Added lazy-loaded `Schedules` nav tab with trigger builder, Gaming-Mode/Idle-GPU toggles, `Read-Only Default` badge, Pause/Resume/Run-Now/Delete controls, expandable run history, and 1-click **Open Transcript** jumping straight to Agent Chat (`test_ui_e2e_schedules_tab_workflow`).
+
 ## [0.74.0] - 2026-12-26
 
 ### Windows & Installer Hardening: Zero Flashing `cmd` Windows, UTF-8 CLI, Node 22.24.0 LTS, Honest Doctor & Pre-Install Consent Gate

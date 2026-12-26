@@ -614,6 +614,16 @@ export function ChatTab({
   }, []);
 
   useEffect(() => {
+    const onOpenConv = (e: Event) => {
+      const convId = (e as CustomEvent<{ id?: string }>).detail?.id;
+      if (!convId) return;
+      void loadConversations().then(() => setActiveId(convId));
+    };
+    window.addEventListener("splitch:open-conversation", onOpenConv);
+    return () => window.removeEventListener("splitch:open-conversation", onOpenConv);
+  }, []);
+
+  useEffect(() => {
     userScrolledUpRef.current = false;
     if (!activeId) {
       setMessages([]);
