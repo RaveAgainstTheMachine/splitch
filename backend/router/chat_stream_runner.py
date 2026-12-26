@@ -681,7 +681,7 @@ async def stream_chat_events(
                                             resolved_model=decision.target_model,
                                             fallback_reason=last_err_msg[:240],
                                             status_code=status_code,
-                                            latency_ms=round(
+                                            duration_ms=round(
                                                 (time.perf_counter() - started) * 1000.0, 1
                                             ),
                                         )
@@ -785,7 +785,7 @@ async def stream_chat_events(
                             resolved_model=decision.target_model,
                             fallback_reason=err_msg[:240],
                             status_code=status_code if status_code >= 400 else 502,
-                            latency_ms=round((time.perf_counter() - started) * 1000.0, 1),
+                            duration_ms=round((time.perf_counter() - started) * 1000.0, 1),
                         )
                     )
                 )
