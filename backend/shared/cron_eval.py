@@ -13,7 +13,7 @@ from __future__ import annotations
 import math
 import time
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
 from typing import Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -35,14 +35,16 @@ class ParsedCron:
     dow_wildcard: bool
 
 
-def validate_timezone(tz_name: str) -> ZoneInfo:
-    """Validate an IANA timezone name and return its `ZoneInfo`."""
+def validate_timezone(tz_name: str) -> tzinfo:
+    """Validate an IANA timezone name and return its timezone object."""
     clean = (tz_name or "").strip()
     if not clean:
         raise ValueError("Timezone name cannot be empty.")
     try:
         return ZoneInfo(clean)
     except (ZoneInfoNotFoundError, KeyError, ValueError) as exc:
+        if clean.upper() in ("UTC", "ETC/UTC", "GMT"):
+            return UTC
         raise ValueError(f"Invalid IANA timezone: {clean!r}") from exc
 
 
