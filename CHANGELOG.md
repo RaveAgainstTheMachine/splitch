@@ -25,6 +25,9 @@ This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0
   - Added `listening_loopback_ports()` pre-check (`psutil.net_connections`) to skip closed `127.0.0.1` ports before HTTP probes (eliminating the ~2s/port Windows TCP closed-port stall across `run_doctor()`, `_detect_local_engine()`, and `_collect_media_engine()`).
   - Added a 30s TTL cache on `_collect_windows_cim_sync()` (avoiding repeated ~570ms PowerShell WMI spawns) and eliminated the duplicate `detect_gpus_sync()` call inside `get_engine_status()`.
   - Removed blocking `ctrl.poll_once_sync()` before `_run_pystray_tray(ctrl)` so the tray icon appears immediately without a 2s stall when the router isn't up yet.
+- **EB-8 — Universal VRAM Auto-Fit, Persistent Chat Errors & Failed Trace Logging (`backend/cli.py`, `backend/shared/engines.py`, `backend/router/chat_stream_runner.py`, `dashboard/src/App.tsx`):**
+  - Added `--fit on --cache-type-k q8_0 --cache-type-v q8_0` (plus `--parallel 1` in `splitch up`) so `llama-server` automatically fits layers into available GPU/iGPU VRAM and spills excess cleanly to system RAM instead of crashing with `ErrorOutOfDeviceMemory`.
+  - Fixed `App.tsx` `/ws/status` broadcasts unconditionally clearing `errorMsg` (now only clears router connectivity errors), and recorded failed `/api/chat/send` turns in `cluster.record_trace()` so upstream/OOM errors always appear in Traces.
 
 ## [0.75.2] - 2026-12-26
 

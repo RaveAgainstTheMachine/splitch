@@ -670,6 +670,23 @@ async def stream_chat_events(
                                     exclude_nodes.add(decision.node.node_id)
                                     retry_next_node = True
                                     break
+                                spawn_bg(
+                                    cluster.record_trace(
+                                        TraceEntry(
+                                            id=uuid.uuid4().hex[:10],
+                                            timestamp=time.time(),
+                                            endpoint="/api/chat/send",
+                                            requested_model=conv.model,
+                                            resolved_node=decision.node.node_id,
+                                            resolved_model=decision.target_model,
+                                            fallback_reason=last_err_msg[:240],
+                                            status_code=status_code,
+                                            latency_ms=round(
+                                                (time.perf_counter() - started) * 1000.0, 1
+                                            ),
+                                        )
+                                    )
+                                )
                                 yield _sse("error", {"message": last_err_msg})
                                 return
 
@@ -756,7 +773,23 @@ async def stream_chat_events(
                     break
 
             if not upstream_ok:
-                yield _sse("error", {"message": last_err_msg or "Upstream request failed"})
+                err_msg = last_err_msg or "Upstream request failed"
+                spawn_bg(
+                    cluster.record_trace(
+                        TraceEntry(
+                            id=uuid.uuid4().hex[:10],
+                            timestamp=time.time(),
+                            endpoint="/api/chat/send",
+                            requested_model=conv.model,
+                            resolved_node=decision.node.node_id,
+                            resolved_model=decision.target_model,
+                            fallback_reason=err_msg[:240],
+                            status_code=status_code if status_code >= 400 else 502,
+                            latency_ms=round((time.perf_counter() - started) * 1000.0, 1),
+                        )
+                    )
+                )
+                yield _sse("error", {"message": err_msg})
                 return
 
             elapsed_ms = round((time.perf_counter() - started) * 1000.0, 1)

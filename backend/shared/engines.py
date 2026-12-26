@@ -1083,6 +1083,12 @@ def install_llama_service(
         str(sleep_idle_seconds),
         "--ctx-size",
         str(ctx_size),
+        "--cache-type-k",
+        "q8_0",
+        "--cache-type-v",
+        "q8_0",
+        "--fit",
+        "on",
         "--flash-attn",
         "on" if flash_attn else "off",
     ]

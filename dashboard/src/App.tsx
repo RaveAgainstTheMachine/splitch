@@ -204,7 +204,7 @@ export default function App() {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data: DashboardSnapshot = await res.json();
       setSnapshot(data);
-      setErrorMsg(null);
+      setErrorMsg((prev) => (prev && prev.includes("Splitch router") ? null : prev));
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Failed to reach Splitch router");
     }
@@ -350,7 +350,7 @@ export default function App() {
       ws.onmessage = (evt) => {
         try {
           setSnapshot(JSON.parse(evt.data) as DashboardSnapshot);
-          setErrorMsg(null);
+          setErrorMsg((prev) => (prev && prev.includes("Splitch router") ? null : prev));
         } catch {
           // ignore malformed frames
         }
