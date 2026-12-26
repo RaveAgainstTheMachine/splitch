@@ -818,8 +818,7 @@ def test_r2_3_second_opinion_releases_lease_on_upstream_error(tmp_path: Path) ->
 
 
 def _write_fake_colibri_script(path: Path, version_text: str) -> Path:
-    script = f"""#!{sys.executable}
-import json
+    body = f"""import json
 import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -832,12 +831,12 @@ if "serve" in sys.argv:
 
     class H(BaseHTTPRequestHandler):
         def do_GET(self):
-            body = json.dumps({{"status": "ok"}}).encode()
+            payload = json.dumps({{"status": "ok"}}).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Content-Length", str(len(payload)))
             self.end_headers()
-            self.wfile.write(body)
+            self.wfile.write(payload)
 
         def log_message(self, *args):
             return
@@ -845,7 +844,16 @@ if "serve" in sys.argv:
     HTTPServer(("127.0.0.1", port), H).serve_forever()
 sys.exit(2)
 """
-    path.write_text(script, encoding="utf-8")
+    if sys.platform == "win32":
+        py_script = path.with_suffix(".py")
+        cmd_script = path.with_suffix(".cmd")
+        py_script.write_text(body, encoding="utf-8")
+        cmd_script.write_text(
+            f'@echo off\r\n"{sys.executable}" "{py_script}" %*\r\n', encoding="utf-8"
+        )
+        return cmd_script
+
+    path.write_text(f"#!{sys.executable}\n{body}", encoding="utf-8")
     path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     return path
 
