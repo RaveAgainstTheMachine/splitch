@@ -519,7 +519,9 @@ def test_api_system_engine_install_auth_validation_and_install(
     assert r_bad_backend.status_code == 422
 
     # 4) Valid install requests succeed against real loopback release server (POSIX shell-script binary stub)
-    if sys.platform != "win32":
+    import os
+
+    if os.name != "nt":
         with _local_release_server(monkeypatch, llama_tag="b5500", sd_tag="master-123-abc"):
             r_llama = local_client.post(
                 "/api/system/engine/install",
