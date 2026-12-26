@@ -116,7 +116,13 @@ from backend.shared.bench import (
     run_benchmark_suite,
 )
 from backend.shared.cluster_join import convert_standalone_to_worker
-from backend.shared.engines import EngineStatus, get_engine_status
+from backend.shared.engines import (
+    EngineActionResult,
+    EngineBackend,
+    EngineStatus,
+    get_engine_status,
+    install_or_update_engine,
+)
 from backend.shared.models import (
     AuthLoginRequest,
     AuthStatusResponse,
@@ -898,6 +904,30 @@ async def get_system_engine(
     return await asyncio.to_thread(
         get_engine_status, check_remote=check_remote, channel=channel
     )
+
+
+class EngineInstallRequest(BaseModel):
+    engine: Literal["llama.cpp", "sd.cpp"] = "llama.cpp"
+    backend: EngineBackend = "auto"
+    force: bool = True
+
+
+@app.post("/api/system/engine/install", response_model=EngineActionResult)
+async def post_system_engine_install(
+    req: EngineInstallRequest,
+    request: Request,
+) -> EngineActionResult:
+    _assert_ui_update_allowed(request)
+    res = await asyncio.to_thread(
+        install_or_update_engine,
+        req.engine,
+        backend=req.backend,
+        force=req.force,
+    )
+    if res.ok and res.action in ("install", "update"):
+        with contextlib.suppress(OSError, RuntimeError, ValueError):
+            await cluster.refresh_update_summary(fetch_remote=False)
+    return res
 
 
 @app.get("/api/system/update-status", response_model=UpdateStatus)

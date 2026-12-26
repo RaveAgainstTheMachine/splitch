@@ -496,4 +496,113 @@ describe("SecuritySystemPane v0.64.0 community & bug report links", () => {
 
     expect(calls.some((c) => c.url === "/api/desktop/shortcuts/recreate" && c.method === "POST")).toBe(true);
   });
+
+  it("renders backend mismatch warning and Switch button calling POST /api/system/engine/install", async () => {
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    const calls: Array<{ url: string; method?: string; body?: string }> = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      calls.push({ url, method: init?.method, body: init?.body ? String(init.body) : undefined });
+      if (url.startsWith("/api/system/engine/install")) {
+        return new Response(
+          JSON.stringify({ ok: true, engine: "llama.cpp", action: "install", backend: "vulkan", current_tag: "b13581" }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (url.startsWith("/api/system/engine")) {
+        return new Response(
+          JSON.stringify({
+            platform: "Windows",
+            arch: "AMD64",
+            recommended_backend: "vulkan",
+            installed_backend: "cpu",
+            backend_mismatch: true,
+            supported_backends: ["auto", "cuda", "vulkan", "sycl", "cpu"],
+            cuda_version: null,
+            installed: [],
+            latest_llama_tag: "b13581",
+            update_available: true,
+            error: null
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (url.startsWith("/api/system/doctor")) {
+        return new Response(
+          JSON.stringify({ checks: [], ok: true, summary: "" }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (url.startsWith("/api/system/update-status")) {
+        return new Response(
+          JSON.stringify({
+            version: "0.76.0",
+            app_dir: "/tmp/splitch",
+            install_mode: "managed",
+            is_git_repo: true,
+            branch: "dev",
+            local_sha: "abc1234",
+            remote_sha: "abc1234",
+            behind_count: 0,
+            update_available: false,
+            recent_remote_commits: [],
+            error: null
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (url.startsWith("/api/system/update-cluster/status")) {
+        return new Response(
+          JSON.stringify({ status: "idle", action: "update", nodes: [] }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 200, headers: { "Content-Type": "application/json" } });
+    }) as unknown as typeof fetch;
+
+    await act(async () => {
+      root!.render(
+        <SecuritySystemPane
+          settings={makeSettings()}
+          setSettings={vi.fn()}
+          originsText=""
+          setOriginsText={vi.fn()}
+          saving={false}
+          saveSettings={vi.fn(async () => {})}
+          snapshot={null}
+        />
+      );
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const el = container;
+    expect(el.querySelector('[data-testid="engine-backend-mismatch-banner"]')).not.toBeNull();
+    expect(el.textContent).toContain("installed cpu, recommended vulkan");
+
+    const switchBtn = el.querySelector(
+      '[data-testid="switch-recommended-backend-btn"]'
+    ) as HTMLButtonElement | null;
+    expect(switchBtn).not.toBeNull();
+    expect(switchBtn!.textContent?.trim()).toBe("Switch to vulkan");
+
+    await act(async () => {
+      switchBtn!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const installCall = calls.find((c) => c.url === "/api/system/engine/install");
+    expect(installCall).toBeDefined();
+    expect(installCall!.method).toBe("POST");
+    expect(JSON.parse(installCall!.body || "{}")).toMatchObject({
+      engine: "llama.cpp",
+      backend: "vulkan",
+      force: true
+    });
+  });
 });

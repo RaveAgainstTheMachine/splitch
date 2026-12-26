@@ -764,6 +764,30 @@ def run_doctor(
             )
         )
     checks.append(_probe_local_engines(eng_status.installed))
+    if eng_status.installed_backend:
+        if eng_status.backend_mismatch:
+            checks.append(
+                DoctorCheck(
+                    name="engine_backend",
+                    status="warn",
+                    summary=(
+                        f"llama.cpp installed with '{eng_status.installed_backend}' backend, "
+                        f"but host recommends '{eng_status.recommended_backend}'"
+                    ),
+                    fix=(
+                        f"Run: splitch doctor --fix  or  splitch engine install llama.cpp "
+                        f"--backend {eng_status.recommended_backend} --force"
+                    ),
+                )
+            )
+        else:
+            checks.append(
+                DoctorCheck(
+                    name="engine_backend",
+                    status="ok",
+                    summary=f"llama.cpp using recommended '{eng_status.installed_backend}' backend",
+                )
+            )
     sd_inst = next((e for e in eng_status.installed if e.engine == "sd.cpp"), None)
     checks.append(_probe_local_media_engines(sd_inst.path if sd_inst else None))
 
@@ -1599,6 +1623,7 @@ def perform_update(
     if with_engine:
         eff_ch = resolve_engine_channel(engine_channel)
         eng_meta = read_engine_meta()
+        prev_eng_backend = str(eng_meta.get("backend") or "").strip().lower()
         eng_target: EngineTarget = (
             "ollama" if str(eng_meta.get("engine") or "") == "ollama" else "llama.cpp"
         )
@@ -1616,6 +1641,14 @@ def perform_update(
             return result
         if eng_res.action in ("install", "update"):
             result.updated = True
+            if (
+                prev_eng_backend
+                and eng_res.backend
+                and prev_eng_backend != eng_res.backend.lower()
+            ):
+                result.steps.append(
+                    f"Upgraded {eng_target} backend: {prev_eng_backend} -> {eng_res.backend} ({eng_res.current_tag})"
+                )
         if read_sd_engine_meta():
             sd_res = install_or_update_engine(
                 "sd.cpp", backend=engine_backend, channel=eff_ch, force=force, progress=progress

@@ -3,6 +3,22 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.76.0] - 2026-12-26
+
+### Universal Engine Backend Detection, Auto-Upgrade on Update/Install, Doctor `--fix`, UI Switcher & Real Cross-Platform CI
+- **EB-1 — Universal Backend Mismatch Detection & Schema Parity (`backend/shared/engines.py`, `backend/shared/models/telemetry.py`, `backend/router/telemetry.py`, `dashboard/src/types.ts`, `tests/test_engine_backend_switcher.py`):**
+  - Added `installed_backend`, `backend_mismatch`, and `supported_backends` to `EngineStatus`, plus `list_supported_backends_for_host()`, and mirrored `engine_backend_mismatch` / `installed_engine_backend` / `recommended_engine_backend` onto `UpdateSummary`.
+  - Fixed `install_or_update_engine()` for `llama.cpp` and `sd.cpp` to detect `prev_backend != eff_backend` instead of short-circuiting to `noop` when `prev_tag == tag`.
+- **EB-2 — Doctor Check & Auto-Remediation (`backend/shared/updater.py`, `backend/shared/doctor_registry.py`, `tests/test_engine_backend_switcher.py`):**
+  - Added `engine_backend` check in `run_doctor()` flagging suboptimal installed backends (e.g. `cpu` on a `vulkan`/`cuda`/`rocm`/`metal` host) and registered `engine_backend_upgrade` (`auto_fix=True`) in `doctor_registry.py`.
+- **EB-3 — Install & Update Backend Visibility (`install.ps1`, `install.sh`, `backend/shared/updater.py`):**
+  - Displayed auto-detected backend and `-EngineBackend` / `--engine-backend` override hint in the pre-install approval plan table, and logged explicit `"Upgraded <engine> backend: <old> -> <new>"` steps in `perform_update()`.
+- **EB-4 — Router API & Dashboard UI Backend Switcher (`backend/router/app.py`, `dashboard/src/components/settings/SecuritySystemPane.tsx`, `docs/wiki/API-Reference.md`, `dashboard/src/components/__tests__/SecuritySystemPane.test.tsx`):**
+  - Added `POST /api/system/engine/install` (guarded by `_assert_ui_update_allowed`), a mismatch warning banner with 1-click **Switch to `<recommended>`** button, and a **Backend** `<select>` + **Switch / Reinstall Backend** control in Settings → Security & System.
+- **EB-5 — Real Cross-Platform `splitch up` E2E & Windows `install.ps1` CI Smoke (`tests/test_up_lifecycle_e2e.py`, `.github/workflows/ci.yml`):**
+  - Added `tests/test_up_lifecycle_e2e.py` spawning a real `splitch up` subprocess with auto-TLS (`cluster-ca.pem` + `router_api_key.key`) verifying `online=True`, `poll_failures=0`, and `inventory[0].node_id == "local"`.
+  - Added an actual `install.ps1 -Local -NoUiBuild -Engine none -NoDesktop -Yes` + `splitch.cmd version` + `splitch.cmd doctor` smoke step on `windows-latest` CI.
+
 ## [0.75.2] - 2026-12-26
 
 ### Windows EQ12 Live Fixes: `router_api_key.key` Parity, `uv` Junction Fallback & Process-Safe Upgrade

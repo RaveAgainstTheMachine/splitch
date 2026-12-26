@@ -316,6 +316,25 @@ jobs:
           }
           Write-Host "install.ps1 parsed cleanly under Windows PowerShell $($PSVersionTable.PSVersion)"
 
+      - name: Smoke test install.ps1 in isolated temp LOCALAPPDATA
+        if: matrix.os == 'windows-latest'
+        shell: powershell
+        run: |
+          $tmpRoot = Join-Path $env:RUNNER_TEMP "splitch-win-smoke"
+          if (Test-Path $tmpRoot) { Remove-Item -Recurse -Force $tmpRoot }
+          New-Item -ItemType Directory -Force -Path $tmpRoot | Out-Null
+          $env:SPLITCH_DATA_ROOT = $tmpRoot
+          $env:SPLITCH_YES = "1"
+          & (Join-Path $PWD "install.ps1") -Local -NoUiBuild -Engine none -NoDesktop -Yes
+          if ($LASTEXITCODE -ne 0) { throw "install.ps1 smoke test failed ($LASTEXITCODE)" }
+          $shim = Join-Path $tmpRoot "bin\splitch.cmd"
+          if (-not (Test-Path $shim)) { throw "splitch.cmd shim missing at $shim" }
+          $ver = (& $shim version | Out-String).Trim()
+          Write-Host "Smoke splitch version: $ver"
+          if ($LASTEXITCODE -ne 0 -or -not $ver.StartsWith("splitch ")) { throw "splitch version failed: $ver" }
+          & $shim doctor
+          if ($LASTEXITCODE -gt 1) { throw "splitch doctor failed with exit code $LASTEXITCODE" }
+
       - name: Run cross-platform pytest suite
         run: uv run --no-sync pytest --ignore=tests/test_ui_e2e.py --ignore=tests/test_installer.py -v -o faulthandler_timeout=45 -o faulthandler_exit_on_timeout=true --durations=10
 

@@ -39,7 +39,8 @@ curl http://localhost:8080/v1/models
 | `GET` | `/api/system/doctor?check_updates=false` | Structured environment diagnostics (Python, `uv`, Node, GPU, engine binary, local engines, SQLite, auth). |
 | `GET` | `/api/security/audit?refresh=false` | Return the cached or fresh offline supply-chain, MCP, Skill, and binary integrity audit report. |
 | `POST` | `/api/security/audit` | Run an on-demand supply-chain, OSV.dev CVE (`include_cve=true`), MCP, Skill, and binary integrity audit. |
-| `GET` | `/api/system/engine?check_remote=false&channel=tested` | Hardware accelerator detection, installed engines & managed runtimes (`uv`, `Node.js`), and version status against `tested` (CI-verified ceiling) or `latest` channel. |
+| `GET` | `/api/system/engine?check_remote=false&channel=tested` | Hardware accelerator detection, installed engines & managed runtimes (`uv`, `Node.js`), `installed_backend`, `backend_mismatch`, `supported_backends`, and version status against `tested` (CI-verified ceiling) or `latest` channel. |
+| `POST` | `/api/system/engine/install` | Install or switch managed inference/media engine backend (`llama.cpp` / `sd.cpp`, `auto`/`cuda`/`rocm`/`vulkan`/`sycl`/`metal`/`cpu`). |
 | `GET` | `/api/system/update-status?fetch=false` | Current version, git branch/SHA, dirty status, and upstream commit diff (`fetch=true` runs `git fetch`). |
 | `POST` | `/api/control` | Update `gaming_mode` (`bool`) and/or `force_node` (`"auto"` or node ID). |
 | `POST` | `/api/nodes` | Dynamically register or update a compute node (`NodeRegisterRequest`). |

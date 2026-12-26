@@ -68,6 +68,9 @@ class EngineStatus(BaseModel):
     platform: str
     arch: str
     recommended_backend: str
+    installed_backend: str = ""
+    backend_mismatch: bool = False
+    supported_backends: list[str] = Field(default_factory=list)
     cuda_version: str | None = None
     gpu_vendors: list[str] = Field(default_factory=list)
     detected_gpus: list[GpuDevice] = Field(default_factory=list)
@@ -211,6 +214,17 @@ def _norm_arch(raw: str | None = None) -> str:
     if m in ("arm64", "aarch64"):
         return "arm64"
     return m
+
+
+def list_supported_backends_for_host() -> list[str]:
+    """Return valid llama.cpp / sd.cpp backend options for the current OS and architecture."""
+    os_name = _norm_os()
+    arch = _norm_arch()
+    if os_name == "macos":
+        return ["auto", "metal", "cpu"] if arch == "arm64" else ["auto", "cpu"]
+    if os_name in ("win", "windows"):
+        return ["auto", "cuda", "vulkan", "sycl", "cpu"]
+    return ["auto", "cuda", "rocm", "vulkan", "sycl", "cpu"]
 
 
 def detect_engine_hardware() -> tuple[str, str | None]:
@@ -573,17 +587,25 @@ def get_engine_status(
     eff_backend = rec_backend if backend_override == "auto" else backend_override
     installed = detect_installed_engines()
     meta = read_engine_meta()
+    installed_backend = str(meta.get("backend") or "").strip().lower()
+    backend_mismatch = bool(
+        installed_backend and eff_backend and installed_backend != eff_backend
+    )
 
     st = EngineStatus(
         platform=platform.system(),
         arch=platform.machine(),
         recommended_backend=eff_backend,
+        installed_backend=installed_backend,
+        backend_mismatch=backend_mismatch,
+        supported_backends=list_supported_backends_for_host(),
         cuda_version=cuda_ver,
         gpu_vendors=sorted({g.vendor for g in detected_gpus}),
         detected_gpus=detected_gpus,
         installed=installed,
         managed_meta=meta,
         channel=eff_channel,
+        update_available=backend_mismatch,
     )
 
     if check_remote:
@@ -604,7 +626,7 @@ def get_engine_status(
             st.matched_cudart_asset = str(rt_a["name"]) if rt_a else None
             llama_upd = _compare_build_tags(llama_inst.build_tag, tag) if llama_inst else False
             if llama_inst:
-                st.update_available = llama_upd
+                st.update_available = bool(llama_upd or backend_mismatch)
             if llama_inst or tag:
                 components.append(
                     ComponentUpdateInfo(
@@ -613,7 +635,7 @@ def get_engine_status(
                         kind="engine",
                         current_version=(llama_inst.build_tag or llama_inst.version) if llama_inst else "",
                         latest_version=tag or "",
-                        update_available=llama_upd,
+                        update_available=bool(llama_upd or backend_mismatch),
                         managed=bool(llama_inst and llama_inst.managed),
                         release_url=(
                             f"https://github.com/ggml-org/llama.cpp/releases/tag/{tag}"
@@ -1461,6 +1483,8 @@ def install_or_update_engine(
         eff_backend = rec_backend if backend == "auto" else backend
         prev_meta = read_sd_engine_meta()
         prev_tag = str(prev_meta.get("tag") or "")
+        prev_backend = str(prev_meta.get("backend") or "").strip().lower()
+        backend_changed = bool(prev_backend and eff_backend and prev_backend != eff_backend)
         try:
             with step_ctx("Resolving stable-diffusion.cpp release"):
                 tag, assets = fetch_latest_sd_release(resolved_version)
@@ -1472,7 +1496,7 @@ def install_or_update_engine(
                 previous_tag=prev_tag,
                 error=f"Failed to resolve stable-diffusion.cpp release '{resolved_version}': {exc}",
             )
-        if prev_tag and not force and prev_tag == tag:
+        if prev_tag and not force and not backend_changed and prev_tag == tag:
             if progress:
                 progress.ok(f"stable-diffusion.cpp already up to date ({prev_tag})")
             return EngineActionResult(
@@ -1565,6 +1589,8 @@ def install_or_update_engine(
     eff_backend = rec_backend if backend == "auto" else backend
     prev_meta = read_engine_meta()
     prev_tag = str(prev_meta.get("tag") or "")
+    prev_backend = str(prev_meta.get("backend") or "").strip().lower()
+    backend_changed = bool(prev_backend and eff_backend and prev_backend != eff_backend)
 
     try:
         with step_ctx("Resolving llama.cpp release"):
@@ -1578,7 +1604,7 @@ def install_or_update_engine(
             error=f"Failed to resolve llama.cpp release '{resolved_version}': {exc}",
         )
 
-    if prev_tag and not force and not _compare_build_tags(prev_tag, tag):
+    if prev_tag and not force and not backend_changed and not _compare_build_tags(prev_tag, tag):
         if progress:
             progress.ok(f"llama.cpp already up to date ({prev_tag})")
         return EngineActionResult(

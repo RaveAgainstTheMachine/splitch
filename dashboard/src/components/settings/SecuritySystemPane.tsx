@@ -108,6 +108,9 @@ export function SecuritySystemPane({
   const [keyBusy, setKeyBusy] = useState(false);
   const [rotatedApiKey, setRotatedApiKey] = useState<string | null>(null);
   const [keyNotice, setKeyNotice] = useState<string | null>(null);
+  const [selectedBackend, setSelectedBackend] = useState<string>("auto");
+  const [switchingBackend, setSwitchingBackend] = useState(false);
+  const [backendNotice, setBackendNotice] = useState<string | null>(null);
   const pollTimerRef = useRef<number | null>(null);
   const healthTimerRef = useRef<number | null>(null);
 
@@ -998,9 +1001,133 @@ export function SecuritySystemPane({
             <div className="probe-row">
               <span className="muted">Recommended Backend</span>
               <span className="pill pill--accent">{engineStatus.recommended_backend}</span>
+              {engineStatus.installed_backend && (
+                <span className="muted">
+                  Installed: <code>{engineStatus.installed_backend}</code>
+                </span>
+              )}
               {engineStatus.cuda_version && (
                 <span className="pill">CUDA {engineStatus.cuda_version}</span>
               )}
+            </div>
+            {engineStatus.backend_mismatch && (
+              <div
+                className="probe-row"
+                data-testid="engine-backend-mismatch-banner"
+              >
+                <span className="cap-tag cap-tag--warn">
+                  Faster GPU backend available: installed {engineStatus.installed_backend}, recommended{" "}
+                  {engineStatus.recommended_backend}
+                </span>
+                <button
+                  type="button"
+                  className="btn btn--sm btn--accent"
+                  data-testid="switch-recommended-backend-btn"
+                  disabled={switchingBackend}
+                  onClick={async () => {
+                    setSwitchingBackend(true);
+                    setBackendNotice(null);
+                    try {
+                      const res = await fetch("/api/system/engine/install", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({
+                          engine: "llama.cpp",
+                          backend: engineStatus.recommended_backend,
+                          force: true
+                        })
+                      });
+                      const data = (await res.json().catch(() => ({}))) as {
+                        ok?: boolean;
+                        backend?: string;
+                        current_tag?: string;
+                        error?: string;
+                        detail?: string;
+                      };
+                      if (res.ok && data.ok) {
+                        const msg = `Switched llama.cpp backend to ${data.backend || engineStatus.recommended_backend}${data.current_tag ? ` (${data.current_tag})` : ""}`;
+                        setBackendNotice(msg);
+                        onSavedNotice?.(msg);
+                        await loadSystemDiagnostics(false);
+                      } else {
+                        setBackendNotice(data.error || data.detail || "Failed to switch backend");
+                      }
+                    } finally {
+                      setSwitchingBackend(false);
+                    }
+                  }}
+                >
+                  {switchingBackend
+                    ? "Switching…"
+                    : `Switch to ${engineStatus.recommended_backend}`}
+                </button>
+              </div>
+            )}
+            <div className="probe-row">
+              <label className="inline-field">
+                <span className="muted">Engine Backend</span>
+                <select
+                  aria-label="Engine Backend"
+                  data-testid="engine-backend-select"
+                  disabled={switchingBackend}
+                  value={selectedBackend}
+                  onChange={(e) => setSelectedBackend(e.target.value)}
+                >
+                  {(
+                    engineStatus.supported_backends &&
+                    engineStatus.supported_backends.length > 0
+                      ? engineStatus.supported_backends
+                      : ["auto", "cuda", "rocm", "vulkan", "sycl", "metal", "cpu"]
+                  ).map((b) => (
+                    <option key={b} value={b}>
+                      {b === "auto"
+                        ? `auto (${engineStatus.recommended_backend})`
+                        : b}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button
+                type="button"
+                className="btn btn--sm"
+                data-testid="install-backend-btn"
+                disabled={switchingBackend}
+                onClick={async () => {
+                  setSwitchingBackend(true);
+                  setBackendNotice(null);
+                  try {
+                    const res = await fetch("/api/system/engine/install", {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({
+                        engine: "llama.cpp",
+                        backend: selectedBackend,
+                        force: true
+                      })
+                    });
+                    const data = (await res.json().catch(() => ({}))) as {
+                      ok?: boolean;
+                      backend?: string;
+                      current_tag?: string;
+                      error?: string;
+                      detail?: string;
+                    };
+                    if (res.ok && data.ok) {
+                      const msg = `Installed llama.cpp (${data.backend || selectedBackend}${data.current_tag ? `, ${data.current_tag}` : ""})`;
+                      setBackendNotice(msg);
+                      onSavedNotice?.(msg);
+                      await loadSystemDiagnostics(false);
+                    } else {
+                      setBackendNotice(data.error || data.detail || "Failed to install backend");
+                    }
+                  } finally {
+                    setSwitchingBackend(false);
+                  }
+                }}
+              >
+                {switchingBackend ? "Installing…" : "Switch / Reinstall Backend"}
+              </button>
+              {backendNotice && <span className="muted">{backendNotice}</span>}
             </div>
             {(engineStatus.detected_gpus ?? []).map((g) => (
               <div key={`${g.index}-${g.bus_id ?? g.name}`} className="probe-row">

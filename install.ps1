@@ -575,6 +575,9 @@ function Show-InstallPlanAndConfirm {
         Write-Host ("  {0,-24} {1,-22} {2,-12} {3} MB" -f "dashboard node_modules", "registry.npmjs.org", "Install", $UiMb)
     }
     Write-Host ("  {0,-24} {1,-22} {2,-12} {3} MB" -f "Inference ($TargetEngine)", "llama.cpp GitHub", $EngAction, $EngMb)
+    if ($TargetEngine -ne "none") {
+        Write-Host ("  {0,-24} {1,-22} {2,-12} {3}" -f "  -> backend", "auto-detected", $TargetBackend, "(override: -EngineBackend)")
+    }
     if ($WithMedia) {
         Write-Host ("  {0,-24} {1,-22} {2,-12} {3} MB" -f "Media (sd.cpp)", "sd.cpp GitHub", $MediaAction, $MediaMb)
     }
@@ -587,7 +590,7 @@ function Show-InstallPlanAndConfirm {
             throw "Insufficient disk space on drive ${DriveName}: ($FreeMb MB available, $TotalNeedMb MB required incl. $MarginMb MB margin)."
         }
     }
-    Write-Host "  Optional flags   : -Engine none | -NoUiBuild | -AgentOnly | -Yes"
+    Write-Host "  Optional flags   : -Engine none | -EngineBackend <auto|cuda|vulkan|sycl|cpu> | -NoUiBuild | -AgentOnly | -Yes"
 
     if ($Yes) {
         Write-Ok "Auto-approved via -Yes / SPLITCH_YES=1"

@@ -485,8 +485,11 @@ def test_perform_update_check_only_and_with_engine_managed_runtimes(
     _write_fake_cli(uv_bin, "uv 0.13.4 (old)")
     _write_fake_cli(node_bin, "v22.13.0")
 
-    # Seed engine.json matching loopback llama.cpp tag so install_or_update_engine is a noop
-    write_engine_meta({"engine": "llama.cpp", "tag": "b5000", "backend": "cpu"})
+    # Seed engine.json matching loopback llama.cpp tag and host backend so install_or_update_engine is a noop
+    from backend.shared.engines import detect_engine_hardware
+
+    host_backend, _ = detect_engine_hardware()
+    write_engine_meta({"engine": "llama.cpp", "tag": "b5000", "backend": host_backend})
 
     uv_archive, uv_url, _ = select_uv_archive()
     node_archive, node_url, _ = select_node_archive()

@@ -267,6 +267,9 @@ class UpdateSummary(BaseModel):
     checked_at: float = 0.0
     engine_update_available: bool = False
     runtime_update_available: bool = False
+    engine_backend_mismatch: bool = False
+    installed_engine_backend: str = ""
+    recommended_engine_backend: str = ""
     latest_llama_tag: str = ""
     component_updates: list[dict[str, Any]] = Field(default_factory=list)
 

@@ -479,6 +479,9 @@ confirm_install_plan() {
     printf '  %-24s %-22s %-14s %s\n' "dashboard node_modules" "registry.npmjs.org" "Install" "${_ui_mb} MB"
   fi
   printf '  %-24s %-22s %-14s %s\n' "Inference ($SPLITCH_ENGINE)" "llama.cpp GitHub" "$_need_eng" "${_eng_mb} MB"
+  if [ "$SPLITCH_ENGINE" != "none" ]; then
+    printf '  %-24s %-22s %-14s %s\n' "  -> backend" "auto-detected" "$SPLITCH_ENGINE_BACKEND" "(override: --engine-backend)"
+  fi
   if [ "$SPLITCH_WITH_MEDIA" = "1" ]; then
     printf '  %-24s %-22s %-14s %s\n' "Media (sd.cpp)" "sd.cpp GitHub" "$_need_media" "${_media_mb} MB"
   fi
@@ -491,7 +494,7 @@ confirm_install_plan() {
       die "Insufficient disk space: ${_free_mb} MB available, ${_total_need_mb} MB required (incl. ${_margin_mb} MB margin)."
     fi
   fi
-  printf '  Optional flags   : --engine none | --no-ui-build | --agent-only | --yes\n'
+  printf '  Optional flags   : --engine none | --engine-backend <auto|cuda|rocm|vulkan|sycl|metal|cpu> | --no-ui-build | --agent-only | --yes\n'
 
   if [ "$SPLITCH_YES" = "1" ]; then
     ok "Auto-approved via --yes / SPLITCH_YES=1"

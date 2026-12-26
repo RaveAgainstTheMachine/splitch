@@ -57,6 +57,7 @@ class DoctorRepairRule:
     description: str
     detect: Callable[[DoctorContext], DoctorCheck | None]
     repair: Callable[[DoctorContext, DoctorCheck | None], list[str]]
+    auto_fix: bool = True
 
 
 _MANAGED_LLAMA_VALUE_FLAGS = (
@@ -922,6 +923,44 @@ def _repair_desktop_tray_service(
 # ---------------------------------------------------------------------------
 
 
+def _detect_engine_backend_upgrade(ctx: DoctorContext) -> DoctorCheck | None:
+    """Detect managed llama.cpp installed with a suboptimal backend (e.g. cpu on vulkan/cuda)."""
+    from backend.shared.engines import detect_engine_hardware, read_engine_meta
+    from backend.shared.updater import DoctorCheck
+
+    meta = read_engine_meta()
+    installed_backend = str(meta.get("backend") or "").strip().lower()
+    if not installed_backend:
+        return None
+    rec_backend, _ = detect_engine_hardware()
+    rec_lo = (rec_backend or "").strip().lower()
+    if not rec_lo or installed_backend == rec_lo:
+        return None
+    return DoctorCheck(
+        name="engine_backend",
+        status="warn",
+        summary=(
+            f"llama.cpp installed with '{installed_backend}' backend, "
+            f"but host recommends '{rec_lo}'"
+        ),
+        fix=f"Run: splitch doctor --fix  (switches to '{rec_lo}')",
+    )
+
+
+def _repair_engine_backend_upgrade(
+    ctx: DoctorContext, check: DoctorCheck | None
+) -> list[str]:
+    """Reinstall managed llama.cpp with recommended backend and restart active engine services."""
+    from backend.shared.engines import install_or_update_engine, read_engine_meta
+
+    prev_backend = str(read_engine_meta().get("backend") or "").strip().lower()
+    res = install_or_update_engine(engine="llama.cpp", backend="auto", force=True)
+    if not res.ok:
+        return [f"Failed to upgrade llama.cpp backend: {res.error}"]
+    actions = [f"Upgraded llama.cpp backend: {prev_backend} -> {res.backend} ({res.current_tag})"]
+    return actions
+
+
 DOCTOR_REPAIRS: tuple[DoctorRepairRule, ...] = (
     DoctorRepairRule(
         id="legacy_placeholder_repo_url",
@@ -1010,6 +1049,15 @@ DOCTOR_REPAIRS: tuple[DoctorRepairRule, ...] = (
         description="Verify configured desktop/menu-bar tray is running and LaunchAgent KeepAlive is current",
         detect=_detect_desktop_tray_service,
         repair=_repair_desktop_tray_service,
+    ),
+    DoctorRepairRule(
+        id="engine_backend_upgrade",
+        introduced_in="v0.76.0",
+        check_name="engine_backend",
+        description="Upgrade managed llama.cpp backend when host recommends a faster GPU backend (e.g. cpu -> vulkan/cuda)",
+        detect=_detect_engine_backend_upgrade,
+        repair=_repair_engine_backend_upgrade,
+        auto_fix=True,
     ),
 )
 

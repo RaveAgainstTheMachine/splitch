@@ -236,6 +236,9 @@ export interface UpdateSummary {
   checked_at: number;
   engine_update_available: boolean;
   runtime_update_available?: boolean;
+  engine_backend_mismatch?: boolean;
+  installed_engine_backend?: string;
+  recommended_engine_backend?: string;
   latest_llama_tag: string;
   component_updates?: ComponentUpdateInfo[];
 }
@@ -1279,6 +1282,9 @@ export interface EngineStatus {
   platform: string;
   arch: string;
   recommended_backend: string;
+  installed_backend?: string;
+  backend_mismatch?: boolean;
+  supported_backends?: string[];
   cuda_version: string | null;
   gpu_vendors?: string[];
   detected_gpus?: GpuDevice[];
