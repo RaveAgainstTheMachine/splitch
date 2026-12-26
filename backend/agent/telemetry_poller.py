@@ -504,6 +504,8 @@ async def _collect_media_engine(
     media_url: str,
     engine_url: str,
 ) -> tuple[bool, MediaEngineKind, str, list[str]]:
+    from backend.shared.loopback import is_loopback_url_listening, listening_loopback_ports
+
     candidates: list[str] = []
     if media_url:
         candidates.append(media_url)
@@ -512,7 +514,10 @@ async def _collect_media_engine(
             if default_url != engine_url:
                 candidates.append(default_url)
 
+    open_ports = listening_loopback_ports()
     for base in candidates:
+        if not is_loopback_url_listening(base, open_ports):
+            continue
         ok, kind, models = await _probe_single_media_url(client, base)
         if ok:
             return True, kind, base, models

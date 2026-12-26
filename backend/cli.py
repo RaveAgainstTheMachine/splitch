@@ -92,13 +92,18 @@ from backend.shared.updater import (
 
 def _detect_local_engine() -> str:
     """Auto-probe common local inference ports (llama-server, Ollama, LM Studio, vLLM)."""
+    from backend.shared.loopback import is_loopback_url_listening, listening_loopback_ports
+
     candidates = [
         ("http://127.0.0.1:8081", "/models"),
         ("http://127.0.0.1:11434", "/api/tags"),
         ("http://127.0.0.1:1234", "/v1/models"),
         ("http://127.0.0.1:8000", "/v1/models"),
     ]
+    open_ports = listening_loopback_ports()
     for base, path in candidates:
+        if not is_loopback_url_listening(base, open_ports):
+            continue
         try:
             r = httpx.get(f"{base}{path}", timeout=0.6)
             if r.status_code == 200:

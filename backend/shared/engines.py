@@ -227,7 +227,11 @@ def list_supported_backends_for_host() -> list[str]:
     return ["auto", "cuda", "rocm", "vulkan", "sycl", "cpu"]
 
 
-def detect_engine_hardware() -> tuple[str, str | None]:
+def detect_engine_hardware(
+    *,
+    gpus: list[GpuDevice] | None = None,
+    cuda_ver: str | None = None,
+) -> tuple[str, str | None]:
     """Return (recommended_backend, cuda_version_or_none) across single & multi-vendor GPUs."""
     os_name = _norm_os()
     arch = _norm_arch()
@@ -235,7 +239,9 @@ def detect_engine_hardware() -> tuple[str, str | None]:
     if os_name == "macos":
         return ("metal" if arch == "arm64" else "cpu"), None
 
-    gpus, cuda_ver = detect_gpus_sync()
+    if gpus is None:
+        gpus, probed_cuda = detect_gpus_sync()
+        cuda_ver = cuda_ver or probed_cuda
     if gpus:
         return recommend_backend_from_gpus(gpus, os_name=os_name, arch=arch), cuda_ver
 
@@ -582,7 +588,7 @@ def get_engine_status(
     arch = _norm_arch()
     eff_channel = resolve_engine_channel(channel)
     detected_gpus, cuda_ver = detect_gpus_sync()
-    rec_backend, fallback_cuda = detect_engine_hardware()
+    rec_backend, fallback_cuda = detect_engine_hardware(gpus=detected_gpus, cuda_ver=cuda_ver)
     cuda_ver = cuda_ver or fallback_cuda
     eff_backend = rec_backend if backend_override == "auto" else backend_override
     installed = detect_installed_engines()

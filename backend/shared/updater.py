@@ -291,14 +291,19 @@ def _detect_gpu_summary() -> DoctorCheck:
 
 
 def _probe_local_engines(installed_engines: list[Any] | None = None) -> DoctorCheck:
+    from backend.shared.loopback import is_loopback_url_listening, listening_loopback_ports
+
     probes = [
         ("llama-server", "http://127.0.0.1:8081", "/models"),
         ("Ollama", "http://127.0.0.1:11434", "/api/tags"),
         ("LM Studio", "http://127.0.0.1:1234", "/v1/models"),
         ("vLLM", "http://127.0.0.1:8000", "/v1/models"),
     ]
+    open_ports = listening_loopback_ports()
     found: list[str] = []
     for label, base, path in probes:
+        if not is_loopback_url_listening(base, open_ports):
+            continue
         try:
             r = httpx.get(f"{base}{path}", timeout=0.6)
             if r.status_code == 200:
@@ -331,12 +336,17 @@ def _probe_local_engines(installed_engines: list[Any] | None = None) -> DoctorCh
 
 
 def _probe_local_media_engines(installed_sd_path: str | None) -> DoctorCheck:
+    from backend.shared.loopback import is_loopback_url_listening, listening_loopback_ports
+
     probes = [
         ("sd-server", "http://127.0.0.1:8082", "/v1/models"),
         ("ComfyUI", "http://127.0.0.1:8188", "/system_stats"),
     ]
+    open_ports = listening_loopback_ports()
     found: list[str] = []
     for label, base, path in probes:
+        if not is_loopback_url_listening(base, open_ports):
+            continue
         try:
             r = httpx.get(f"{base}{path}", timeout=0.6)
             if r.status_code == 200:

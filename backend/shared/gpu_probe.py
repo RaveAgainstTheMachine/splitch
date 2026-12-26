@@ -24,6 +24,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -1023,9 +1024,17 @@ async def _collect_windows_cim_async() -> list[GpuDevice]:
     return _parse_win_combined_json(out) if rc == 0 else []
 
 
+_WIN_CIM_CACHE: tuple[float, list[GpuDevice]] | None = None
+_WIN_CIM_CACHE_TTL_S = 30.0
+
+
 def _collect_windows_cim_sync() -> list[GpuDevice]:
+    global _WIN_CIM_CACHE
     if sys.platform != "win32":
         return []
+    now = time.monotonic()
+    if _WIN_CIM_CACHE is not None and (now - _WIN_CIM_CACHE[0]) < _WIN_CIM_CACHE_TTL_S:
+        return _refresh_windows_unified_vram(list(_WIN_CIM_CACHE[1]))
     ps_bin = shutil.which("powershell") or shutil.which("pwsh")
     if not ps_bin:
         return []
@@ -1033,7 +1042,10 @@ def _collect_windows_cim_sync() -> list[GpuDevice]:
         [ps_bin, "-NoProfile", "-Command", _WIN_CIM_PS_SCRIPT],
         timeout=5.0,
     )
-    return _parse_win_combined_json(out) if rc == 0 else []
+    parsed = _parse_win_combined_json(out) if rc == 0 else []
+    if parsed:
+        _WIN_CIM_CACHE = (now, list(parsed))
+    return parsed
 
 
 def _refresh_windows_unified_vram(win_gpus: list[GpuDevice]) -> list[GpuDevice]:

@@ -21,6 +21,10 @@ This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0
 - **EB-6 — Windows NTFS ACL Reset After Engine Archive Swap (`backend/shared/engines.py`, `backend/cli.py`, `tests/test_windows_standalone_fixes.py`):**
   - Added `_reset_windows_dir_acls()` (`icacls <dir> /reset /T /C /Q`) after `staging.rename(managed_dir)` in `install_llama_from_archives()` and `install_sd_from_archives()` because `tempfile.TemporaryDirectory()` creates a restricted `0700` ACL on Windows that drops the non-elevated user's SID and causes `WinError 5: Access is denied` in `splitch up` when installed from an elevated/SSH session.
   - Guarded `_resolve_local_llama_binary()` and `_maybe_start_local_llama_server()` against `OSError`/`PermissionError` so a locked/restricted engine binary never prevents the router/UI from booting.
+- **EB-7 — Windows & Cross-Platform Latency Elimination (`backend/shared/loopback.py`, `backend/cli.py`, `backend/shared/updater.py`, `backend/agent/telemetry_poller.py`, `backend/shared/gpu_probe.py`, `backend/shared/engines.py`, `backend/desktop/tray.py`):**
+  - Added `listening_loopback_ports()` pre-check (`psutil.net_connections`) to skip closed `127.0.0.1` ports before HTTP probes (eliminating the ~2s/port Windows TCP closed-port stall across `run_doctor()`, `_detect_local_engine()`, and `_collect_media_engine()`).
+  - Added a 30s TTL cache on `_collect_windows_cim_sync()` (avoiding repeated ~570ms PowerShell WMI spawns) and eliminated the duplicate `detect_gpus_sync()` call inside `get_engine_status()`.
+  - Removed blocking `ctrl.poll_once_sync()` before `_run_pystray_tray(ctrl)` so the tray icon appears immediately without a 2s stall when the router isn't up yet.
 
 ## [0.75.2] - 2026-12-26
 

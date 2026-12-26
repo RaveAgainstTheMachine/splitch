@@ -1037,7 +1037,6 @@ def run_tray(router_url: str | None = None, api_key: str | None = None) -> int:
 
     write_pid_file(pid_file, os.getpid())
     ctrl = TrayController(router_url=router_url, api_key=api_key)
-    ctrl.poll_once_sync()
 
     try:
         if sys.platform.startswith("linux"):

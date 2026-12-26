@@ -452,3 +452,24 @@ def test_engines_resets_windows_dir_acls_after_swap_and_cli_catches_oserror() ->
     assert fn is not None
     seg = ast.get_source_segment(cli_src, fn) or ""
     assert "except OSError" in seg
+
+
+def test_loopback_port_precheck_skips_closed_and_allows_open() -> None:
+    import socket
+
+    from backend.shared.loopback import is_loopback_url_listening, listening_loopback_ports
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as srv:
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        open_port = srv.getsockname()[1]
+        ports = listening_loopback_ports()
+        if ports is not None:
+            assert open_port in ports
+            assert is_loopback_url_listening(f"http://127.0.0.1:{open_port}", ports) is True
+        # None falls back safely to probing directly
+        assert is_loopback_url_listening("http://127.0.0.1:1", None) is True
+        # Non-loopback URLs always return True
+        assert is_loopback_url_listening("http://192.0.2.50:8081", set()) is True
+        # Closed loopback port is skipped
+        assert is_loopback_url_listening("http://127.0.0.1:65534", {open_port}) is False
