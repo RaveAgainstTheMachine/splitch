@@ -563,7 +563,8 @@ def _cmd_up(args: argparse.Namespace) -> int:
         upgrade_desktop_router_url_to_https()
         env["SPLITCH_LOCAL_AGENT_URL"] = f"https://127.0.0.1:{args.agent_port}"
         if "ssl_certfile" in extra and not env.get("SPLITCH_CA_BUNDLE", "").strip():
-            env["SPLITCH_CA_BUNDLE"] = extra["ssl_certfile"]
+            ca_cand = Path(extra["ssl_certfile"]).parent / "cluster-ca.pem"
+            env["SPLITCH_CA_BUNDLE"] = str(ca_cand) if ca_cand.is_file() else extra["ssl_certfile"]
 
     # Ensure persistent Ed25519 keypair for router <-> agent auth & signed tool approvals
     ephemeral_dir: tempfile.TemporaryDirectory[str] | None = None

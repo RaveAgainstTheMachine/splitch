@@ -594,6 +594,61 @@ export function SecuritySystemPane({
               />
               <span>Start Tray on Login</span>
             </label>
+            <label className="gaming-toggle">
+              <input
+                type="checkbox"
+                {...({ switch: "" } as Record<string, string>)}
+                disabled={desktopBusy}
+                checked={desktopCfg.desktop_icon}
+                onChange={async (e) => {
+                  setDesktopBusy(true);
+                  try {
+                    const res = await fetch("/api/desktop/config", {
+                      method: "PATCH",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({ desktop_icon: e.target.checked })
+                    });
+                    if (res.ok) setDesktopCfg((await res.json()) as DesktopConfigView);
+                  } finally {
+                    setDesktopBusy(false);
+                  }
+                }}
+              />
+              <span>Desktop Shortcut Icon</span>
+            </label>
+          </div>
+          <div className="row-actions">
+            <button
+              type="button"
+              className="btn btn--sm"
+              data-testid="recreate-shortcuts-btn"
+              disabled={desktopBusy}
+              onClick={async () => {
+                setDesktopBusy(true);
+                try {
+                  const res = await fetch("/api/desktop/shortcuts/recreate", {
+                    method: "POST"
+                  });
+                  if (res.ok) {
+                    const data = (await res.json()) as { created?: string[]; desktop_icon?: boolean };
+                    setDesktopCfg((prev) => (prev ? { ...prev, desktop_icon: true } : prev));
+                    const count = Array.isArray(data.created) ? data.created.length : 0;
+                    onSavedNotice?.(
+                      count > 0
+                        ? `Recreated desktop shortcuts (${count} updated)`
+                        : "Recreated desktop shortcuts"
+                    );
+                  } else {
+                    const errBody = (await res.json().catch(() => ({}))) as { detail?: string };
+                    onSavedNotice?.(errBody.detail || "Failed to recreate desktop shortcuts");
+                  }
+                } finally {
+                  setDesktopBusy(false);
+                }
+              }}
+            >
+              Recreate Shortcuts
+            </button>
           </div>
         </div>
       )}

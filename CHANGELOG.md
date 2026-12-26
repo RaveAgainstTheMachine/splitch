@@ -12,6 +12,10 @@ This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0
   - Added `Resolve-ConcreteUvPython` (skipping `ReparsePoint` directories) and `Invoke-StdlibVenvFallback` (`<concrete-python> -m venv` + `uv pip install -e ...`) when `uv sync` fails (`os error 448`) or when `& $ShimPath version` fails (`os error 2`), plus an explicit check verifying `.venv\Scripts\python.exe` exists before reporting success.
 - **WF-3b — Stop Running Splitch Processes Before Directory Removal (`install.ps1`, `tests/test_windows_standalone_fixes.py`):**
   - Calls `Stop-SplitchProcesses $AppDir` + `Start-Sleep -Seconds 1` before `Remove-Item -Recurse -Force $AppDir` in archive→git upgrades, corrupted `.git` cleanups, and zero-git archive replacements to prevent `PermissionDenied` on locked `pythonw.exe`.
+- **WF-6 — UI Shortcut Controls & Recreate Endpoint (`backend/router/settings_api.py`, `dashboard/src/components/settings/SecuritySystemPane.tsx`, `docs/wiki/API-Reference.md`, `tests/test_windows_standalone_fixes.py`):**
+  - Added `POST /api/desktop/shortcuts/recreate`, wired `desktop_icon` changes in `PATCH /api/desktop/config` to `install_desktop_integration()`, and added the **Desktop Shortcut Icon** toggle + **Recreate Shortcuts** button in Settings → Security & System.
+- **WF-7 — Fix Local Node Offline Under Auto-TLS (`backend/cli.py`, `tests/test_windows_standalone_fixes.py`):**
+  - Fixed `_cmd_up()` setting `SPLITCH_CA_BUNDLE` to the leaf `router.crt` (`CA:FALSE`, rejected by OpenSSL 3 / Python 3.12+ with `CERTIFICATE_VERIFY_FAILED`) instead of the sibling `cluster-ca.pem` Root CA, which caused the local node (`:8090`) to stay permanently offline (`local_offline`) and block model pulls in the UI.
 
 ## [0.75.1] - 2026-12-26
 

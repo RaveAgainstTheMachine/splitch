@@ -363,3 +363,46 @@ def test_install_ps1_auto_launches_tray_hidden_on_standalone_install() -> None:
         "install.ps1 must launch splitch tray with `-WindowStyle Hidden`"
     )
     assert re.search(r"\btray\b", ps1), "install.ps1 must invoke `tray`"
+
+
+def test_desktop_shortcuts_recreate_endpoint_headless_and_desktop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastapi.testclient import TestClient
+
+    from backend.router import app as router_app
+
+    _isolate_desktop_env(tmp_path, monkeypatch)
+    monkeypatch.setenv("SPLITCH_NO_DESKTOP", "1")
+    client = TestClient(router_app.app)
+
+    r_headless = client.post("/api/desktop/shortcuts/recreate")
+    assert r_headless.status_code == 400
+    assert "headless" in r_headless.json()["detail"].lower()
+
+    monkeypatch.delenv("SPLITCH_NO_DESKTOP", raising=False)
+    monkeypatch.setenv("DISPLAY", ":99")
+    r_patch = client.patch("/api/desktop/config", json={"desktop_icon": False})
+    assert r_patch.status_code == 200
+    assert r_patch.json()["desktop_icon"] is False
+
+    r_recreate = client.post("/api/desktop/shortcuts/recreate")
+    assert r_recreate.status_code == 200
+    body = r_recreate.json()
+    assert body["ok"] is True
+    assert body["desktop_icon"] is True
+    assert isinstance(body["created"], list)
+
+
+def test_cmd_up_prefers_cluster_ca_pem_over_leaf_router_crt() -> None:
+    src = CLI_PY.read_text(encoding="utf-8")
+    tree = ast.parse(src, filename=str(CLI_PY))
+    cmd_up_node = next(
+        (n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_cmd_up"),
+        None,
+    )
+    assert cmd_up_node is not None
+    seg = ast.get_source_segment(src, cmd_up_node) or ""
+    assert "cluster-ca.pem" in seg, (
+        "_cmd_up must resolve sibling cluster-ca.pem for SPLITCH_CA_BUNDLE instead of leaf router.crt"
+    )

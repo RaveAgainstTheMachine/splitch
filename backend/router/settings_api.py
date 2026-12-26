@@ -442,23 +442,26 @@ def build_settings_router(
 
         def _update() -> DesktopConfigView:
             cfg = load_desktop_config()
+            should_reinstall = False
             if patch.launch_mode is not None:
                 cfg.launch_mode = patch.launch_mode
             if patch.auto_tray is not None:
                 cfg.auto_tray = patch.auto_tray
             if patch.autostart is not None:
                 cfg.autostart = patch.autostart
-                if is_desktop_applicable():
-                    with contextlib.suppress(OSError, RuntimeError):
-                        install_desktop_integration(
-                            desktop_icon=cfg.desktop_icon,
-                            autostart=cfg.autostart,
-                            router_url=cfg.router_url,
-                            mode=cfg.mode,
-                            local_service=cfg.local_service,
-                        )
+                should_reinstall = True
             if patch.desktop_icon is not None:
                 cfg.desktop_icon = patch.desktop_icon
+                should_reinstall = True
+            if should_reinstall and is_desktop_applicable():
+                with contextlib.suppress(OSError, RuntimeError):
+                    install_desktop_integration(
+                        desktop_icon=cfg.desktop_icon,
+                        autostart=cfg.autostart,
+                        router_url=cfg.router_url,
+                        mode=cfg.mode,
+                        local_service=cfg.local_service,
+                    )
             save_desktop_config(cfg)
             return DesktopConfigView(
                 launch_mode=cfg.launch_mode,
@@ -468,6 +471,45 @@ def build_settings_router(
             )
 
         return await asyncio.to_thread(_update)
+
+    @router.post("/desktop/shortcuts/recreate")
+    async def recreate_desktop_shortcuts() -> dict[str, object]:
+        from backend.desktop.shortcuts import (
+            install_desktop_integration,
+            is_desktop_applicable,
+            load_desktop_config,
+            save_desktop_config,
+        )
+
+        if not is_desktop_applicable():
+            raise HTTPException(
+                status_code=400,
+                detail="Desktop integration is not available on this headless host.",
+            )
+
+        def _recreate() -> dict[str, object]:
+            cfg = load_desktop_config()
+            cfg.desktop_icon = True
+            res = install_desktop_integration(
+                desktop_icon=True,
+                autostart=cfg.autostart,
+                router_url=cfg.router_url,
+                mode=cfg.mode,
+                local_service=cfg.local_service,
+            )
+            save_desktop_config(cfg)
+            created = res.get("created", []) if isinstance(res, dict) else []
+            return {
+                "ok": True,
+                "created": [str(p) for p in created],
+                "desktop_icon": True,
+                "autostart": cfg.autostart,
+            }
+
+        try:
+            return await asyncio.to_thread(_recreate)
+        except (OSError, RuntimeError) as exc:
+            raise HTTPException(status_code=500, detail=f"Failed to recreate shortcuts: {exc}") from exc
 
     @router.post("/system/tls/self-signed")
     async def generate_tls_self_signed() -> dict:

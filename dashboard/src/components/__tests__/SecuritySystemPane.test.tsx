@@ -467,4 +467,33 @@ describe("SecuritySystemPane v0.64.0 community & bug report links", () => {
     expect(discussionsLink!.getAttribute("target")).toBe("_blank");
     expect(discussionsLink!.getAttribute("rel")).toBe("noopener noreferrer");
   });
+
+  it("exposes Recreate Shortcuts button calling POST /api/desktop/shortcuts/recreate", async () => {
+    const el = await mountPane();
+    const btn = el.querySelector('[data-testid="recreate-shortcuts-btn"]') as HTMLButtonElement | null;
+    expect(btn).not.toBeNull();
+    expect(btn!.textContent?.trim()).toBe("Recreate Shortcuts");
+
+    const calls: Array<{ url: string; method?: string }> = [];
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      calls.push({ url, method: init?.method });
+      if (url === "/api/desktop/shortcuts/recreate") {
+        return new Response(
+          JSON.stringify({ ok: true, created: ["/tmp/splitch.desktop"], desktop_icon: true }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return origFetch(input, init);
+    }) as unknown as typeof fetch;
+
+    await act(async () => {
+      btn!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(calls.some((c) => c.url === "/api/desktop/shortcuts/recreate" && c.method === "POST")).toBe(true);
+  });
 });
