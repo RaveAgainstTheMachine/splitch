@@ -3,6 +3,19 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.75.1] - 2026-12-26
+
+### Windows Standalone Fixes: Tray Auto-Auth, Local Agent `agent.log`, Git Detection, `uv` Trampoline Rebuild & Tray Auto-Start
+- **WF-1 — Tray Auto-Auth Against Local Router Key (`backend/desktop/shortcuts.py`, `tests/test_windows_standalone_fixes.py`):**
+  - Updated `resolve_desktop_api_key()` to fall back to `<data_dir>/router_api_key.txt` when `desktop.json` is in `local` mode or points to a loopback router URL (`127.0.0.1`/`localhost`/`::1`), stopping the `401 Unauthorized` / `WS 403` tray loop on fresh installs without ever sending the local key to remote routers.
+- **WF-2 — Local `splitch-agent` (`:8090`) Logging & `pythonw.exe` Guard (`backend/cli.py`, `tests/test_windows_standalone_fixes.py`):**
+  - Updated `_build_local_agent_cmd()` to swap `pythonw.exe` → sibling `python.exe` on Windows (still hidden via `CREATE_NO_WINDOW` + `SW_HIDE`) so stdout/stderr pipes remain valid, and redirected child agent output to `<data_root>/logs/agent.log` with an early-exit `poll()` warning.
+- **WF-3 — Windows `git` Discovery & Archive→Git Upgrade (`backend/shared/updater.py`, `install.ps1`, `tests/test_windows_standalone_fixes.py`):**
+  - Added `_find_git_bin()` probing `PATH` plus standard Windows Git install locations (`%ProgramFiles%\Git\cmd\git.exe`, `%ProgramFiles(x86)%\Git\cmd\git.exe`, `%LOCALAPPDATA%\Programs\Git\cmd\git.exe`).
+  - Added `Resolve-GitExe` in `install.ps1` and automatic upgrade from prior `"archive"` checkouts (no `.git`) to a real `git clone` when Git is available.
+- **WF-4 & WF-5 — `uv` Trampoline Verification & Tray Auto-Start (`install.ps1`, `tests/test_windows_standalone_fixes.py`):**
+  - Added a post-install `& $ShimPath version` smoke check that rebuilds `.venv` against the resolved concrete `uv python find` binary if the trampoline fails (`os error 2`), plus hidden `splitch tray` auto-launch at the end of standalone desktop installs.
+
 ## [0.75.0] - 2026-12-26
 
 ### Scheduled, Timed & Repeating Tasks (Phase 1 MVP)

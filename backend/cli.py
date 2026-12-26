@@ -506,8 +506,14 @@ def _build_local_agent_cmd(
             cmd.extend(["--workspace", str(args.workspace)])
         return cmd
 
+    py_exe = sys.executable
+    if sys.platform == "win32" and Path(py_exe).name.lower() == "pythonw.exe":
+        sibling_py = Path(py_exe).with_name("python.exe")
+        if sibling_py.is_file():
+            py_exe = str(sibling_py)
+
     cmd = [
-        sys.executable,
+        py_exe,
         "-m",
         "uvicorn",
         "backend.agent.main:app",
@@ -579,14 +585,23 @@ def _cmd_up(args: argparse.Namespace) -> int:
 
     agent_cmd = _build_local_agent_cmd(args, engine_url, extra)
     print(f"[splitch] Starting local agent (:{args.agent_port}) -> engine {engine_url}")
-    popen_kwargs: dict[str, Any] = {"env": agent_env}
-    if sys.platform == "win32":
-        popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    logs_dir = default_data_root() / "logs"
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    agent_log_path = logs_dir / "agent.log"
+    agent_log_fh = open(agent_log_path, "ab")  # noqa: SIM115
     agent_proc = popen_hidden(
         agent_cmd,
-        **popen_kwargs,
+        env=agent_env,
+        stdout=agent_log_fh,
+        stderr=agent_log_fh,
     )
     time.sleep(0.8)
+    early_rc = agent_proc.poll()
+    if early_rc is not None:
+        print(
+            f"[splitch] Warning: local agent exited early (code {early_rc}); see {agent_log_path}",
+            file=sys.stderr,
+        )
     print(f"[splitch] Dashboard + API ready at {scheme}://127.0.0.1:{args.port}")
     if created_key and raw_key:
         print(f"[splitch] Generated router API key (0600): {raw_key}")
@@ -601,6 +616,8 @@ def _cmd_up(args: argparse.Namespace) -> int:
             agent_proc.wait(timeout=3.0)
         except subprocess.TimeoutExpired:
             agent_proc.kill()
+        with contextlib.suppress(OSError):
+            agent_log_fh.close()
         if ephemeral_dir is not None:
             ephemeral_dir.cleanup()
     return 0

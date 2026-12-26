@@ -208,6 +208,24 @@ def _find_node_bin() -> tuple[str | None, str | None, str]:
     return None, None, ""
 
 
+def _find_git_bin() -> str | None:
+    """Resolve `git` on PATH, falling back to standard Windows Git install locations."""
+    found = shutil.which("git")
+    if found:
+        return found
+    if sys.platform == "win32":
+        candidates = [
+            Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Git" / "cmd" / "git.exe",
+            Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Git" / "cmd" / "git.exe",
+        ]
+        if local_app := os.environ.get("LOCALAPPDATA", "").strip():
+            candidates.append(Path(local_app) / "Programs" / "Git" / "cmd" / "git.exe")
+        for cand in candidates:
+            if cand.is_file():
+                return str(cand)
+    return None
+
+
 def _parse_major(ver: str) -> int:
     try:
         return int(ver.split(".", 1)[0])
@@ -624,7 +642,7 @@ def run_doctor(
         )
 
     # 3. Git / Update capability
-    git_bin = shutil.which("git")
+    git_bin = _find_git_bin()
     if git_bin and (resolved_app / ".git").exists():
         _, branch, _ = _run([git_bin, "rev-parse", "--abbrev-ref", "HEAD"], cwd=resolved_app)
         _, sha, _ = _run([git_bin, "rev-parse", "--short", "HEAD"], cwd=resolved_app)
@@ -955,7 +973,7 @@ def check_update(
 ) -> UpdateStatus:
     resolved = resolve_app_dir(app_dir)
     meta = read_install_meta()
-    git_bin = shutil.which("git")
+    git_bin = _find_git_bin()
     is_git = bool(git_bin and (resolved / ".git").exists())
 
     is_bundle = bool(getattr(sys, "frozen", False)) or str(meta.get("mode") or "") == "bundle"
@@ -1438,7 +1456,7 @@ def perform_update(
         )
         return result
 
-    git_bin = shutil.which("git") or "git"
+    git_bin = _find_git_bin() or "git"
     remote_name, _ = _resolve_update_remote(resolved, git_bin, meta)
     remote_name = remote_name or "origin"
     old_sha = status.local_sha
@@ -1662,7 +1680,7 @@ def perform_rollback(
     resolved = resolve_app_dir(app_dir)
     meta = read_install_meta()
     effective_agent_only = agent_only or bool(meta.get("agent_only", False))
-    git_bin = shutil.which("git")
+    git_bin = _find_git_bin()
     if not git_bin or not (resolved / ".git").exists():
         return UpdateResult(
             ok=False,

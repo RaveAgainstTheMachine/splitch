@@ -116,6 +116,20 @@ def resolve_desktop_api_key() -> str:
         val = _parse_env_file_key(env_file, "SPLITCH_API_KEY")
         if val:
             return val
+
+    # 4. Local-mode fallback: auto-generated router key file on disk (never sent to remote routers)
+    cfg = load_desktop_config()
+    parsed_url = urlparse((cfg.router_url or "").strip())
+    host_lo = (parsed_url.hostname or "").strip().lower()
+    is_loopback = host_lo in ("127.0.0.1", "localhost", "::1")
+    if is_loopback or (cfg.mode == "local" and not host_lo and not (cfg.router_url or "").strip()):
+        local_data_dir = Path(os.getenv("SPLITCH_DATA_DIR", "").strip() or str(data_dir))
+        key_file = local_data_dir / "router_api_key.txt"
+        if key_file.is_file():
+            with contextlib.suppress(OSError):
+                key_txt = key_file.read_text(encoding="utf-8", errors="ignore").strip()
+                if key_txt:
+                    return key_txt
     return ""
 
 

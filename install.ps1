@@ -634,26 +634,49 @@ if (-not (Test-Path $VcDll1) -or -not (Test-Path $VcDll2)) {
     Write-Ok "Visual C++ Redistributable ready"
 }
 
-$HasGit = $null -ne (Get-Command git -ErrorAction SilentlyContinue)
+function Resolve-GitExe {
+    $Cmd = Get-Command git -ErrorAction SilentlyContinue
+    if ($Cmd -and $Cmd.Source) { return $Cmd.Source }
+    $Candidates = @(
+        (Join-Path $env:ProgramFiles "Git\cmd\git.exe"),
+        (Join-Path ${env:ProgramFiles(x86)} "Git\cmd\git.exe"),
+        (Join-Path $env:LOCALAPPDATA "Programs\Git\cmd\git.exe")
+    )
+    foreach ($Cand in $Candidates) {
+        if ($Cand -and (Test-Path $Cand)) {
+            $Dir = Split-Path -Parent $Cand
+            if ($env:PATH -notlike "*$Dir*") {
+                $env:PATH = "$Dir;$env:PATH"
+            }
+            return $Cand
+        }
+    }
+    return $null
+}
+
+$GitExe = Resolve-GitExe
+$HasGit = $null -ne $GitExe
 if (-not $Local -and -not $HasGit) {
     Refresh-SessionPath
-    $HasGit = $null -ne (Get-Command git -ErrorAction SilentlyContinue)
+    $GitExe = Resolve-GitExe
+    $HasGit = $null -ne $GitExe
 }
 if (-not $Local -and -not $HasGit -and (Get-Command winget -ErrorAction SilentlyContinue)) {
     Write-Step "Git not found - installing Git for Windows via winget..."
     try {
         & winget install --id Git.Git -e --source winget --accept-source-agreements --accept-package-agreements --silent | Out-Null
         Refresh-SessionPath
-        $HasGit = $null -ne (Get-Command git -ErrorAction SilentlyContinue)
+        $GitExe = Resolve-GitExe
+        $HasGit = $null -ne $GitExe
         if ($HasGit) {
             Record-Component "git_winget"
-            Write-Ok "Installed Git for Windows: $(& git --version)"
+            Write-Ok "Installed Git for Windows: $(& $GitExe --version)"
         }
     } catch {
         Write-Warn "winget Git install failed; will use direct GitHub archive fallback"
     }
 } elseif ($HasGit) {
-    Write-Ok "Git ready: $(& git --version)"
+    Write-Ok "Git ready: $(& $GitExe --version)"
 }
 
 # Step 2: Bootstrap pinned uv with SHA-256 verification (no piped remote script)
@@ -727,7 +750,10 @@ if ($Local) {
             Write-Ok "Updated source: $OldSha -> $NewSha"
         }
     } else {
-        if (Test-Path $AppDir) { Remove-Item -Recurse -Force $AppDir }
+        if (Test-Path $AppDir) {
+            Write-Step "Upgrading prior archive installation in $AppDir to git clone..."
+            Remove-Item -Recurse -Force $AppDir
+        }
         Write-Step "Cloning Splitch ($TargetBranch) into $AppDir..."
         & git clone --depth 1 --branch $TargetBranch $RepoUrl $AppDir
         if ($LASTEXITCODE -ne 0) { throw "git clone failed for $RepoUrl ($TargetBranch) (exit code $LASTEXITCODE)" }
@@ -1035,6 +1061,61 @@ if ($Join) {
         $Restarted = (& $VenvPython -c "from backend.shared.updater import _restart_active_services; print(', '.join(_restart_active_services()))" 2>$null).Trim()
         if ($Restarted) { Write-Ok "Restarted active services: $Restarted" }
     } catch {}
+}
+
+# Smoke-test splitch.cmd trampoline; rebuild .venv against concrete uv python if broken (os error 2)
+if (Test-Path $ShimPath) {
+    $null = & $ShimPath version 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warn "splitch.cmd trampoline failed - rebuilding .venv with concrete Python path..."
+        $UvBinCheck = (Get-Command uv -ErrorAction SilentlyContinue).Source
+        if (-not $UvBinCheck) { $UvBinCheck = Join-Path $BinDir "uv.exe" }
+        $ConcretePy = (& $UvBinCheck python find $Python 2>$null | Select-Object -First 1)
+        if ($ConcretePy -and (Test-Path $ConcretePy)) {
+            $ConcretePy = [string](Resolve-Path $ConcretePy).Path
+            $VenvDir = Join-Path $AppDir ".venv"
+            if (Test-Path $VenvDir) { Remove-Item -Recurse -Force $VenvDir }
+            Push-Location $AppDir
+            try {
+                & $UvBinCheck venv --python $ConcretePy $VenvDir
+                $SyncFixArgs = @("sync", "--frozen", "--python", $ConcretePy, "--no-dev")
+                if (-not $NoDesktop -and -not $AgentOnly) { $SyncFixArgs += @("--extra", "desktop") }
+                & $UvBinCheck @SyncFixArgs
+            } finally {
+                Pop-Location
+            }
+            $null = & $ShimPath version 2>&1
+            if ($LASTEXITCODE -eq 0) {
+                Write-Ok "Rebuilt .venv cleanly and verified splitch.cmd"
+            } else {
+                Write-Warn "splitch.cmd still failed after .venv rebuild"
+            }
+        }
+    }
+}
+
+# Auto-start Splitch tray after standalone desktop install
+if (-not $AgentOnly -and -not $NoDesktop -and -not $Join) {
+    $TrayPidFile = Join-Path $DataRoot "tray.pid"
+    $TrayAlive = $false
+    if (Test-Path $TrayPidFile) {
+        try {
+            $TrayPid = [int]((Get-Content $TrayPidFile -Raw).Trim())
+            if ($TrayPid -gt 0 -and (Get-Process -Id $TrayPid -ErrorAction SilentlyContinue)) {
+                $TrayAlive = $true
+            }
+        } catch {}
+    }
+    if (-not $TrayAlive) {
+        try {
+            $VenvPyw = Join-Path $AppDir ".venv\Scripts\pythonw.exe"
+            $TrayExe = if (Test-Path $VenvPyw) { $VenvPyw } else { $VenvPython }
+            Start-Process -FilePath $TrayExe -ArgumentList @("-m", "backend.cli", "tray") -WindowStyle Hidden
+            Write-Ok "Launched Splitch tray"
+        } catch {
+            Write-Warn "Could not auto-start Splitch tray (run 'splitch tray' manually)"
+        }
+    }
 }
 $script:InstallCompleted = $true
 Write-Host ""
