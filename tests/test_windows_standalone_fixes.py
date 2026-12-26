@@ -435,3 +435,20 @@ def test_maybe_start_local_llama_server_skips_when_port_already_listening(
         port = srv.getsockname()[1]
         proc, fh = cli._maybe_start_local_llama_server(f"http://127.0.0.1:{port}", tmp_path)
         assert proc is None and fh is None
+
+
+def test_engines_resets_windows_dir_acls_after_swap_and_cli_catches_oserror() -> None:
+    engines_src = (REPO_ROOT / "backend" / "shared" / "engines.py").read_text(encoding="utf-8")
+    assert "def _reset_windows_dir_acls(" in engines_src
+    assert '"/reset"' in engines_src
+    assert engines_src.count("_reset_windows_dir_acls(managed_dir)") >= 2
+
+    cli_src = CLI_PY.read_text(encoding="utf-8")
+    tree = ast.parse(cli_src, filename=str(CLI_PY))
+    fn = next(
+        (n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_resolve_local_llama_binary"),
+        None,
+    )
+    assert fn is not None
+    seg = ast.get_source_segment(cli_src, fn) or ""
+    assert "except OSError" in seg

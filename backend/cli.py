@@ -539,13 +539,22 @@ def _resolve_local_llama_binary(data_root: Path) -> Path | None:
     bin_path = str(meta.get("binary_path") or "").strip()
     if bin_path:
         p = Path(bin_path)
-        if p.is_file():
-            return p
+        try:
+            if p.is_file():
+                return p
+        except OSError as exc:
+            print(
+                f"[splitch] Warning: cannot access managed llama-server '{p}': {exc}",
+                file=sys.stderr,
+            )
     managed_dir = data_root / "engines" / "llama.cpp"
     for name in ("llama-server.exe", "llama-server"):
         cand = managed_dir / name
-        if cand.is_file():
-            return cand
+        try:
+            if cand.is_file():
+                return cand
+        except OSError:
+            continue
     found = shutil.which("llama-server")
     if found and not found.lower().endswith((".cmd", ".bat")):
         return Path(found)
@@ -672,7 +681,14 @@ def _cmd_up(args: argparse.Namespace) -> int:
         agent_env["SPLITCH_ROUTER_PUBLIC_KEY"] = pub_compact
 
     data_root = default_data_root()
-    llama_proc, llama_log_fh = _maybe_start_local_llama_server(engine_url, data_root)
+    try:
+        llama_proc, llama_log_fh = _maybe_start_local_llama_server(engine_url, data_root)
+    except OSError as exc:
+        print(
+            f"[splitch] Warning: skipped auto-starting local llama-server: {exc}",
+            file=sys.stderr,
+        )
+        llama_proc, llama_log_fh = None, None
     agent_cmd = _build_local_agent_cmd(args, engine_url, extra)
     print(f"[splitch] Starting local agent (:{args.agent_port}) -> engine {engine_url}")
     logs_dir = data_root / "logs"

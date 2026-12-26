@@ -852,6 +852,27 @@ def _write_llama_shim(bin_dir: Path, binary_path: Path) -> Path:
     return shim
 
 
+def _reset_windows_dir_acls(target_dir: Path) -> None:
+    """Reset NTFS ACLs so extracted engine binaries inherit parent `engines\\` permissions.
+
+    Python's `tempfile.TemporaryDirectory()` creates a restricted `0700` ACL directory on Windows
+    (missing the non-elevated user's SID when installed from an elevated/SSH session). Moving it
+    into `engines\\` preserves that restricted ACL and causes `WinError 5 Access is denied`.
+    """
+    if sys.platform != "win32":
+        return
+    icacls = shutil.which("icacls")
+    if not icacls:
+        return
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        run_hidden(
+            [icacls, str(target_dir), "/reset", "/T", "/C", "/Q"],
+            capture_output=True,
+            timeout=15.0,
+            check=False,
+        )
+
+
 def install_llama_from_archives(
     *,
     tag: str,
@@ -918,6 +939,7 @@ def install_llama_from_archives(
                 shutil.rmtree(backup, ignore_errors=True)
             managed_dir.rename(backup)
         staging.rename(managed_dir)
+        _reset_windows_dir_acls(managed_dir)
 
         final_bin = managed_dir / rel_bin
         smoke_ok, smoke_err = smoke_check_llama_binary(final_bin)
@@ -1358,6 +1380,7 @@ def install_sd_from_archives(
                 shutil.rmtree(backup, ignore_errors=True)
             managed_dir.rename(backup)
         staging.rename(managed_dir)
+        _reset_windows_dir_acls(managed_dir)
 
         final_srv = (managed_dir / rel_srv) if rel_srv else None
         final_cli = (managed_dir / rel_cli) if rel_cli else None
