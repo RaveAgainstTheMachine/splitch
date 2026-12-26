@@ -3,6 +3,16 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.75.2] - 2026-12-26
+
+### Windows EQ12 Live Fixes: `router_api_key.key` Parity, `uv` Junction Fallback & Process-Safe Upgrade
+- **WF-1b — Correct Router API Key Filename (`backend/desktop/shortcuts.py`, `tests/test_windows_standalone_fixes.py`):**
+  - Switched `resolve_desktop_api_key()`'s loopback-only fallback from `router_api_key.txt` to `read_stored_router_api_key(local_data_dir)` (`router_api_key.key` in `backend/router/auth.py`), fixing the live tray `401 Unauthorized` / `WS 403` loop on Windows standalone installs.
+- **WF-4b — `uv` NTFS Junction / Trampoline Fallback & `$LASTEXITCODE` Check (`install.ps1`, `tests/test_windows_standalone_fixes.py`):**
+  - Added `Resolve-ConcreteUvPython` (skipping `ReparsePoint` directories) and `Invoke-StdlibVenvFallback` (`<concrete-python> -m venv` + `uv pip install -e ...`) when `uv sync` fails (`os error 448`) or when `& $ShimPath version` fails (`os error 2`), plus an explicit check verifying `.venv\Scripts\python.exe` exists before reporting success.
+- **WF-3b — Stop Running Splitch Processes Before Directory Removal (`install.ps1`, `tests/test_windows_standalone_fixes.py`):**
+  - Calls `Stop-SplitchProcesses $AppDir` + `Start-Sleep -Seconds 1` before `Remove-Item -Recurse -Force $AppDir` in archive→git upgrades, corrupted `.git` cleanups, and zero-git archive replacements to prevent `PermissionDenied` on locked `pythonw.exe`.
+
 ## [0.75.1] - 2026-12-26
 
 ### Windows Standalone Fixes: Tray Auto-Auth, Local Agent `agent.log`, Git Detection, `uv` Trampoline Rebuild & Tray Auto-Start

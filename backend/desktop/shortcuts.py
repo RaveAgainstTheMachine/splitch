@@ -39,6 +39,7 @@ from backend.desktop.icons import (
     render_svg_text,
     theme_tag,
 )
+from backend.router.auth import read_stored_router_api_key
 from backend.router.config import default_data_root
 from backend.shared.models import UiThemeConfig
 from backend.shared.secrets import SecretVault, resolve_secret_value
@@ -124,12 +125,9 @@ def resolve_desktop_api_key() -> str:
     is_loopback = host_lo in ("127.0.0.1", "localhost", "::1")
     if is_loopback or (cfg.mode == "local" and not host_lo and not (cfg.router_url or "").strip()):
         local_data_dir = Path(os.getenv("SPLITCH_DATA_DIR", "").strip() or str(data_dir))
-        key_file = local_data_dir / "router_api_key.txt"
-        if key_file.is_file():
-            with contextlib.suppress(OSError):
-                key_txt = key_file.read_text(encoding="utf-8", errors="ignore").strip()
-                if key_txt:
-                    return key_txt
+        key_txt = read_stored_router_api_key(local_data_dir)
+        if key_txt:
+            return key_txt
     return ""
 
 

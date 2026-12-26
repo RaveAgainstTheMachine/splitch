@@ -728,6 +728,8 @@ if ($Local) {
     $RepoHealthy = Test-GitRepoHealthy $AppDir
     if ((Test-Path (Join-Path $AppDir ".git")) -and (-not $RepoHealthy)) {
         Write-Warn "Incomplete or corrupted git checkout detected in $AppDir - removing and re-cloning cleanly..."
+        Stop-SplitchProcesses $AppDir
+        Start-Sleep -Seconds 1
         Remove-Item -Recurse -Force $AppDir
     }
     if ($RepoHealthy) {
@@ -752,6 +754,8 @@ if ($Local) {
     } else {
         if (Test-Path $AppDir) {
             Write-Step "Upgrading prior archive installation in $AppDir to git clone..."
+            Stop-SplitchProcesses $AppDir
+            Start-Sleep -Seconds 1
             Remove-Item -Recurse -Force $AppDir
         }
         Write-Step "Cloning Splitch ($TargetBranch) into $AppDir..."
@@ -773,7 +777,11 @@ if ($Local) {
     $ExtractedRoot = Get-ChildItem -Path $TmpSrcDir -Directory | Select-Object -First 1
     if (-not $ExtractedRoot) { throw "Downloaded source archive was empty." }
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $AppDir) | Out-Null
-    if (Test-Path $AppDir) { Remove-Item -Recurse -Force $AppDir }
+    if (Test-Path $AppDir) {
+        Stop-SplitchProcesses $AppDir
+        Start-Sleep -Seconds 1
+        Remove-Item -Recurse -Force $AppDir
+    }
     Move-Item -Path $ExtractedRoot.FullName -Destination $AppDir
     Remove-Item -Force $TmpSrcZip
     Remove-Item -Recurse -Force $TmpSrcDir
@@ -781,25 +789,98 @@ if ($Local) {
     Write-Ok "Extracted Splitch ($TargetBranch) into $AppDir"
 }
 
+function Resolve-ConcreteUvPython([string]$UvExe, [string]$PyVer) {
+    $Found = (& $UvExe python find $PyVer 2>$null | Select-Object -First 1)
+    if ($Found) {
+        $Found = [string]$Found.Trim()
+        if (Test-Path $Found) {
+            $IsReparse = $false
+            try {
+                $Cur = Get-Item -LiteralPath $Found -Force -ErrorAction Stop
+                while ($Cur) {
+                    if ($Cur.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+                        $IsReparse = $true
+                        break
+                    }
+                    $Cur = $Cur.Parent
+                }
+            } catch {}
+            if (-not $IsReparse) {
+                return [string](Resolve-Path -LiteralPath $Found).Path
+            }
+        }
+    }
+    $UvPyRoots = @()
+    if ($env:APPDATA) { $UvPyRoots += (Join-Path $env:APPDATA "uv\python") }
+    if ($env:LOCALAPPDATA) { $UvPyRoots += (Join-Path $env:LOCALAPPDATA "uv\python") }
+    foreach ($Root in $UvPyRoots) {
+        if (-not (Test-Path $Root)) { continue }
+        $Candidates = Get-ChildItem -LiteralPath $Root -Directory -ErrorAction SilentlyContinue |
+            Where-Object {
+                ($_.Name -like "cpython-$PyVer.*" -or $_.Name -like "cpython-$PyVer-*") -and
+                -not ($_.Attributes -band [System.IO.FileAttributes]::ReparsePoint)
+            } |
+            Sort-Object Name -Descending
+        foreach ($Cand in $Candidates) {
+            $Exe = Join-Path $Cand.FullName "python.exe"
+            if (Test-Path $Exe) { return $Exe }
+        }
+    }
+    return ""
+}
+
+function Invoke-StdlibVenvFallback([string]$UvExe, [string]$AppPath, [string]$PyVer, [bool]$IncludeDesktop) {
+    $ConcretePy = Resolve-ConcreteUvPython -UvExe $UvExe -PyVer $PyVer
+    if (-not $ConcretePy) {
+        throw "Could not locate a concrete (non-reparse-point) Python $PyVer executable for stdlib venv fallback."
+    }
+    $VenvDir = Join-Path $AppPath ".venv"
+    Stop-SplitchProcesses $AppPath
+    Start-Sleep -Seconds 1
+    if (Test-Path $VenvDir) {
+        Remove-Item -Recurse -Force $VenvDir
+    }
+    & $ConcretePy -m venv $VenvDir
+    if ($LASTEXITCODE -ne 0) {
+        throw "Stdlib venv creation failed using $ConcretePy (exit code $LASTEXITCODE)"
+    }
+    $VenvPy = Join-Path $VenvDir "Scripts\python.exe"
+    $PkgSpec = if ($IncludeDesktop) { "${AppPath}[desktop]" } else { $AppPath }
+    & $UvExe pip install --python $VenvPy -e $PkgSpec
+    if ($LASTEXITCODE -ne 0) {
+        throw "uv pip install fallback failed (exit code $LASTEXITCODE)"
+    }
+}
+
 # Step 4: Sync Python Environment via uv (prefer --frozen to keep uv.lock clean)
 Show-StepBar 4 $TotalSteps "Syncing Python environment"
+$IncludeDesktopExtra = (-not $NoDesktop -and ((-not $AgentOnly) -or (Test-Path (Join-Path $DataRoot "desktop.json"))))
+$UvExePath = (Get-Command uv -ErrorAction SilentlyContinue).Source
+if (-not $UvExePath) { $UvExePath = Join-Path $BinDir "uv.exe" }
 Push-Location $AppDir
 try {
     $UvArgs = @("sync", "--frozen", "--python", $Python, "--no-dev")
     $UvFallbackArgs = @("sync", "--python", $Python, "--no-dev")
-    if (-not $NoDesktop -and ((-not $AgentOnly) -or (Test-Path (Join-Path $DataRoot "desktop.json")))) {
+    if ($IncludeDesktopExtra) {
         $UvArgs += @("--extra", "desktop")
         $UvFallbackArgs += @("--extra", "desktop")
     }
-    & uv @UvArgs
+    & $UvExePath @UvArgs
     if ($LASTEXITCODE -ne 0) {
-        & uv @UvFallbackArgs
+        & $UvExePath @UvFallbackArgs
         if ((Test-Path (Join-Path $AppDir ".git")) -and (Get-Command git -ErrorAction SilentlyContinue)) {
             & git checkout -- uv.lock 2>$null | Out-Null
         }
     }
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warn "uv sync failed (exit code $LASTEXITCODE) - falling back to concrete Python stdlib venv + uv pip install..."
+        Invoke-StdlibVenvFallback -UvExe $UvExePath -AppPath $AppDir -PyVer $Python -IncludeDesktop $IncludeDesktopExtra
+    }
 } finally {
     Pop-Location
+}
+if (-not (Test-Path (Join-Path $AppDir ".venv\Scripts\python.exe"))) {
+    throw "Python virtual environment was not created at $(Join-Path $AppDir '.venv\Scripts\python.exe')."
 }
 Write-Ok "Python backend dependencies ready"
 
@@ -1063,33 +1144,21 @@ if ($Join) {
     } catch {}
 }
 
-# Smoke-test splitch.cmd trampoline; rebuild .venv against concrete uv python if broken (os error 2)
+# Smoke-test splitch.cmd trampoline; rebuild .venv via concrete stdlib venv + uv pip install if broken (os error 2 / 448)
 if (Test-Path $ShimPath) {
     $null = & $ShimPath version 2>&1
     if ($LASTEXITCODE -ne 0) {
-        Write-Warn "splitch.cmd trampoline failed - rebuilding .venv with concrete Python path..."
-        $UvBinCheck = (Get-Command uv -ErrorAction SilentlyContinue).Source
-        if (-not $UvBinCheck) { $UvBinCheck = Join-Path $BinDir "uv.exe" }
-        $ConcretePy = (& $UvBinCheck python find $Python 2>$null | Select-Object -First 1)
-        if ($ConcretePy -and (Test-Path $ConcretePy)) {
-            $ConcretePy = [string](Resolve-Path $ConcretePy).Path
-            $VenvDir = Join-Path $AppDir ".venv"
-            if (Test-Path $VenvDir) { Remove-Item -Recurse -Force $VenvDir }
-            Push-Location $AppDir
-            try {
-                & $UvBinCheck venv --python $ConcretePy $VenvDir
-                $SyncFixArgs = @("sync", "--frozen", "--python", $ConcretePy, "--no-dev")
-                if (-not $NoDesktop -and -not $AgentOnly) { $SyncFixArgs += @("--extra", "desktop") }
-                & $UvBinCheck @SyncFixArgs
-            } finally {
-                Pop-Location
-            }
+        Write-Warn "splitch.cmd trampoline failed - rebuilding .venv with concrete Python stdlib venv..."
+        try {
+            Invoke-StdlibVenvFallback -UvExe $UvExePath -AppPath $AppDir -PyVer $Python -IncludeDesktop $IncludeDesktopExtra
             $null = & $ShimPath version 2>&1
             if ($LASTEXITCODE -eq 0) {
                 Write-Ok "Rebuilt .venv cleanly and verified splitch.cmd"
             } else {
                 Write-Warn "splitch.cmd still failed after .venv rebuild"
             }
+        } catch {
+            Write-Warn "Could not rebuild .venv automatically: $($_.Exception.Message)"
         }
     }
 }

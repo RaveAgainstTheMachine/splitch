@@ -55,12 +55,12 @@ def _write_desktop_json(data_root: Path, *, mode: str, router_url: str) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_resolve_desktop_api_key_reads_local_router_api_key_txt_default_dir(
+def test_resolve_desktop_api_key_reads_local_router_api_key_file_default_dir(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     data_root = _isolate_desktop_env(tmp_path, monkeypatch)
     _write_desktop_json(data_root, mode="local", router_url="https://127.0.0.1:8080")
-    key_file = data_root / "data" / "router_api_key.txt"
+    key_file = data_root / "data" / "router_api_key.key"
     key_file.parent.mkdir(parents=True, exist_ok=True)
     key_file.write_text("spl-local-key-123\n", encoding="utf-8")
 
@@ -74,7 +74,7 @@ def test_resolve_desktop_api_key_reads_splitch_data_dir_override(
     _write_desktop_json(data_root, mode="local", router_url="https://127.0.0.1:8080")
     custom_data = tmp_path / "custom_data"
     custom_data.mkdir(parents=True, exist_ok=True)
-    (custom_data / "router_api_key.txt").write_text("spl-custom-dir-456\n", encoding="utf-8")
+    (custom_data / "router_api_key.key").write_text("spl-custom-dir-456\n", encoding="utf-8")
     monkeypatch.setenv("SPLITCH_DATA_DIR", str(custom_data))
 
     assert resolve_desktop_api_key() == "spl-custom-dir-456"
@@ -93,7 +93,7 @@ def test_resolve_desktop_api_key_loopback_url_reads_local_key(
 ) -> None:
     data_root = _isolate_desktop_env(tmp_path, monkeypatch)
     _write_desktop_json(data_root, mode="remote", router_url=router_url)
-    key_file = data_root / "data" / "router_api_key.txt"
+    key_file = data_root / "data" / "router_api_key.key"
     key_file.parent.mkdir(parents=True, exist_ok=True)
     key_file.write_text("spl-loopback-key\n", encoding="utf-8")
 
@@ -105,7 +105,7 @@ def test_resolve_desktop_api_key_does_not_return_local_key_for_remote_router(
 ) -> None:
     data_root = _isolate_desktop_env(tmp_path, monkeypatch)
     _write_desktop_json(data_root, mode="remote", router_url="https://192.0.2.50:8080")
-    key_file = data_root / "data" / "router_api_key.txt"
+    key_file = data_root / "data" / "router_api_key.key"
     key_file.parent.mkdir(parents=True, exist_ok=True)
     key_file.write_text("spl-secret-local-999\n", encoding="utf-8")
 
@@ -116,7 +116,7 @@ def test_resolve_desktop_api_key_missing_desktop_json_defaults_local(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     data_root = _isolate_desktop_env(tmp_path, monkeypatch)
-    key_file = data_root / "data" / "router_api_key.txt"
+    key_file = data_root / "data" / "router_api_key.key"
     key_file.parent.mkdir(parents=True, exist_ok=True)
     key_file.write_text("spl-default-local\n", encoding="utf-8")
 
@@ -128,9 +128,9 @@ def test_resolve_desktop_api_key_env_and_tray_env_precedence(
 ) -> None:
     data_root = _isolate_desktop_env(tmp_path, monkeypatch)
     _write_desktop_json(data_root, mode="local", router_url="https://127.0.0.1:8080")
-    key_file = data_root / "data" / "router_api_key.txt"
+    key_file = data_root / "data" / "router_api_key.key"
     key_file.parent.mkdir(parents=True, exist_ok=True)
-    key_file.write_text("from-txt\n", encoding="utf-8")
+    key_file.write_text("from-key-file\n", encoding="utf-8")
 
     tray_env = tmp_path / "xdg_config" / "splitch" / "tray.env"
     tray_env.parent.mkdir(parents=True, exist_ok=True)
@@ -324,16 +324,32 @@ def test_install_ps1_defines_resolve_git_exe_and_upgrades_archive_install() -> N
 # ---------------------------------------------------------------------------
 
 
-def test_install_ps1_smoke_tests_shim_and_falls_back_to_uv_python_find() -> None:
+def test_install_ps1_smoke_tests_shim_and_falls_back_to_stdlib_venv() -> None:
     ps1 = INSTALL_PS1.read_text(encoding="utf-8")
 
     assert re.search(r"\$ShimPath\b[^\r\n]*\bversion\b", ps1), (
         "install.ps1 must smoke-test `$ShimPath version`"
     )
     assert "$LASTEXITCODE -eq 0" in ps1 or "$LASTEXITCODE -ne 0" in ps1
-    assert re.search(r"uv\s+python\s+find\s+\$Python", ps1) or re.search(
-        r"python\s+find", ps1
-    ), "install.ps1 must fall back to concrete `uv python find $Python`"
+    assert re.search(r"python\s+find", ps1), (
+        "install.ps1 must fall back to concrete `uv python find`"
+    )
+    assert re.search(r"(?m)^\s*function\s+Resolve-ConcreteUvPython\b", ps1)
+    assert re.search(r"(?m)^\s*function\s+Invoke-StdlibVenvFallback\b", ps1)
+    assert "ReparsePoint" in ps1
+    assert "-m venv" in ps1
+    assert "pip install --python" in ps1
+
+
+def test_install_ps1_stops_processes_before_removing_app_dir() -> None:
+    ps1 = INSTALL_PS1.read_text(encoding="utf-8")
+    upgrade_idx = ps1.find("Upgrading prior archive installation")
+    assert upgrade_idx != -1
+    upgrade_block = ps1[upgrade_idx : upgrade_idx + 260]
+    assert "Stop-SplitchProcesses $AppDir" in upgrade_block
+    assert upgrade_block.index("Stop-SplitchProcesses $AppDir") < upgrade_block.index(
+        "Remove-Item -Recurse -Force $AppDir"
+    )
 
 
 def test_install_ps1_auto_launches_tray_hidden_on_standalone_install() -> None:
