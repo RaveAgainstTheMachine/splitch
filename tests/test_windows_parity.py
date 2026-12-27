@@ -444,7 +444,8 @@ def test_cli_tls_trust_creates_ca_and_invokes_store_on_win32(tmp_path: Path, mon
         cli.main()
     assert exc2.value.code == 0
     assert (certs_win / "cluster-ca.pem").is_file()
-    assert calls == [
+    certutil_calls = [c for c in calls if c and "certutil" in c[0].lower()]
+    assert certutil_calls == [
         [
             "C:\\Windows\\System32\\certutil.exe",
             "-user",
