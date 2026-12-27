@@ -632,6 +632,16 @@ class ClusterState:
                 )
                 if resp.status_code < 400:
                     telemetry.colibri_healthy = False
+        if telemetry.media_healthy:
+            with contextlib.suppress(httpx.HTTPError, OSError):
+                resp = await self._poll_client.post(
+                    f"{node.agent_url}/media/engine/stop",
+                    json={},
+                    auth=self.agent_auth(),
+                    timeout=12.0,
+                )
+                if resp.status_code < 400:
+                    telemetry.media_healthy = False
 
     async def persist_aliases(self) -> None:
         base_dir = self.data_dir or (default_data_root() / "data")
@@ -917,6 +927,10 @@ class ClusterState:
     ) -> ControlState:
         if gaming_mode is not None:
             self.control.gaming_mode = gaming_mode
+            if gaming_mode:
+                for node in list(self.nodes.values()):
+                    if node.online and node.yield_on_gaming:
+                        spawn_bg(self._auto_evict_loaded_models(node))
         if force_node is not None and (force_node == "auto" or force_node in self.nodes):
             self.control.force_node = force_node
         await save_control_state(self.state_path, self.control)

@@ -3,7 +3,7 @@
 ;   iscc /DMyAppVersion=0.54.0 /DMyDistDir=dist\splitch /DMyOutputDir=release-out infra\windows\splitch.iss
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.54.0"
+  #define MyAppVersion "0.78.0"
 #endif
 #ifndef MyDistDir
   #define MyDistDir "..\..\dist\splitch"
@@ -64,7 +64,7 @@ Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Com
 ; Initialize router API key, Ed25519 agent keys & HTTPS Cluster CA
 Filename: "{app}\splitch.exe"; Parameters: "secret init-keys"; StatusMsg: "Initializing Splitch security keys..."; Flags: runhidden waituntilterminated
 Filename: "{app}\splitch.exe"; Parameters: "tls init"; StatusMsg: "Initializing HTTPS certificates..."; Flags: runhidden waituntilterminated
-Filename: "{app}\splitch.exe"; Parameters: "tls trust"; StatusMsg: "Trusting local Splitch HTTPS certificate..."; Tasks: trustca; Flags: runhidden waituntilterminated
+Filename: "{app}\splitch.exe"; Parameters: "tls trust"; StatusMsg: "Trusting local Splitch HTTPS certificate..."; Tasks: trustca; Flags: runhidden waituntilterminated skipifsilent
 ; Install hardware-matched llama.cpp inference engine automatically
 Filename: "{app}\splitch.exe"; Parameters: "engine install llama.cpp --backend auto --bin-dir ""{localappdata}\splitch\bin"""; StatusMsg: "Installing hardware-matched llama.cpp inference engine..."; Tasks: installengine; Flags: runhidden waituntilterminated
 ; Configure desktop icons & optional tray autostart
@@ -157,6 +157,9 @@ begin
   Exec('taskkill.exe', '/F /IM splitchw.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec('taskkill.exe', '/F /IM llama-server.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec('taskkill.exe', '/F /IM sd-server.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec('taskkill.exe', '/F /IM sd-cli.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec('taskkill.exe', '/F /IM python.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec('taskkill.exe', '/F /IM pythonw.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
@@ -168,6 +171,11 @@ begin
   else if CurStep = ssPostInstall then
   begin
     WriteSplitchShim();
+    SaveStringToFile(
+      GetSplitchDataRoot() + '\install_meta.json',
+      '{"mode":"bundle","version":"{#MyAppVersion}","install_dir":"' + AddBackslash(ExpandConstant('{app}')) + '"}' + #13#10,
+      False
+    );
     if WizardIsTaskSelected('addtopath') then
       AddDirToUserPath(GetSplitchBinDir());
   end;
@@ -242,10 +250,13 @@ begin
     BinDir := GetSplitchBinDir();
 
     RemoveDirFromUserPath(BinDir);
+    DeleteFile(ExpandConstant('{userstartup}\Splitch Tray.lnk'));
+    DeleteFile(ExpandConstant('{userprograms}\Splitch.lnk'));
     DeleteFile(BinDir + '\splitch.cmd');
     DeleteFile(BinDir + '\llama-server.cmd');
     DeleteFile(BinDir + '\sd-server.cmd');
     DeleteFile(BinDir + '\sd-cli.cmd');
+    DeleteFile(BinDir + '\strata.cmd');
     DelTree(DataRoot + '\engines', True, True, True);
     DelTree(DataRoot + '\node', True, True, True);
 

@@ -1752,14 +1752,29 @@ def stop_splitch_graceful(*, stop_tray: bool = True) -> list[str]:
                     run_hidden(["systemctl", "--user", "stop", unit], timeout=8.0, check=False)
                     stopped.append(unit)
 
-    # 3. Optionally stop tray daemon
+    # 3. Optionally stop tray daemon (graceful tray_stop.ts on Windows avoids ghost icons)
     if stop_tray:
         tray_pid_file = default_data_root() / "tray.pid"
         tpid = read_live_pid(tray_pid_file)
         if tpid is not None and tpid != os.getpid():
-            with contextlib.suppress(OSError):
-                os.kill(tpid, signal.SIGTERM)
+            if sys.platform == "win32":
+                stop_stamp = default_data_root() / "tray_stop.ts"
+                with contextlib.suppress(OSError):
+                    stop_stamp.parent.mkdir(parents=True, exist_ok=True)
+                    stop_stamp.write_text(f"{time.time():.6f}\n", encoding="utf-8")
+                try:
+                    proc = psutil.Process(tpid)
+                    try:
+                        proc.wait(timeout=2.5)
+                    except psutil.TimeoutExpired:
+                        proc.terminate()
+                except psutil.Error:
+                    pass
                 stopped.append(f"tray (PID {tpid})")
+            else:
+                with contextlib.suppress(OSError):
+                    os.kill(tpid, signal.SIGTERM)
+                    stopped.append(f"tray (PID {tpid})")
             with contextlib.suppress(OSError):
                 tray_pid_file.unlink()
 

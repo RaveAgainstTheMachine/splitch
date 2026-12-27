@@ -55,6 +55,20 @@ exe_cli = EXE(
     icon=ICON_ARG,
 )
 
+MANIFEST_XML = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
+      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2</dpiAwareness>
+    </windowsSettings>
+  </application>
+</assembly>
+"""
+MANIFEST_PATH = REPO_ROOT / "build" / "splitchw.manifest"
+MANIFEST_PATH.parent.mkdir(parents=True, exist_ok=True)
+MANIFEST_PATH.write_text(MANIFEST_XML, encoding="utf-8")
+
 exe_gui = EXE(
     pyz,
     a.scripts,
@@ -67,6 +81,7 @@ exe_gui = EXE(
     upx=False,
     console=False,
     icon=ICON_ARG,
+    manifest=str(MANIFEST_PATH),
 )
 
 coll = COLLECT(

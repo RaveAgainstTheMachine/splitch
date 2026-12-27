@@ -127,12 +127,21 @@ class ScheduleRunner:
     def _is_node_gaming_yielded(self, node: Any, now: float) -> bool:
         if float(getattr(node, "yield_until_ts", 0.0) or 0.0) > now:
             return True
+        if str(getattr(node, "busy_reason", "") or "") == "gaming_yield":
+            return True
         if bool(getattr(node, "yield_on_gaming", False)) and bool(
             getattr(getattr(self.cluster, "control", None), "gaming_mode", False)
         ):
             return True
         tel = getattr(node, "telemetry", None)
-        return bool(getattr(tel, "gaming_detected", False) or getattr(tel, "gaming_active", False))
+        if tel is None or not bool(getattr(node, "yield_on_gaming", False)):
+            return False
+        guards = getattr(getattr(self.cluster, "config", None), "guards", None)
+        vram_thr = float(getattr(guards, "non_llm_vram_threshold_mb", 4096.0) or 4096.0)
+        util_thr = float(getattr(guards, "max_external_gpu_util_percent", 90.0) or 90.0)
+        non_llm = float(getattr(tel, "non_llm_vram_mb", 0.0) or 0.0)
+        gpu_util = float(getattr(tel, "gpu_util_percent", 0.0) or 0.0)
+        return non_llm >= vram_thr or gpu_util >= util_thr
 
     def _check_deferral(self, task: ScheduledTaskRecord, *, now_ts: float | None = None) -> str | None:
         now = float(time.time() if now_ts is None else now_ts)

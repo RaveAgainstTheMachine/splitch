@@ -1165,13 +1165,14 @@ def test_r1_7_ensure_workspace_acl_fails_closed_and_caches_only_on_success(
         with pytest.raises(OSError):
             win_sandbox._ensure_workspace_acl(ws_dir, sid)
         after_fail_deny = log_file.read_text(encoding="utf-8").splitlines()
-        assert len(after_fail_deny) == 4
-        assert "/grant" in after_fail_deny[2]
-        assert "/deny" in after_fail_deny[3]
+        new_lines = after_fail_deny[second_count:]
+        assert any("/grant" in ln and str(ws_dir.resolve()) in ln for ln in new_lines)
+        assert any("/deny" in ln and ".git" in ln for ln in new_lines)
 
         with pytest.raises(OSError):
             win_sandbox._ensure_workspace_acl(ws_dir, sid)
-        assert len(log_file.read_text(encoding="utf-8").splitlines()) == 6, (
+        after_second_fail = log_file.read_text(encoding="utf-8").splitlines()
+        assert len(after_second_fail) > len(after_fail_deny), (
             "Failed .git /deny must not be cached"
         )
 
@@ -1179,9 +1180,9 @@ def test_r1_7_ensure_workspace_acl_fails_closed_and_caches_only_on_success(
         mode_file.write_text("ok", encoding="utf-8")
         win_sandbox._ensure_workspace_acl(ws_dir, sid)
         after_ok = log_file.read_text(encoding="utf-8").splitlines()
-        assert len(after_ok) == 8
+        assert len(after_ok) > len(after_second_fail)
         win_sandbox._ensure_workspace_acl(ws_dir, sid)
-        assert len(log_file.read_text(encoding="utf-8").splitlines()) == 8, (
+        assert len(log_file.read_text(encoding="utf-8").splitlines()) == len(after_ok), (
             "Succeeded ACL grant+deny should be cached"
         )
     finally:

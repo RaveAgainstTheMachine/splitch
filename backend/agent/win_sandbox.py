@@ -32,7 +32,7 @@ APPCONTAINER_PROFILE_NAME = "Splitch.WorkspaceSandbox"
 APPCONTAINER_DISPLAY_NAME = "Splitch Workspace Sandbox"
 APPCONTAINER_DESCRIPTION = "Isolated AppContainer for Splitch agent workspace commands"
 
-MAX_CMD_STDOUT_BYTES = 131_072
+MAX_CMD_STDOUT_BYTES = 64 * 1024
 MAX_CMD_DRAIN_BYTES = 4 * 1024 * 1024
 MAX_CMD_OUTPUT_CHARS = 12_000
 
@@ -87,9 +87,18 @@ def build_wsl_bwrap_argv(
         "/proc",
         "--tmpfs",
         "/tmp",
+        "--tmpfs",
+        "/root",
+        "--tmpfs",
+        "/home",
         "--bind",
         wsl_ws,
         wsl_ws,
+    ]
+    if (ws_root / ".git").exists():
+        wsl_git = win_path_to_wsl(ws_root / ".git")
+        argv.extend(["--ro-bind", wsl_git, wsl_git])
+    argv.extend([
         "--unshare-pid",
         "--unshare-ipc",
         "--unshare-uts",
@@ -98,7 +107,7 @@ def build_wsl_bwrap_argv(
         "--chdir",
         wsl_cwd,
         "--die-with-parent",
-    ]
+    ])
     if not allow_net:
         argv.append("--unshare-net")
     argv.extend(["--", "/bin/sh", "-c", cmd])
@@ -373,6 +382,19 @@ def _ensure_workspace_acl(ws_root: Path, sid_str: str) -> None:
             with contextlib.suppress(OSError, subprocess.TimeoutExpired):
                 run_hidden(
                     [icacls, str(sdir), "/deny", f"*{sid_str}:(OI)(CI)F", "/Q"],
+                    capture_output=True,
+                    text=True,
+                    timeout=10.0,
+                    check=False,
+                    creationflags=cflags,
+                )
+
+    # Grant read+execute on Python/venv toolchain directories so sandboxed commands can run python/pytest/uv.
+    for tc_dir in {Path(sys.prefix).resolve(), Path(sys.base_prefix).resolve()}:
+        if tc_dir.exists() and tc_dir.is_dir():
+            with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                run_hidden(
+                    [icacls, str(tc_dir), "/grant", f"*{sid_str}:(OI)(CI)RX", "/Q"],
                     capture_output=True,
                     text=True,
                     timeout=10.0,

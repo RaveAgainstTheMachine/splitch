@@ -1367,12 +1367,27 @@ def _restart_active_services() -> list[str]:
             pid_file = default_data_root() / "tray.pid"
             tpid = read_live_pid(pid_file)
             if tpid is not None and tpid != os.getpid():
-                try:
-                    proc = _psutil.Process(tpid)
-                    proc.send_signal(_signal.SIGTERM)
-                    proc.wait(timeout=3.0)
-                except (_psutil.Error, OSError):
-                    pass
+                if sys.platform == "win32":
+                    stop_stamp = default_data_root() / "tray_stop.ts"
+                    with contextlib.suppress(OSError):
+                        stop_stamp.parent.mkdir(parents=True, exist_ok=True)
+                        stop_stamp.write_text(f"{time.time():.6f}\n", encoding="utf-8")
+                    try:
+                        proc = _psutil.Process(tpid)
+                        try:
+                            proc.wait(timeout=2.5)
+                        except _psutil.TimeoutExpired:
+                            proc.terminate()
+                            proc.wait(timeout=2.0)
+                    except (_psutil.Error, OSError):
+                        pass
+                else:
+                    try:
+                        proc = _psutil.Process(tpid)
+                        proc.send_signal(_signal.SIGTERM)
+                        proc.wait(timeout=3.0)
+                    except (_psutil.Error, OSError):
+                        pass
                 with contextlib.suppress(OSError):
                     pid_file.unlink(missing_ok=True)
                 if start_tray_detached() is not None:
@@ -1439,6 +1454,160 @@ def _rebuild_dashboard_bundle(
     if rc_b != 0:
         return False, f"Dashboard build failed: {err_b}"
     return True, None
+
+
+def verify_sha256_file(path: Path, expected_sha256: str) -> bool:
+    """Return True iff `path`'s SHA-256 hex digest matches `expected_sha256` (case-insensitive)."""
+    import hashlib
+
+    exp = (expected_sha256 or "").strip().lower()
+    if len(exp) != 64:
+        return False
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(256 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest().lower() == exp
+
+
+def parse_sha256sums(text: str, filename: str) -> str | None:
+    """Extract the 64-hex SHA-256 digest for `filename` from a `SHA256SUMS` file."""
+    target = filename.strip().lower()
+    for line in (text or "").splitlines():
+        parts = line.strip().split()
+        if len(parts) >= 2 and parts[1].lstrip("*").strip().lower() == target:
+            cand = parts[0].strip().lower()
+            if len(cand) == 64 and all(c in "0123456789abcdef" for c in cand):
+                return cand
+    return None
+
+
+def write_windows_update_helper(
+    app_dir: Path,
+    caller_pid: int,
+    uv_cmd: list[str],
+    *,
+    helper_path: Path | None = None,
+) -> Path:
+    """Write a detached PowerShell helper that waits for `caller_pid`, runs `uv sync`, and restarts services.
+
+    Prevents Windows `WinError 5`/`32` failures when updating `.venv` while running inside `.venv\\Scripts\\python.exe`.
+    """
+    logs_dir = default_data_root() / "logs"
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    out_path = helper_path or (logs_dir / "update-helper.ps1")
+
+    def _esc(s: str) -> str:
+        return s.replace("'", "''")
+
+    uv_args = ", ".join(f"'{_esc(a)}'" for a in uv_cmd[1:])
+    py_exe = str(app_dir / ".venv" / "Scripts" / "python.exe")
+    script = (
+        f"$ErrorActionPreference = 'Continue'\r\n"
+        f"try {{ Wait-Process -Id {int(caller_pid)} -Timeout 20 -ErrorAction SilentlyContinue }} catch {{}}\r\n"
+        f"Start-Sleep -Milliseconds 500\r\n"
+        f"Set-Location '{_esc(str(app_dir))}'\r\n"
+        f"& '{_esc(uv_cmd[0])}' @({uv_args})\r\n"
+        f"if (Test-Path '{_esc(py_exe)}') {{\r\n"
+        f"  & '{_esc(py_exe)}' -c \"from backend.shared.updater import _restart_active_services; _restart_active_services()\"\r\n"
+        f"}}\r\n"
+    )
+    out_path.write_text(script, encoding="utf-8")
+    return out_path
+
+
+def _has_other_venv_python_procs(app_dir: Path) -> bool:
+    if sys.platform != "win32":
+        return False
+    try:
+        import psutil
+    except ImportError:
+        return False
+    venv_prefix = os.path.normcase(str((app_dir / ".venv").resolve()))
+    me = os.getpid()
+    for p in psutil.process_iter(["pid", "exe"]):
+        try:
+            if p.info.get("pid") == me:
+                continue
+            pexe = p.info.get("exe") or ""
+            if pexe and os.path.normcase(pexe).startswith(venv_prefix):
+                return True
+        except (psutil.Error, OSError):
+            continue
+    return False
+
+
+def _perform_bundle_update(
+    resolved: Path,
+    status: UpdateStatus,
+    result: UpdateResult,
+    *,
+    release_zip_url: str | None = None,
+    sha256sums_url: str | None = None,
+) -> UpdateResult:
+    """Download, SHA-256-verify, and stage a Windows PyInstaller bundle update (fail closed)."""
+    import tempfile
+
+    from backend.shared.archive import safe_extract_archive
+
+    tag = status.remote_sha if status.remote_sha.startswith("v") else f"v{status.remote_sha}"
+    zip_name = f"splitch-{tag}-win-x64.zip"
+    sums_name = "SHA256SUMS-win-x64.txt"
+    base_url = f"https://github.com/RaveAgainstTheMachine/splitch/releases/download/{tag}"
+    eff_zip_url = release_zip_url or f"{base_url}/{zip_name}"
+    eff_sums_url = sha256sums_url or f"{base_url}/{sums_name}"
+
+    with tempfile.TemporaryDirectory(prefix="splitch-bundle-upd-") as tmp_s:
+        tmp_dir = Path(tmp_s)
+        zip_path = tmp_dir / zip_name
+        try:
+            with httpx.Client(timeout=120.0, follow_redirects=True) as client:
+                rs = client.get(eff_sums_url)
+                rs.raise_for_status()
+                expected = parse_sha256sums(rs.text, zip_name)
+                if not expected:
+                    result.ok = False
+                    result.error = f"Bundle update aborted: {sums_name} missing digest for {zip_name}"
+                    return result
+                with client.stream("GET", eff_zip_url) as rz:
+                    rz.raise_for_status()
+                    with zip_path.open("wb") as fh:
+                        for chunk in rz.iter_bytes(chunk_size=256 * 1024):
+                            fh.write(chunk)
+        except (httpx.HTTPError, OSError) as exc:
+            result.ok = False
+            result.error = f"Bundle download failed: {exc}"
+            return result
+
+        if not verify_sha256_file(zip_path, expected):
+            result.ok = False
+            result.error = f"Bundle update aborted: SHA-256 mismatch for {zip_name}"
+            return result
+
+        stage_dir = default_data_root() / f".bundle-stage-{tag}"
+        shutil.rmtree(stage_dir, ignore_errors=True)
+        stage_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            safe_extract_archive(zip_path, stage_dir)
+        except Exception as exc:  # noqa: BLE001 — fail closed on any archive error
+            shutil.rmtree(stage_dir, ignore_errors=True)
+            result.ok = False
+            result.error = f"Bundle extraction failed: {exc}"
+            return result
+
+        result.ok = True
+        result.updated = True
+        result.current_sha = tag
+        result.steps.append(f"Verified SHA-256 and staged bundle update {zip_name} -> {stage_dir}")
+        return result
+
+
+def _is_benign_uv_lock_error(err: str) -> bool:
+    lo = (err or "").lower()
+    return any(
+        tok in lo
+        for tok in ("access is denied", "winerror 5", "winerror 32", "being used by another process")
+    )
 
 
 def perform_update(
@@ -1508,6 +1677,9 @@ def perform_update(
             "Working tree has uncommitted changes. Commit/stash them first or re-run with --force."
         )
         return result
+
+    if str(meta.get("mode") or "") == "bundle" and status.update_available:
+        return _perform_bundle_update(resolved, status, result)
 
     git_bin = _find_git_bin() or "git"
     remote_name, _ = _resolve_update_remote(resolved, git_bin, meta)
@@ -1627,8 +1799,24 @@ def perform_update(
                     _run([git_bin, "checkout", "--", "uv.lock"], cwd=resolved, timeout=10.0)
                 uv_cmd = fb_cmd
             if rc_uv != 0:
-                return _fail_with_rollback(f"uv sync failed: {err_uv}")
-            result.steps.append(f"Synchronized Python environment via uv {' '.join(uv_cmd[1:])}")
+                if sys.platform == "win32" and _is_benign_uv_lock_error(err_uv) and _has_other_venv_python_procs(resolved):
+                    helper = write_windows_update_helper(resolved, os.getpid(), uv_cmd)
+                    result.steps.append(
+                        f"Staged detached Windows uv sync helper (files locked by live process): {helper}"
+                    )
+                    ps_bin = shutil.which("powershell") or shutil.which("pwsh")
+                    if ps_bin:
+                        with contextlib.suppress(OSError):
+                            popen_hidden(
+                                [ps_bin, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(helper)],
+                                stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL,
+                                stdin=subprocess.DEVNULL,
+                            )
+                else:
+                    return _fail_with_rollback(f"uv sync failed: {err_uv}")
+            else:
+                result.steps.append(f"Synchronized Python environment via uv {' '.join(uv_cmd[1:])}")
         else:
             result.steps.append("Skipped uv sync (uv not found on PATH)")
 

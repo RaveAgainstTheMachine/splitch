@@ -787,6 +787,12 @@ class TrayController:
                     async for raw in ws:
                         if self._stop_event.is_set():
                             break
+                        if _check_tray_stop_needed(self._started_at, default_data_root()):
+                            self.request_quit()
+                            break
+                        if _check_tray_restart_needed(self._started_at, default_data_root()):
+                            _reexec_tray(self.router_url)
+                            break
                         try:
                             data = json.loads(raw)
                         except ValueError:
@@ -822,6 +828,18 @@ class TrayController:
 
 
 # ── Tier 2 / macOS / Windows: `pystray` + Pillow Backend ────────────────────
+
+
+def _check_tray_stop_needed(started_at: float, data_root: Path) -> bool:
+    """Return True if `<data_root>/tray_stop.ts` is newer than `started_at`."""
+    stamp_file = data_root / "tray_stop.ts"
+    if not stamp_file.is_file():
+        return False
+    try:
+        raw = stamp_file.read_text(encoding="utf-8").strip()
+        return float(raw) > started_at
+    except (OSError, ValueError):
+        return False
 
 
 def _check_tray_restart_needed(started_at: float, data_root: Path) -> bool:

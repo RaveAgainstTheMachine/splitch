@@ -483,11 +483,20 @@ class AgentState:
 
     async def poll_once(self) -> None:
         assert self.client is not None
-        mem = psutil.virtual_memory()
-        cpu_pct = psutil.cpu_percent(interval=None)
-        ram_total_mb = round(mem.total / (1024 * 1024), 1)
-        ram_used_mb = round(mem.used / (1024 * 1024), 1)
-        ram_avail_mb = round(mem.available / (1024 * 1024), 1)
+
+        def _collect_host_cpu_ram() -> tuple[float, float, float, float]:
+            mem = psutil.virtual_memory()
+            cpu_pct = psutil.cpu_percent(interval=None)
+            return (
+                round(mem.total / (1024 * 1024), 1),
+                round(mem.used / (1024 * 1024), 1),
+                round(mem.available / (1024 * 1024), 1),
+                float(cpu_pct),
+            )
+
+        ram_total_mb, ram_used_mb, ram_avail_mb, cpu_pct = await asyncio.to_thread(
+            _collect_host_cpu_ram
+        )
 
         storage_mounted, storage_total_gb, storage_free_gb = await asyncio.to_thread(
             _collect_storage, STORAGE_PATH

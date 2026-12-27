@@ -514,6 +514,18 @@ def parse_windows_cim_json(raw_json: str, reg_vram_json: str = "") -> list[GpuDe
         pnp = str(item.get("PNPDeviceID") or "")
         vend_m = re.search(r"VEN_([0-9A-Fa-f]{4})", pnp)
         vendor = classify_vendor(f"0x{vend_m.group(1)}" if vend_m else None, name)
+        bus_id: str | None = None
+        raw_loc = str(item.get("LocationInfo") or item.get("BusId") or "")
+        if raw_loc:
+            loc_m = re.search(
+                r"bus\s+(\d+)\s*,\s*device\s+(\d+)\s*,\s*function\s+(\d+)",
+                raw_loc,
+                re.IGNORECASE,
+            )
+            if loc_m:
+                bus_id = f"0000:{int(loc_m.group(1)):02x}:{int(loc_m.group(2)):02x}.{int(loc_m.group(3))}"
+            else:
+                bus_id = normalize_bus_id(raw_loc)
         ram_b = item.get("AdapterRAM") or 0
         wmi_mb = round(float(ram_b) / (1024 * 1024), 1) if isinstance(ram_b, (int, float)) and ram_b > 0 else 0.0
         vram_mb = max(wmi_mb, reg_vram_by_name.get(name.lower(), 0.0))
@@ -530,6 +542,7 @@ def parse_windows_cim_json(raw_json: str, reg_vram_json: str = "") -> list[GpuDe
                 index=len(gpus),
                 vendor=vendor,
                 name=name,
+                bus_id=bus_id,
                 vram_total_mb=vram_mb,
                 vram_used_mb=vram_used,
                 vram_free_mb=vram_free,
@@ -1017,7 +1030,9 @@ async def _collect_vulkan_async() -> list[GpuDevice]:
 
 
 _WIN_CIM_PS_SCRIPT = (
-    "$vc = @(Get-CimInstance Win32_VideoController | Select-Object Name,AdapterRAM,PNPDeviceID); "
+    "$vc = @(Get-CimInstance Win32_VideoController | ForEach-Object { "
+    "$loc = ''; try { $p = Get-PnpDeviceProperty -InstanceId $_.PNPDeviceID -KeyName 'DEVPKEY_Device_LocationInfo' -ErrorAction SilentlyContinue; if ($p) { $loc = [string]$p.Data } } catch {}; "
+    "@{ Name = $_.Name; AdapterRAM = $_.AdapterRAM; PNPDeviceID = $_.PNPDeviceID; LocationInfo = $loc } }); "
     "$reg = @(Get-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}\\0*' "
     "-Name 'DriverDesc','HardwareInformation.qwMemorySize' -ErrorAction SilentlyContinue | "
     "ForEach-Object { @{ DriverDesc = $_.DriverDesc; qwMemorySize = $_.'HardwareInformation.qwMemorySize' } }); "
@@ -1054,18 +1069,86 @@ def parse_windows_pdh_samples(samples: list[dict[str, Any]]) -> dict[str, float]
     }
 
 
-_WIN_PDH_CACHE: tuple[float, dict[str, float]] | None = None
+def _default_pid_name_lookup(pid: int) -> str:
+    try:
+        proc = psutil.Process(pid)
+        return str(proc.name() or f"pid-{pid}")
+    except (psutil.Error, OSError):
+        return f"pid-{pid}"
+
+
+def parse_windows_pdh_process_memory(
+    samples: list[dict[str, Any]],
+    *,
+    managed_pids: set[int] | None = None,
+    pid_name_lookup: Any = None,
+) -> tuple[list[GpuProcess], float]:
+    """Parse Windows PDH `\\GPU Process Memory(*)` samples into `(gpu_processes, non_llm_vram_mb)`.
+
+    Each item is `{"path": str, "instance": str, "value": float}` where `instance` looks like
+    `pid_1234_luid_0x00000000_0x0000c123_phys_0`. Fixes Windows 11 WDDM `nvidia-smi pmon`
+    reporting `-` for DirectX/Vulkan games and enables Gaming-Mode auto-yield across
+    NVIDIA, AMD Adrenalin, and Intel UHD/Arc GPUs.
+    """
+    per_pid_luid: dict[tuple[int, str], dict[str, float]] = {}
+    for item in samples:
+        if not isinstance(item, dict):
+            continue
+        path = str(item.get("path") or "").lower()
+        if "gpu process memory(" not in path:
+            continue
+        val = item.get("value")
+        if not isinstance(val, (int, float)) or val <= 0:
+            continue
+        inst = str(item.get("instance") or "")
+        m = re.search(r"pid_(\d+)(?:_luid_([^_]+_[^_]+))?", inst, re.IGNORECASE)
+        if not m:
+            continue
+        pid = int(m.group(1))
+        if pid <= 0:
+            continue
+        luid = (m.group(2) or "0").lower()
+        bucket = per_pid_luid.setdefault((pid, luid), {"dedicated": 0.0, "local": 0.0})
+        if "dedicated usage" in path:
+            bucket["dedicated"] = max(bucket["dedicated"], float(val))
+        elif "local usage" in path:
+            bucket["local"] = max(bucket["local"], float(val))
+
+    bytes_by_pid: dict[int, float] = {}
+    for (pid, _luid), bucket in per_pid_luid.items():
+        used_b = bucket["dedicated"] if bucket["dedicated"] > 0 else bucket["local"]
+        if used_b > 0:
+            bytes_by_pid[pid] = bytes_by_pid.get(pid, 0.0) + used_b
+
+    lookup = pid_name_lookup or _default_pid_name_lookup
+    managed = managed_pids or set()
+    procs: list[GpuProcess] = []
+    non_llm_mb = 0.0
+    for pid, total_b in sorted(bytes_by_pid.items(), key=lambda kv: kv[1], reverse=True):
+        vram_mb = round(total_b / (1024 * 1024), 1)
+        if vram_mb <= 0.0:
+            continue
+        name = str(lookup(pid) or f"pid-{pid}")
+        name_lo = name.lower()
+        is_llm = (pid in managed) or any(tok in name_lo for tok in LLM_PROCESS_TOKENS)
+        procs.append(GpuProcess(pid=pid, name=name, vram_mb=vram_mb, is_llm=is_llm, gpu_index=0))
+        if not is_llm:
+            non_llm_mb += vram_mb
+    return procs, round(non_llm_mb, 1)
+
+
+_WIN_PDH_CACHE: tuple[float, dict[str, float], list[dict[str, Any]]] | None = None
 _WIN_PDH_CACHE_TTL_S = 2.0
 
 
-def _collect_windows_pdh_stats_sync() -> dict[str, float]:
-    """Query live Windows 11 WDDM GPU utilization & memory via `pdh.dll` (zero subprocesses)."""
+def _collect_windows_pdh_raw_sync() -> tuple[dict[str, float], list[dict[str, Any]]]:
+    """Query live Windows 11 WDDM GPU util, adapter memory & per-process memory via `pdh.dll`."""
     global _WIN_PDH_CACHE
     if sys.platform != "win32":
-        return {}
+        return {}, []
     now = time.monotonic()
     if _WIN_PDH_CACHE is not None and (now - _WIN_PDH_CACHE[0]) < _WIN_PDH_CACHE_TTL_S:
-        return dict(_WIN_PDH_CACHE[1])
+        return dict(_WIN_PDH_CACHE[1]), list(_WIN_PDH_CACHE[2])
     try:
         import ctypes
         from ctypes import wintypes
@@ -1073,12 +1156,14 @@ def _collect_windows_pdh_stats_sync() -> dict[str, float]:
         pdh = ctypes.WinDLL("pdh.dll")
         h_query = wintypes.HANDLE()
         if pdh.PdhOpenQueryW(None, 0, ctypes.byref(h_query)) != 0:
-            return {}
+            return {}, []
         try:
             counters = [
                 r"\GPU Engine(*)\Utilization Percentage",
                 r"\GPU Adapter Memory(*)\Dedicated Usage",
                 r"\GPU Adapter Memory(*)\Shared Usage",
+                r"\GPU Process Memory(*)\Dedicated Usage",
+                r"\GPU Process Memory(*)\Local Usage",
             ]
             handles = []
             for path in counters:
@@ -1086,12 +1171,12 @@ def _collect_windows_pdh_stats_sync() -> dict[str, float]:
                 if pdh.PdhAddEnglishCounterW(h_query, path, 0, ctypes.byref(h_cnt)) == 0:
                     handles.append((path, h_cnt))
             if not handles:
-                return {}
+                return {}, []
             # First sample primes rate counters (Utilization Percentage); second reads delta.
             pdh.PdhCollectQueryData(h_query)
             time.sleep(0.05)
             if pdh.PdhCollectQueryData(h_query) != 0:
-                return {}
+                return {}, []
 
             PDH_FMT_DOUBLE = 0x00000200
             PDH_MORE_DATA = 0x800007D2
@@ -1103,6 +1188,7 @@ def _collect_windows_pdh_stats_sync() -> dict[str, float]:
                 _fields_ = [("szName", wintypes.LPWSTR), ("FmtValue", _PDH_FMT_COUNTERVALUE)]
 
             samples: list[dict[str, Any]] = []
+            proc_samples: list[dict[str, Any]] = []
             for path, h_cnt in handles:
                 buf_size = wintypes.DWORD(0)
                 item_count = wintypes.DWORD(0)
@@ -1118,17 +1204,32 @@ def _collect_windows_pdh_stats_sync() -> dict[str, float]:
                 if res != 0:
                     continue
                 items_arr = ctypes.cast(buf, ctypes.POINTER(_PDH_FMT_COUNTERVALUE_ITEM_W))
+                is_proc = "gpu process memory(" in path.lower()
                 for i in range(item_count.value):
                     it = items_arr[i]
                     if it.FmtValue.CStatus == 0:
-                        samples.append({"path": path, "value": float(it.FmtValue.doubleValue)})
+                        entry = {
+                            "path": path,
+                            "instance": str(it.szName or ""),
+                            "value": float(it.FmtValue.doubleValue),
+                        }
+                        if is_proc:
+                            proc_samples.append(entry)
+                        else:
+                            samples.append(entry)
             parsed = parse_windows_pdh_samples(samples)
-            _WIN_PDH_CACHE = (now, parsed)
-            return parsed
+            _WIN_PDH_CACHE = (now, parsed, proc_samples)
+            return parsed, proc_samples
         finally:
             pdh.PdhCloseQuery(h_query)
     except (OSError, AttributeError, ValueError, RuntimeError):
-        return {}
+        return {}, []
+
+
+def _collect_windows_pdh_stats_sync() -> dict[str, float]:
+    """Query live Windows 11 WDDM GPU utilization & memory via `pdh.dll` (zero subprocesses)."""
+    stats, _ = _collect_windows_pdh_raw_sync()
+    return stats
 
 
 def _apply_windows_pdh_stats(win_gpus: list[GpuDevice], pdh_stats: dict[str, float]) -> list[GpuDevice]:
@@ -1282,9 +1383,29 @@ async def collect_all_gpus(
             _STATIC_WIN_CACHE = win_found
     live_xpu = await _poll_intel_xpu_stats_async(_STATIC_XPU_CACHE) if _STATIC_XPU_CACHE else []
     live_win = _refresh_windows_unified_vram(_STATIC_WIN_CACHE) if _STATIC_WIN_CACHE else []
-    if live_win and sys.platform == "win32" and not nv_gpus and not rocm_gpus:
-        pdh_stats = await asyncio.to_thread(_collect_windows_pdh_stats_sync)
-        live_win = _apply_windows_pdh_stats(live_win, pdh_stats)
+    pdh_procs: list[GpuProcess] = []
+    pdh_non_llm_mb = 0.0
+    if sys.platform == "win32" and (live_win or nv_gpus):
+        need_pdh_stats = bool(live_win and not nv_gpus and not rocm_gpus)
+        nv_missing_non_llm = bool(nv_gpus) and not any(g.non_llm_vram_mb > 0 for g in nv_gpus)
+        if need_pdh_stats or nv_missing_non_llm:
+            pdh_stats, pdh_raw_procs = await asyncio.to_thread(_collect_windows_pdh_raw_sync)
+            if pdh_raw_procs:
+                pdh_procs, pdh_non_llm_mb = await asyncio.to_thread(
+                    parse_windows_pdh_process_memory,
+                    pdh_raw_procs,
+                    managed_pids=managed_pids,
+                )
+            if need_pdh_stats:
+                live_win = _apply_windows_pdh_stats(live_win, pdh_stats)
+                if pdh_non_llm_mb > 0 and live_win:
+                    live_win[0] = live_win[0].model_copy(
+                        update={"non_llm_vram_mb": pdh_non_llm_mb}
+                    )
+            elif nv_missing_non_llm and pdh_non_llm_mb > 0 and nv_gpus:
+                nv_gpus[0] = nv_gpus[0].model_copy(
+                    update={"non_llm_vram_mb": pdh_non_llm_mb}
+                )
 
     base_merged = merge_gpu_lists(
         nv_gpus, rocm_gpus, live_xpu, drm_gpus, live_win
@@ -1303,13 +1424,14 @@ async def collect_all_gpus(
     )
 
     # Map NVIDIA pmon process gpu_index onto final merged indices using bus_id when present
+    final_procs = nv_procs if nv_procs else pdh_procs
     bus_to_final = {g.bus_id: g.index for g in merged if g.bus_id}
-    for proc in nv_procs:
+    for proc in final_procs:
         if proc.gpu_bus_id and proc.gpu_bus_id in bus_to_final:
             proc.gpu_index = bus_to_final[proc.gpu_bus_id]
 
     rec_backend = recommend_backend_from_gpus(merged)
-    return merged, nv_procs, rec_backend
+    return merged, final_procs, rec_backend
 
 
 def detect_gpus_sync() -> tuple[list[GpuDevice], str | None]:

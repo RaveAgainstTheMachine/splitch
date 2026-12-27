@@ -1211,11 +1211,74 @@ def install_llama_service(
             steps=steps,
         )
 
+    if sys.platform == "win32":
+        task_name = "SplitchLlama"
+        exec_cmd = " ".join(f'"{a}"' if " " in a else a for a in exec_args)
+        ps_bin = shutil.which("powershell") or shutil.which("pwsh")
+        if ps_bin:
+            def _ps_esc(s: str) -> str:
+                return s.replace("'", "''")
+
+            args_str = " ".join(f'"{a}"' if " " in a else a for a in exec_args[1:])
+            ps_script = (
+                f"$action = New-ScheduledTaskAction -Execute '{_ps_esc(exec_args[0])}' "
+                f"-Argument '{_ps_esc(args_str)}' -WorkingDirectory '{_ps_esc(str(default_data_root()))}'; "
+                "$trigger = New-ScheduledTaskTrigger -AtLogOn; "
+                "$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries "
+                "-RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit (New-TimeSpan -Seconds 0) "
+                "-StartWhenAvailable; "
+                f"Register-ScheduledTask -TaskName '{task_name}' -Action $action -Trigger $trigger -Settings $settings -Force | Out-Null"
+            )
+            rc_t, _, err_t = _run_cmd(
+                [ps_bin, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_script],
+                timeout=15.0,
+            )
+            if rc_t == 0:
+                steps.append(f"Registered Windows Task Scheduler task '{task_name}' (ONLOGON + RestartCount=3)")
+                if start_now:
+                    rc_s, _, err_s = _run_cmd(["schtasks", "/Run", "/TN", task_name], timeout=8.0)
+                    if rc_s == 0:
+                        steps.append(f"Started scheduled task '{task_name}'")
+                    else:
+                        steps.append(f"schtasks /Run returned {rc_s}: {err_s}")
+                return EngineActionResult(
+                    ok=True,
+                    engine="llama.cpp",
+                    action="install",
+                    binary_path=llama_bin,
+                    shim_path=llama_bin,
+                    steps=steps,
+                )
+            steps.append(f"PowerShell Register-ScheduledTask returned {rc_t}: {err_t}")
+        # Fallback to schtasks.exe when PowerShell cmdlet is unavailable
+        rc_fb, _, err_fb = _run_cmd(
+            ["schtasks", "/Create", "/TN", task_name, "/TR", exec_cmd, "/SC", "ONLOGON", "/F"],
+            timeout=10.0,
+        )
+        if rc_fb != 0:
+            return EngineActionResult(
+                ok=False,
+                engine="llama.cpp",
+                action="install",
+                error=f"Failed to register Windows scheduled task '{task_name}': {err_fb}",
+            )
+        steps.append(f"Registered Windows Task Scheduler task '{task_name}' via schtasks")
+        if start_now:
+            _run_cmd(["schtasks", "/Run", "/TN", task_name], timeout=8.0)
+        return EngineActionResult(
+            ok=True,
+            engine="llama.cpp",
+            action="install",
+            binary_path=llama_bin,
+            shim_path=llama_bin,
+            steps=steps,
+        )
+
     return EngineActionResult(
         ok=False,
         engine="llama.cpp",
         action="install",
-        error=f"install-service is not supported on platform '{sys.platform}' (use systemd on Linux or launchd on macOS).",
+        error=f"install-service is not supported on platform '{sys.platform}' (use systemd on Linux, launchd on macOS, or Task Scheduler on Windows).",
     )
 
 

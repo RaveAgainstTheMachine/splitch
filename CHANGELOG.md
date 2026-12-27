@@ -3,6 +3,28 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.78.0] - 2026-12-27
+
+### Windows 11 Performance, Reliability & Efficiency Parity: PDH Per-Process VRAM, Task Scheduler Services, Lock-Safe Updater & Graceful Tray Stop
+- **W2-1 — PDH Per-Process GPU VRAM & Multi-GPU PCI Bus IDs (`backend/shared/gpu_probe.py`, `backend/agent/main.py`, `tests/test_windows_parity_v3.py`):**
+  - Added `parse_windows_pdh_process_memory()` and extended zero-subprocess Win32 `pdh.dll` queries with `\GPU Process Memory(*)\Dedicated Usage` / `Local Usage`, enabling real `non_llm_vram_mb` Gaming-Mode auto-yield across NVIDIA WDDM, AMD Adrenalin, and Intel UHD/Arc GPUs.
+  - Added `LocationInfo` PCI bus ID parsing (`DEVPKEY_Device_LocationInfo`) in Windows CIM so identical dual-GPU hosts aren't deduplicated into one card.
+  - Offloaded `psutil.virtual_memory()` and `psutil.cpu_percent()` in `AgentState.poll_once()` to `asyncio.to_thread`.
+- **W2-2 & W2-3 — Persistent Windows Services, Log Rotation & `splitch logs` (`backend/shared/engines.py`, `backend/cli.py`, `tests/test_windows_parity_v3.py`):**
+  - Implemented Windows Task Scheduler support in `install_llama_service()` (`SplitchLlama`, `ONLOGON`, `RestartCount=3`, `ExecutionTimeLimit=PT0S`).
+  - Added unified `splitch service <install|uninstall|status|restart>` (systemd / launchd / Task Scheduler) and `splitch logs [router|agent|llama|tray] [--tail N] [--follow]`, plus 10 MiB / 3-backup `_rotate_log_if_large()` rotation on `splitch up`.
+- **W2-4 — Lock-Safe Windows Self-Update & Bundle SHA-256 Updater (`backend/shared/updater.py`, `tests/test_windows_parity_v3.py`):**
+  - Added `write_windows_update_helper()` staging detached PowerShell `uv sync` + service restart when live Splitch processes lock `.venv` (`WinError 5`/`32`).
+  - Added fail-closed SHA-256-verified GitHub Release updater (`parse_sha256sums`, `verify_sha256_file`, `_perform_bundle_update`) for `mode="bundle"` `.exe` installs.
+- **W2-5 — Ghost-Free Graceful Tray Shutdown (`backend/desktop/tray.py`, `backend/desktop/shortcuts.py`, `tests/test_windows_parity_v3.py`):**
+  - Added `<data_root>/tray_stop.ts` graceful exit signal and live-WS `tray_restart.ts` watching in `TrayController.watch_status_loop()`, avoiding hard `TerminateProcess` ghost icons on Windows.
+- **W2-6 — Win32 AppContainer & WSL `bwrap` Hardening (`backend/agent/win_sandbox.py`, `tests/test_windows_parity_v3.py`):**
+  - Aligned `MAX_CMD_STDOUT_BYTES = 64 * 1024`, granted AppContainer `(OI)(CI)RX` on `sys.prefix`/`sys.base_prefix` for Python/uv toolchains, and added `/root`/`/home` `--tmpfs` masks + `.git` `--ro-bind` in `build_wsl_bwrap_argv()`.
+- **W2-7 — Gaming-Mode Yield Completeness (`backend/router/telemetry.py`, `backend/router/schedule_runner.py`, `tests/test_windows_parity_v3.py`):**
+  - Evicted `sd-server` (`/media/engine/stop`) on gaming yield, triggered `_auto_evict_loaded_models()` on manual `gaming_mode=True`, and fixed `ScheduleRunner._is_node_gaming_yielded()` to read real `NodeTelemetry` fields (`non_llm_vram_mb`, `gpu_util_percent`, `busy_reason == "gaming_yield"`).
+- **W2-8 — Inno Setup, HiDPI Manifest & Release Workflow Polish (`infra/windows/splitch.iss`, `infra/windows/splitch.spec`, `.github/workflows/release-windows.yml`, `tests/test_windows_parity_v3.py`):**
+  - Updated `splitch.iss` fallback version, added `skipifsilent` on interactive `certutil`, wrote `install_meta.json` (`mode: "bundle"`), cleaned Startup/Start Menu shortcuts on uninstall, stopped `sd-cli.exe`/`python.exe`/`pythonw.exe`, embedded `PerMonitorV2` DPI manifest in `splitchw.exe`, and pinned PyInstaller in `release-windows.yml`.
+
 ## [0.77.0] - 2026-12-27
 
 ### Windows 11 Full Linux-Parity Release: Live PDH GPU Telemetry, Managed Engine Config, Win32 Job Objects, NTFS Secret ACLs & `install.ps1` Parity

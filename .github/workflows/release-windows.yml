@@ -29,7 +29,7 @@ jobs:
       - name: Sync Python dependencies + PyInstaller
         run: |
           uv sync --python 3.12 --no-dev --extra desktop
-          uv pip install pyinstaller
+          uv pip install "pyinstaller>=6.11,<7.0"
 
       - name: Set up Node.js 22
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
