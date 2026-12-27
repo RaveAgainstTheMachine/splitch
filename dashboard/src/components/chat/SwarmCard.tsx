@@ -109,6 +109,7 @@ export function SwarmCard({
                         className="btn btn--sm btn--danger"
                         onClick={() => void onCancelAgent(ag.id)}
                         title="Cancel worker"
+                        aria-label={`Cancel worker ${ag.role || ag.id}`}
                       >
                         <Square size={11} aria-hidden="true" />
                       </button>

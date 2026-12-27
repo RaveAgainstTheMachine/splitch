@@ -500,11 +500,10 @@ export function NodesProvisionPane({
             return (
               <div
                 key={n.node_id}
-                className="panel settings-stack"
-                style={{ padding: "0.65rem", background: "var(--surface-2)" }}
+                className="panel settings-stack node-config-card"
               >
-                <div className="panel-head" style={{ flexWrap: "wrap", gap: "0.45rem" }}>
-                  <div className="row-actions" style={{ flexWrap: "wrap" }}>
+                <div className="panel-head panel-head--wrap">
+                  <div className="row-actions row-actions--wrap">
                     <strong>{n.display_name}</strong>
                     <code>{n.node_id}</code>
                     <span className={`pill ${n.online ? "pill--ok" : "pill--warn"}`}>
@@ -619,8 +618,7 @@ export function NodesProvisionPane({
                       </label>
                       <button
                         type="submit"
-                        className="btn btn--sm btn--accent"
-                        style={{ marginInlineStart: "auto" }}
+                        className="btn btn--sm btn--accent ms-auto"
                         disabled={editSaving}
                       >
                         <Save size={11} aria-hidden="true" />{" "}
@@ -633,7 +631,7 @@ export function NodesProvisionPane({
                 {isTuning && engineCfg && (
                   <div className="settings-stack">
                     {!engineCfg.supported && (
-                      <div className="muted" style={{ fontSize: "0.76rem" }}>
+                      <div className="muted node-config-hint">
                         No managed systemd/launchd <code>llama-server</code> unit detected — values
                         saved to <code>engine_runtime.json</code> only.
                       </div>
@@ -758,7 +756,7 @@ export function NodesProvisionPane({
                       </label>
                     </div>
 
-                    <div className="row-actions" style={{ flexWrap: "wrap" }}>
+                    <div className="row-actions row-actions--wrap">
                       <label className="gaming-toggle">
                         <input
                           type="checkbox"
@@ -783,8 +781,7 @@ export function NodesProvisionPane({
                       </label>
                       <button
                         type="button"
-                        className="btn btn--sm"
-                        style={{ marginInlineStart: "auto" }}
+                        className="btn btn--sm ms-auto"
                         disabled={engineBusy}
                         onClick={() => void saveEngineConfig(n.node_id, false)}
                       >
@@ -801,8 +798,8 @@ export function NodesProvisionPane({
                     </div>
 
                     {usage && (
-                      <div className="panel-head" style={{ flexWrap: "wrap", gap: "0.45rem" }}>
-                        <div className="row-actions" style={{ flexWrap: "wrap" }}>
+                      <div className="panel-head panel-head--wrap">
+                        <div className="row-actions row-actions--wrap">
                           <span className="pill">
                             <HardDrive size={11} aria-hidden="true" /> {usage.storage_path}
                           </span>
@@ -831,8 +828,8 @@ export function NodesProvisionPane({
 
                     {kvMap[n.node_id] && (
                       <div className="kv-inspector" data-testid={`kv-inspector-${n.node_id}`}>
-                        <div className="panel-head" style={{ flexWrap: "wrap", gap: "0.45rem" }}>
-                          <div className="row-actions" style={{ flexWrap: "wrap" }}>
+                        <div className="panel-head panel-head--wrap">
+                          <div className="row-actions row-actions--wrap">
                             <span className="pill pill--accent">
                               KV Snapshots: {kvMap[n.node_id].total_files}
                             </span>
@@ -927,7 +924,7 @@ export function NodesProvisionPane({
                                 {kvMap[n.node_id].entries.length === 1 ? "" : "s"}
                               </span>
                             </summary>
-                            <div className="table-wrap">
+                            <div className="table-wrapper table-wrapper--fit">
                               <table className="data-table">
                                 <thead>
                                   <tr>
@@ -958,6 +955,7 @@ export function NodesProvisionPane({
                                           type="button"
                                           className="btn btn--sm btn--ghost"
                                           disabled={storageBusyNode === n.node_id}
+                                          aria-label={`Delete KV snapshot ${entry.key}`}
                                           title={`Delete KV snapshot ${entry.key}`}
                                           onClick={async () => {
                                             setStorageBusyNode(n.node_id);
@@ -1326,8 +1324,7 @@ export function NodesProvisionPane({
               </label>
               <button
                 type="submit"
-                className="btn btn--accent"
-                style={{ marginInlineStart: "auto" }}
+                className="btn btn--accent ms-auto"
                 disabled={minting}
               >
                 <KeyRound size={12} aria-hidden="true" />

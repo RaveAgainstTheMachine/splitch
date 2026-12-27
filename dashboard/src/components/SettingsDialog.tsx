@@ -313,6 +313,8 @@ export function SettingsDialog({
     [clientId, effectiveOrigin, clientModel, apiKeySnippet]
   );
 
+  const tabBtnRefs = useRef<Partial<Record<SettingsTabId, HTMLButtonElement | null>>>({});
+
   const handleTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, idx: number) => {
     let next = -1;
     if (e.key === "ArrowDown" || e.key === "ArrowRight") next = (idx + 1) % SETTINGS_TABS.length;
@@ -322,7 +324,9 @@ export function SettingsDialog({
     else if (e.key === "End") next = SETTINGS_TABS.length - 1;
     if (next >= 0) {
       e.preventDefault();
-      onTabChange(SETTINGS_TABS[next].id);
+      const nextId = SETTINGS_TABS[next].id;
+      onTabChange(nextId);
+      tabBtnRefs.current[nextId]?.focus();
     }
   };
 
@@ -365,6 +369,9 @@ export function SettingsDialog({
             {SETTINGS_TABS.map(({ id, label, icon: Icon }, idx) => (
               <button
                 key={id}
+                ref={(el) => {
+                  tabBtnRefs.current[id] = el;
+                }}
                 type="button"
                 role="tab"
                 aria-selected={activeTab === id}

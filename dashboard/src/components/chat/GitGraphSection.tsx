@@ -19,7 +19,14 @@ export interface GitGraphSectionProps {
   onAfterSync?: () => Promise<void> | void;
 }
 
-const LANE_COLORS = ["#3b82f6", "#a855f7", "#f97316", "#10b981", "#ec4899", "#eab308"];
+const LANE_COLORS = [
+  "var(--lane-0)",
+  "var(--lane-1)",
+  "var(--lane-2)",
+  "var(--lane-3)",
+  "var(--lane-4)",
+  "var(--lane-5)"
+];
 
 interface GraphRowLayout {
   commit: GitGraphCommit;

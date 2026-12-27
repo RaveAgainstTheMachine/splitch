@@ -473,6 +473,8 @@ export function SkillsTab({
                         <button
                           type="button"
                           className="btn btn--sm btn--danger"
+                          aria-label={`Delete skill ${s.id}`}
+                          title={`Delete ${s.id}`}
                           onClick={() => deleteSkill(s.id)}
                         >
                           <Trash2 size={12} aria-hidden="true" />

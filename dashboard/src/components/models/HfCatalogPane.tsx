@@ -288,7 +288,7 @@ export function HfCatalogPane({
               ) — {hwRecs.recommendations.length} picks
             </span>
           </summary>
-          <div className="table-wrap">
+          <div className="table-wrapper table-wrapper--fit">
             <table className="data-table">
               <thead>
                 <tr>

@@ -612,7 +612,7 @@ async def test_ui_confirm_delete_trash_bulk_and_pin_e2e(tmp_path: Path) -> None:
                 )
                 await wait_until("Boolean(document.querySelector('dialog.confirm-dialog[open]'))")
                 await eval_js(
-                    "document.querySelector('dialog.confirm-dialog button[value=\"confirm\"]').click()"
+                    "document.querySelector('dialog.confirm-dialog[open] button[value=\"confirm\"]').click()"
                 )
                 await wait_until(
                     "document.querySelectorAll('.chat-conv-item').length === 2 && "
@@ -659,7 +659,7 @@ async def test_ui_confirm_delete_trash_bulk_and_pin_e2e(tmp_path: Path) -> None:
                 )
                 await wait_until("Boolean(document.querySelector('dialog.confirm-dialog[open]'))")
                 await eval_js(
-                    "document.querySelector('dialog.confirm-dialog button[value=\"confirm\"]').click()"
+                    "document.querySelector('dialog.confirm-dialog[open] button[value=\"confirm\"]').click()"
                 )
                 await wait_until(
                     "document.querySelectorAll('.chat-conv-item').length === 1 && "
@@ -682,7 +682,7 @@ async def test_ui_confirm_delete_trash_bulk_and_pin_e2e(tmp_path: Path) -> None:
                 )
                 await wait_until("Boolean(document.querySelector('dialog.confirm-dialog[open]'))")
                 await eval_js(
-                    "document.querySelector('dialog.confirm-dialog button[value=\"confirm\"]').click()"
+                    "document.querySelector('dialog.confirm-dialog[open] button[value=\"confirm\"]').click()"
                 )
                 await wait_until(
                     "Array.from(document.querySelectorAll('.chat-sidebar__tabs button'))"
@@ -1134,7 +1134,7 @@ async def test_ui_overview_settings_media_models_memory_e2e(tmp_path: Path) -> N
                 )
                 await wait_until("Boolean(document.querySelector('dialog.confirm-dialog[open]'))")
                 await eval_js(
-                    "document.querySelector('dialog.confirm-dialog button[value=\"confirm\"]').click()"
+                    "document.querySelector('dialog.confirm-dialog[open] button[value=\"confirm\"]').click()"
                 )
                 await wait_until(
                     "!document.querySelector('.bulk-action-bar') && "

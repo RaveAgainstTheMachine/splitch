@@ -650,6 +650,8 @@ export function McpTab({
                           <button
                             type="button"
                             className="btn btn--sm btn--danger"
+                            aria-label={`Remove MCP server ${s.id}`}
+                            title={`Remove ${s.id}`}
                             onClick={() => deleteServer(s.id)}
                           >
                             <Trash2 size={12} aria-hidden="true" />

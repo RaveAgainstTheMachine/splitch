@@ -73,7 +73,10 @@ function buildSrcDoc(lang: string, code: string): string {
   const isSvg = lang.toLowerCase() === "svg" || trimmed.toLowerCase().startsWith("<svg");
 
   if (isSvg) {
-    return `<!doctype html><html><head><meta charset="utf-8">${cspMeta}<style>html,body{margin:0;height:100%;display:grid;place-items:center;background:#0f111a;color:#eef0f8;}svg{max-width:95vw;max-height:95vh;height:auto;}</style>${bridge}</head><body>${code}</body></html>`;
+    const cs = typeof window !== "undefined" ? window.getComputedStyle(document.documentElement) : null;
+    const bgTok = cs?.getPropertyValue("--bg").trim() || "Canvas";
+    const fgTok = cs?.getPropertyValue("--text").trim() || "CanvasText";
+    return `<!doctype html><html><head><meta charset="utf-8">${cspMeta}<style>html,body{margin:0;height:100%;display:grid;place-items:center;background:${bgTok};color:${fgTok};}svg{max-width:95vw;max-height:95vh;height:auto;}</style>${bridge}</head><body>${code}</body></html>`;
   }
 
   if (/<head[^>]*>/i.test(code)) {
@@ -227,7 +230,7 @@ export function ArtifactPreview({
 
           {open && (
             <>
-              <button type="button" className="btn btn--sm btn--ghost" onClick={reload} title="Reload preview">
+              <button type="button" className="btn btn--sm btn--ghost" onClick={reload} title="Reload preview" aria-label="Reload preview">
                 <RotateCw size={12} aria-hidden="true" />
               </button>
               <button
@@ -235,6 +238,7 @@ export function ArtifactPreview({
                 className="btn btn--sm btn--ghost"
                 onClick={openFullscreen}
                 title="Open fullscreen preview"
+                aria-label="Open fullscreen preview"
               >
                 <Maximize2 size={12} aria-hidden="true" />
               </button>

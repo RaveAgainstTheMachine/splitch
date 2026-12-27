@@ -724,6 +724,37 @@ class JoinClusterResult(BaseModel):
     error: str | None = None
 
 
+class SystemLogResponse(BaseModel):
+    target: Literal["router", "agent", "llama", "tray"]
+    path: str
+    exists: bool
+    lines: list[str] = Field(default_factory=list)
+    total_lines: int = 0
+    redacted: bool = True
+    source: Literal["file", "journalctl", "missing"] = "file"
+
+
+class ServiceItemStatus(BaseModel):
+    target: Literal["router", "agent", "llama"]
+    unit: str
+    platform: str
+    installed: bool = False
+    active: bool = False
+    status_text: str = "not installed"
+
+
+class SystemServicesResponse(BaseModel):
+    platform: str
+    manager: Literal["systemd", "launchd", "task_scheduler", "none"]
+    services: list[ServiceItemStatus] = Field(default_factory=list)
+
+
+class ServiceRestartResponse(BaseModel):
+    ok: bool
+    target: str
+    message: str
+
+
 # ── Strata Sparse-MoE Engine Schemas ─────────────────────────────────────────
 
 

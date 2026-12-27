@@ -59,59 +59,38 @@ export function SwarmTile({
 
   return (
     <section
-      className="swarm-tile"
+      className={`swarm-tile${maximized ? " swarm-tile--maximized" : ""}${syncPulse ? " swarm-tile--pulse" : ""}`}
       data-agent-id={agent.id}
-      style={{
-        border: syncPulse ? "2px solid var(--accent)" : "1px solid var(--border)",
-        borderRadius: "8px",
-        background: "var(--bg-card)",
-        display: "flex",
-        flexDirection: "column",
-        minHeight: maximized ? "420px" : "240px",
-        maxHeight: maximized ? "680px" : "340px",
-        overflow: "hidden"
-      }}
     >
-      <header
-        style={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: "0.4rem",
-          padding: "0.45rem 0.65rem",
-          borderBottom: "1px solid var(--border)",
-          background: "var(--bg-elevated)"
-        }}
-      >
-        <div style={{ display: "flex", alignItems: "center", gap: "0.4rem", minWidth: 0 }}>
-          <strong style={{ fontSize: "0.86rem", whiteSpace: "nowrap" }}>{agent.role}</strong>
-          <span className="pill" style={{ fontSize: "0.72rem" }}>
+      <header className="swarm-tile__head">
+        <div className="swarm-tile__meta">
+          <strong className="swarm-tile__role">{agent.role}</strong>
+          <span className="pill swarm-tile__pill">
             {agent.node_id || "auto"} · {agent.model}
           </span>
-          <span className={tileStatusBadge(agent.status)} style={{ fontSize: "0.72rem" }}>
+          <span className={`${tileStatusBadge(agent.status)} swarm-tile__pill`}>
             {agent.status === "blocked" ? agent.phase || "blocked" : agent.status}
           </span>
           {agent.workspace_mode === "worktree" && (
-            <span className="pill" style={{ fontSize: "0.7rem" }}>
+            <span className="pill swarm-tile__pill--sm">
               worktree
             </span>
           )}
           {(agent.held_locks?.length ?? 0) > 0 && (
             <span
-              className="pill pill--warn"
-              style={{ fontSize: "0.7rem" }}
+              className="pill pill--warn swarm-tile__pill--sm"
               title={`Locked: ${agent.held_locks?.join(", ")}`}
             >
               <Lock size={10} aria-hidden="true" /> {agent.held_locks?.length} lock
             </span>
           )}
           {agent.active_tool && (
-            <span className="muted" style={{ fontSize: "0.72rem" }}>
+            <span className="muted swarm-tile__tool">
               [{agent.active_tool}]
             </span>
           )}
         </div>
-        <div style={{ display: "flex", alignItems: "center", gap: "0.25rem" }}>
+        <div className="swarm-tile__actions">
           <button
             type="button"
             className="btn btn--sm btn--ghost"
@@ -135,46 +114,28 @@ export function SwarmTile({
         </div>
       </header>
 
-      <div
-        style={{
-          flex: 1,
-          overflowY: "auto",
-          padding: "0.55rem 0.7rem",
-          fontSize: "0.83rem",
-          display: "flex",
-          flexDirection: "column",
-          gap: "0.4rem"
-        }}
-      >
+      <div className="swarm-tile__body">
         {agent.depends_on && agent.depends_on.length > 0 && (
-          <div className="muted" style={{ fontSize: "0.74rem" }}>
+          <div className="muted swarm-tile__deps">
             Depends on: {agent.depends_on.join(", ")}
           </div>
         )}
         {liveReasoning && (
           <details>
-            <summary className="muted" style={{ cursor: "pointer", fontSize: "0.75rem" }}>
+            <summary className="muted swarm-tile__reasoning-summary">
               Reasoning
             </summary>
-            <pre style={{ whiteSpace: "pre-wrap", fontSize: "0.75rem", margin: "0.25rem 0" }}>
+            <pre className="swarm-tile__reasoning">
               {liveReasoning}
             </pre>
           </details>
         )}
         {agent.error ? (
-          <p className="text-err" style={{ margin: 0 }}>
+          <p className="text-err swarm-tile__err">
             {agent.error}
           </p>
         ) : (
-          <pre
-            style={{
-              whiteSpace: "pre-wrap",
-              wordBreak: "break-word",
-              margin: 0,
-              fontFamily: "inherit",
-              lineHeight: 1.4
-            }}
-          >
+          <pre className="swarm-tile__output">
             {bodyText}
           </pre>
         )}
@@ -182,12 +143,7 @@ export function SwarmTile({
 
       <form
         onSubmit={(e) => void handleSubmit(e)}
-        style={{
-          display: "flex",
-          gap: "0.35rem",
-          padding: "0.4rem 0.55rem",
-          borderTop: "1px solid var(--border)"
-        }}
+        className="swarm-tile__steer"
       >
         <input
           type="text"
@@ -195,7 +151,7 @@ export function SwarmTile({
           onChange={(e) => setSteerInput(e.target.value)}
           placeholder={`Steer @${agent.role}…`}
           aria-label={`Steer ${agent.role}`}
-          style={{ flex: 1, fontSize: "0.8rem" }}
+          className="swarm-tile__steer-input"
         />
         <button
           type="submit"

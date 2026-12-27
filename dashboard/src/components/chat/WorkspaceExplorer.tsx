@@ -397,6 +397,7 @@ export function WorkspaceExplorer({
                     void runGitPost("unstage", { paths: stagedChanges.map((c) => c.path) })
                   }
                   title="Unstage all"
+                  aria-label="Unstage all changes"
                 >
                   <Minus size={11} aria-hidden="true" />
                 </button>
@@ -442,6 +443,7 @@ export function WorkspaceExplorer({
                     void runGitPost("stage", { paths: unstagedChanges.map((c) => c.path) })
                   }
                   title="Stage all"
+                  aria-label="Stage all changes"
                 >
                   <Plus size={11} aria-hidden="true" />
                 </button>

@@ -51,22 +51,11 @@ export function SwarmMergeBar({
   };
 
   return (
-    <section
-      className="swarm-merge-bar"
-      style={{
-        border: "1px solid var(--border)",
-        borderRadius: "8px",
-        background: "var(--bg-elevated)",
-        padding: "0.55rem 0.75rem",
-        display: "flex",
-        flexDirection: "column",
-        gap: "0.45rem"
-      }}
-    >
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "0.4rem" }}>
-        <div style={{ display: "flex", alignItems: "center", gap: "0.4rem" }}>
+    <section className="swarm-merge-bar">
+      <div className="swarm-merge-bar__head">
+        <div className="swarm-merge-bar__title-row">
           <GitMerge size={14} aria-hidden="true" />
-          <strong style={{ fontSize: "0.85rem" }}>Swarm Changes Review Bar</strong>
+          <strong className="swarm-merge-bar__title">Swarm Changes Review Bar</strong>
           <span className="pill">{items.length} worktree(s)</span>
         </div>
         <button
@@ -81,38 +70,27 @@ export function SwarmMergeBar({
       </div>
 
       {notice && (
-        <div className="muted" style={{ fontSize: "0.78rem" }}>
+        <div className="muted swarm-merge-bar__notice">
           {notice}
         </div>
       )}
 
-      <div style={{ display: "flex", flexDirection: "column", gap: "0.4rem" }}>
+      <div className="swarm-merge-bar__list">
         {items.map((item) => (
-          <div
-            key={item.agent_id}
-            style={{
-              border: "1px solid var(--border)",
-              borderRadius: "6px",
-              padding: "0.45rem 0.6rem",
-              background: "var(--bg-card)",
-              display: "flex",
-              flexDirection: "column",
-              gap: "0.3rem"
-            }}
-          >
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "0.4rem", flexWrap: "wrap" }}>
-              <div style={{ display: "flex", alignItems: "center", gap: "0.35rem", flexWrap: "wrap" }}>
-                <strong style={{ fontSize: "0.82rem" }}>{item.role}</strong>
-                <span className="pill" style={{ fontSize: "0.7rem" }}>
+          <div key={item.agent_id} className="swarm-merge-item">
+            <div className="swarm-merge-item__head">
+              <div className="swarm-merge-item__meta">
+                <strong className="swarm-merge-item__role">{item.role}</strong>
+                <span className="pill swarm-merge-item__pill">
                   {item.branch || item.agent_id}
                 </span>
                 {item.overlaps.length > 0 && (
-                  <span className="pill pill--warn" style={{ fontSize: "0.7rem" }}>
+                  <span className="pill pill--warn swarm-merge-item__pill">
                     <AlertTriangle size={11} aria-hidden="true" /> Overlap: {item.overlaps.join(", ")}
                   </span>
                 )}
               </div>
-              <div style={{ display: "flex", gap: "0.3rem" }}>
+              <div className="swarm-merge-item__actions">
                 <button
                   type="button"
                   className="btn btn--sm btn--accent"
@@ -133,19 +111,18 @@ export function SwarmMergeBar({
             </div>
 
             {item.files.length === 0 ? (
-              <span className="muted" style={{ fontSize: "0.76rem" }}>
+              <span className="muted swarm-merge-item__empty">
                 No modified files in worktree.
               </span>
             ) : (
-              <div style={{ display: "flex", flexWrap: "wrap", gap: "0.3rem" }}>
+              <div className="swarm-merge-item__files">
                 {item.files.map((f) => (
                   <button
                     key={f.path}
                     type="button"
-                    className="btn btn--sm btn--ghost"
+                    className="btn btn--sm btn--ghost swarm-merge-item__file-btn"
                     onClick={() => onOpenFileDiff(item.worktree_subpath, f.path)}
                     title={`Inspect diff for ${f.path}`}
-                    style={{ fontSize: "0.74rem" }}
                   >
                     <FileCode size={11} aria-hidden="true" /> {f.path} (+{f.additions}/-{f.deletions})
                   </button>

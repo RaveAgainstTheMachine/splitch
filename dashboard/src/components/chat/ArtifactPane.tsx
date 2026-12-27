@@ -147,11 +147,11 @@ export function ArtifactPane({
   };
 
   return (
-    <aside className="chat-inspector-pane artifact-pane" style={{ display: "flex", flexDirection: "column", gap: "0.5rem" }}>
-      <div className="panel-head" style={{ flexWrap: "wrap", gap: "0.35rem" }}>
-        <div style={{ display: "flex", alignItems: "center", gap: "0.35rem", minWidth: 0 }}>
+    <aside className="chat-inspector-pane artifact-pane artifact-pane--stack">
+      <div className="panel-head artifact-pane__stack-head">
+        <div className="artifact-pane__title-row">
           <FileText size={14} aria-hidden="true" />
-          <strong style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+          <strong className="artifact-pane__title">
             {active.title}
           </strong>
           <span className="pill">{active.kind}</span>
@@ -162,7 +162,7 @@ export function ArtifactPane({
         </button>
       </div>
 
-      <div style={{ display: "flex", gap: "0.35rem", flexWrap: "wrap", alignItems: "center" }}>
+      <div className="artifact-pane__filters">
         <select
           aria-label="Filter artifact kind"
           value={kindFilter}
@@ -181,7 +181,7 @@ export function ArtifactPane({
             aria-label="Select artifact"
             value={active.id}
             onChange={(e) => onSelectId(e.target.value)}
-            style={{ flex: 1, minWidth: "120px" }}
+            className="artifact-pane__select"
           >
             {filtered.map((a) => (
               <option key={a.id} value={a.id}>
@@ -206,7 +206,7 @@ export function ArtifactPane({
         )}
       </div>
 
-      <div style={{ display: "flex", gap: "0.3rem", flexWrap: "wrap" }}>
+      <div className="artifact-pane__toolbar">
         {prevVerObj && (
           <button
             type="button"
@@ -251,14 +251,14 @@ export function ArtifactPane({
         </button>
       </div>
 
-      <div style={{ flex: 1, overflowY: "auto", minHeight: 0 }}>
+      <div className="artifact-pane__scroll">
         {editing ? (
-          <div style={{ display: "flex", flexDirection: "column", gap: "0.4rem", height: "100%" }}>
+          <div className="artifact-pane__editor">
             <textarea
               value={editBody}
               onChange={(e) => setEditBody(e.target.value)}
               rows={16}
-              style={{ flex: 1, fontFamily: "var(--font-mono)", fontSize: "0.8rem" }}
+              className="artifact-pane__textarea"
             />
             <button
               type="button"
@@ -270,17 +270,7 @@ export function ArtifactPane({
             </button>
           </div>
         ) : showDiff && prevVerObj ? (
-          <pre
-            style={{
-              whiteSpace: "pre-wrap",
-              fontSize: "0.78rem",
-              fontFamily: "var(--font-mono)",
-              padding: "0.5rem",
-              border: "1px solid var(--border)",
-              borderRadius: "6px",
-              margin: 0
-            }}
-          >
+          <pre className="artifact-pane__diff">
             {computeLineDiff(prevVerObj.content, displayedContent)}
           </pre>
         ) : active.kind === "html" ? (
@@ -288,20 +278,10 @@ export function ArtifactPane({
             title={active.title}
             sandbox="allow-scripts"
             srcDoc={displayedContent}
-            style={{ width: "100%", height: "100%", minHeight: "360px", border: "1px solid var(--border)", borderRadius: "6px" }}
+            className="artifact-pane__iframe"
           />
         ) : active.kind === "code" || active.kind === "diagram" ? (
-          <pre
-            style={{
-              whiteSpace: "pre-wrap",
-              fontSize: "0.8rem",
-              fontFamily: "var(--font-mono)",
-              padding: "0.6rem",
-              border: "1px solid var(--border)",
-              borderRadius: "6px",
-              margin: 0
-            }}
-          >
+          <pre className="artifact-pane__pre">
             <code>{displayedContent}</code>
           </pre>
         ) : (
@@ -314,17 +294,8 @@ export function ArtifactPane({
       </div>
 
       {active.status === "awaiting_approval" && (onApproveAndExecute || onRequestChanges) && (
-        <div
-          className="artifact-approval-bar"
-          style={{
-            borderTop: "1px solid var(--border)",
-            paddingTop: "0.5rem",
-            display: "flex",
-            flexDirection: "column",
-            gap: "0.4rem"
-          }}
-        >
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "0.4rem" }}>
+        <div className="artifact-approval-bar">
+          <div className="artifact-approval-bar__head">
             <span className="pill pill--warn">Awaiting Approval</span>
             {onApproveAndExecute && (
               <button
@@ -351,7 +322,7 @@ export function ArtifactPane({
                   .then(() => setFeedbackInput(""))
                   .finally(() => setGateBusy(false));
               }}
-              style={{ display: "flex", gap: "0.35rem", flexWrap: "wrap" }}
+              className="artifact-approval-bar__form"
             >
               <input
                 type="text"
@@ -359,12 +330,11 @@ export function ArtifactPane({
                 onChange={(e) => setFeedbackInput(e.target.value)}
                 placeholder="Request changes to this plan…"
                 aria-label="Request changes"
-                style={{ flex: "1 1 160px", minWidth: 0 }}
+                className="artifact-approval-bar__input"
               />
               <button
                 type="submit"
-                className="btn btn--sm btn--ghost"
-                style={{ flexShrink: 0 }}
+                className="btn btn--sm btn--ghost artifact-approval-bar__submit"
                 disabled={gateBusy || !feedbackInput.trim()}
               >
                 <Send size={12} aria-hidden="true" /> Request Changes

@@ -155,17 +155,9 @@ export function MemoryDrawer({
   };
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: "0.75rem" }}>
-      <div
-        style={{
-          display: "flex",
-          flexWrap: "wrap",
-          gap: "0.5rem",
-          alignItems: "center",
-          justifyContent: "space-between"
-        }}
-      >
-        <label style={{ display: "flex", alignItems: "center", gap: "0.45rem", fontSize: "0.8rem" }}>
+    <div className="memory-drawer">
+      <div className="memory-drawer__head">
+        <label className="memory-drawer__mode">
           <span>Chat Memory Mode</span>
           <select
             aria-label="Chat Memory Mode"
@@ -188,20 +180,20 @@ export function MemoryDrawer({
         </a>
       </div>
 
-      <div style={{ display: "flex", flexWrap: "wrap", gap: "0.4rem", alignItems: "center" }}>
-        <div style={{ position: "relative", flex: "1 1 180px" }}>
+      <div className="memory-drawer__filters">
+        <div className="memory-drawer__search-wrap">
           <input
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Hybrid search memories (FTS5 + vector)…"
             aria-label="Search memories"
-            style={{ width: "100%", paddingLeft: "1.8rem" }}
+            className="memory-drawer__search-input"
           />
           <Search
             size={12}
             aria-hidden="true"
-            style={{ position: "absolute", left: "0.55rem", top: "50%", transform: "translateY(-50%)", opacity: 0.6 }}
+            className="memory-drawer__search-icon"
           />
         </div>
         <select
@@ -255,14 +247,14 @@ export function MemoryDrawer({
         )}
       </div>
 
-      <form onSubmit={handleCreate} style={{ display: "flex", flexWrap: "wrap", gap: "0.4rem" }}>
+      <form onSubmit={handleCreate} className="memory-drawer__create">
         <input
           type="text"
           value={newContent}
           onChange={(e) => setNewContent(e.target.value)}
           placeholder="Add durable fact, decision, or gotcha…"
           aria-label="New memory content"
-          style={{ flex: "1 1 220px" }}
+          className="memory-drawer__create-input"
         />
         <select
           aria-label="New memory scope"
@@ -289,49 +281,31 @@ export function MemoryDrawer({
         </button>
       </form>
 
-      {error && <p className="text-err" style={{ margin: 0 }}>{error}</p>}
+      {error && <p className="text-err memory-drawer__notice">{error}</p>}
 
-      <div
-        style={{
-          maxHeight: "300px",
-          overflowY: "auto",
-          display: "flex",
-          flexDirection: "column",
-          gap: "0.45rem"
-        }}
-      >
+      <div className="memory-drawer__list">
         {loading && items.length === 0 ? (
-          <p className="muted" style={{ margin: 0 }}>Loading memories…</p>
+          <p className="muted memory-drawer__notice">Loading memories…</p>
         ) : items.length === 0 ? (
-          <p className="muted" style={{ margin: 0 }}>
+          <p className="muted memory-drawer__notice">
             <Bookmark size={12} aria-hidden="true" /> No memories match the current filter. Use{" "}
             <code>/remember &lt;fact&gt;</code> in chat or add one above.
           </p>
         ) : (
           items.map((m) => (
-            <div
-              key={m.id}
-              style={{
-                border: "1px solid var(--border)",
-                borderRadius: "6px",
-                padding: "0.5rem 0.65rem",
-                display: "flex",
-                flexDirection: "column",
-                gap: "0.35rem"
-              }}
-            >
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "0.4rem" }}>
-                <div style={{ display: "flex", gap: "0.35rem", flexWrap: "wrap", alignItems: "center" }}>
+            <div key={m.id} className="memory-card">
+              <div className="memory-card__head">
+                <div className="memory-card__badges">
                   <span className={`pill ${m.kind === "core" ? "pill--accent" : ""}`}>{m.kind}</span>
                   <span className="pill">{m.scope}</span>
                   {m.source && m.source !== "user" && (
                     <span className="pill">{m.source}</span>
                   )}
-                  <span className="muted" style={{ fontSize: "0.72rem" }}>
+                  <span className="muted memory-card__hits">
                     {m.hit_count} hits
                   </span>
                 </div>
-                <div style={{ display: "flex", gap: "0.25rem" }}>
+                <div className="memory-card__actions">
                   {m.scope !== "global" && (
                     <button
                       type="button"
@@ -346,6 +320,7 @@ export function MemoryDrawer({
                     type="button"
                     className="btn btn--sm btn--ghost"
                     title="Edit memory"
+                    aria-label="Edit memory"
                     onClick={() => {
                       setEditingId(m.id);
                       setEditContent(m.content);
@@ -357,6 +332,7 @@ export function MemoryDrawer({
                     type="button"
                     className="btn btn--sm btn--ghost"
                     title="Delete memory"
+                    aria-label="Delete memory"
                     onClick={() => void handleDelete(m.id)}
                   >
                     <Trash2 size={11} aria-hidden="true" />
@@ -364,12 +340,12 @@ export function MemoryDrawer({
                 </div>
               </div>
               {editingId === m.id ? (
-                <div style={{ display: "flex", gap: "0.35rem" }}>
+                <div className="memory-card__edit">
                   <input
                     type="text"
                     value={editContent}
                     onChange={(e) => setEditContent(e.target.value)}
-                    style={{ flex: 1 }}
+                    className="memory-card__edit-input"
                   />
                   <button type="button" className="btn btn--sm btn--accent" onClick={() => void handleSaveEdit(m.id)}>
                     Save
@@ -379,7 +355,7 @@ export function MemoryDrawer({
                   </button>
                 </div>
               ) : (
-                <div style={{ fontSize: "0.84rem", lineHeight: 1.4 }}>{m.content}</div>
+                <div className="memory-card__content">{m.content}</div>
               )}
             </div>
           ))

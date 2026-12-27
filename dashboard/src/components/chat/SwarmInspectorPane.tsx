@@ -93,6 +93,7 @@ export function SwarmInspectorPane({
                       className="btn btn--sm btn--danger"
                       onClick={() => void onCancelAgent(ag.id)}
                       title="Cancel worker"
+                      aria-label={`Cancel worker ${ag.role || ag.id}`}
                     >
                       <Square size={10} aria-hidden="true" />
                     </button>

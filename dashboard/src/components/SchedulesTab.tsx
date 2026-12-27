@@ -373,16 +373,16 @@ export function SchedulesTab({ nodes, onError, onOpenConversation }: SchedulesTa
           No scheduled tasks yet. Click <strong>New Schedule</strong> to add a timed or repeating run.
         </div>
       ) : (
-        <div className="table-wrap">
+        <div className="table-wrapper table-wrapper--fit">
           <table className="data-table">
             <thead>
               <tr>
-                <th>Task</th>
-                <th>Trigger</th>
-                <th>Next Run</th>
-                <th>Policies</th>
-                <th>Status</th>
-                <th>Actions</th>
+                <th scope="col">Task</th>
+                <th scope="col">Trigger</th>
+                <th scope="col">Next Run</th>
+                <th scope="col">Policies</th>
+                <th scope="col">Status</th>
+                <th scope="col">Actions</th>
               </tr>
             </thead>
             <tbody>
@@ -425,6 +425,7 @@ export function SchedulesTab({ nodes, onError, onOpenConversation }: SchedulesTa
                             disabled={busyId === task.id}
                             onClick={() => void runNow(task)}
                             title="Run now"
+                            aria-label={`Run schedule ${task.name} now`}
                           >
                             <Play size={12} aria-hidden="true" />
                           </button>
@@ -435,6 +436,7 @@ export function SchedulesTab({ nodes, onError, onOpenConversation }: SchedulesTa
                             disabled={busyId === task.id}
                             onClick={() => void toggleEnabled(task)}
                             title={task.enabled ? "Pause schedule" : "Resume schedule"}
+                            aria-label={task.enabled ? `Pause schedule ${task.name}` : `Resume schedule ${task.name}`}
                           >
                             {task.enabled ? (
                               <Pause size={12} aria-hidden="true" />
@@ -448,6 +450,7 @@ export function SchedulesTab({ nodes, onError, onOpenConversation }: SchedulesTa
                             disabled={busyId === task.id}
                             onClick={() => void deleteTask(task)}
                             title="Delete schedule"
+                            aria-label={`Delete schedule ${task.name}`}
                           >
                             <Trash2 size={12} aria-hidden="true" />
                           </button>

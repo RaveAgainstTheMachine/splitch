@@ -632,3 +632,240 @@
   color: var(--text-muted);
   font-size: 0.7rem;
 }
+
+/* ── Artifact Pane (Stacked Persistent Artifact Inspector) ─────────────────── */
+
+.artifact-pane--stack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.artifact-pane__stack-head {
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.artifact-pane__title-row {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-width: 0;
+}
+
+.artifact-pane__title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.artifact-pane__filters {
+  display: flex;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.artifact-pane__select {
+  flex: 1;
+  min-width: 120px;
+}
+
+.artifact-pane__toolbar {
+  display: flex;
+  gap: 0.3rem;
+  flex-wrap: wrap;
+}
+
+.artifact-pane__scroll {
+  flex: 1;
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.artifact-pane__editor {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  height: 100%;
+}
+
+.artifact-pane__textarea {
+  flex: 1;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 0.8rem;
+}
+
+.artifact-pane__diff {
+  white-space: pre-wrap;
+  font-size: 0.78rem;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  padding: 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  margin: 0;
+}
+
+.artifact-pane__iframe {
+  width: 100%;
+  height: 100%;
+  min-height: 360px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.artifact-pane__pre {
+  white-space: pre-wrap;
+  font-size: 0.8rem;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  padding: 0.6rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  margin: 0;
+}
+
+.artifact-approval-bar {
+  border-top: 1px solid var(--border);
+  padding-top: 0.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.artifact-approval-bar__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+}
+
+.artifact-approval-bar__form {
+  display: flex;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+}
+
+.artifact-approval-bar__input {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+
+.artifact-approval-bar__submit {
+  flex-shrink: 0;
+}
+
+/* ── Memory Drawer ─────────────────────────────────────────────────────────── */
+
+.memory-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.memory-drawer__head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.memory-drawer__mode {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.8rem;
+}
+
+.memory-drawer__filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  align-items: center;
+}
+
+.memory-drawer__search-wrap {
+  position: relative;
+  flex: 1 1 180px;
+}
+
+.memory-drawer__search-input {
+  width: 100%;
+  padding-left: 1.8rem;
+}
+
+.memory-drawer__search-icon {
+  position: absolute;
+  left: 0.55rem;
+  top: 50%;
+  transform: translateY(-50%);
+  opacity: 0.6;
+}
+
+.memory-drawer__create {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.memory-drawer__create-input {
+  flex: 1 1 220px;
+}
+
+.memory-drawer__notice {
+  margin: 0;
+}
+
+.memory-drawer__list {
+  max-height: 300px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.memory-card {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0.5rem 0.65rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.memory-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+}
+
+.memory-card__badges {
+  display: flex;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.memory-card__hits {
+  font-size: 0.72rem;
+}
+
+.memory-card__actions {
+  display: flex;
+  gap: 0.25rem;
+}
+
+.memory-card__edit {
+  display: flex;
+  gap: 0.35rem;
+}
+
+.memory-card__edit-input {
+  flex: 1;
+}
+
+.memory-card__content {
+  font-size: 0.84rem;
+  line-height: 1.4;
+}

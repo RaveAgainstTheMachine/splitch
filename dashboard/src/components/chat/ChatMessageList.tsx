@@ -707,6 +707,7 @@ const ChatMessageRow = memo(
                             className="btn btn--sm btn--ghost"
                             onClick={() => void copyMessage(msg)}
                             title="Copy response"
+                            aria-label="Copy response"
                           >
                             {isCopied ? (
                               <Check size={11} aria-hidden="true" />
@@ -722,6 +723,7 @@ const ChatMessageRow = memo(
                               if (realIdx >= 0) void regenerateFromAssistant(realIdx);
                             }}
                             title="Regenerate response"
+                            aria-label="Regenerate response"
                           >
                             <RotateCcw size={11} aria-hidden="true" />
                           </button>

@@ -75,30 +75,10 @@ export function SwarmTileGrid({
   };
 
   return (
-    <div
-      className="swarm-tile-grid-shell"
-      style={{
-        flex: 1,
-        overflowY: "auto",
-        padding: "0.75rem",
-        display: "flex",
-        flexDirection: "column",
-        gap: "0.75rem"
-      }}
-    >
-      <section
-        style={{
-          border: "1px solid var(--border)",
-          borderRadius: "8px",
-          background: "var(--bg-card)",
-          padding: "0.6rem 0.75rem",
-          display: "flex",
-          flexDirection: "column",
-          gap: "0.5rem"
-        }}
-      >
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "0.5rem" }}>
-          <div style={{ display: "flex", alignItems: "center", gap: "0.45rem", flexWrap: "wrap" }}>
+    <div className="swarm-tile-grid-shell">
+      <section className="swarm-coord">
+        <div className="swarm-coord__head">
+          <div className="swarm-coord__title">
             <LayoutGrid size={14} aria-hidden="true" />
             <strong>Swarm Coordinator · {run.id}</strong>
             <span className={`pill ${wsConnected ? "pill--ok" : "pill--warn"}`}>
@@ -106,7 +86,7 @@ export function SwarmTileGrid({
             </span>
             <span className="pill">{run.agents.length} workers</span>
           </div>
-          <div style={{ display: "flex", alignItems: "center", gap: "0.35rem" }}>
+          <div className="swarm-coord__actions">
             <button
               type="button"
               className="btn btn--sm btn--ghost"
@@ -126,11 +106,11 @@ export function SwarmTileGrid({
         </div>
 
         {run.agents.some((a) => (a.depends_on?.length ?? 0) > 0) && (
-          <div style={{ display: "flex", gap: "0.35rem", flexWrap: "wrap" }}>
+          <div className="swarm-coord__deps">
             {run.agents
               .filter((a) => (a.depends_on?.length ?? 0) > 0)
               .map((a) => (
-                <span key={a.id} className="pill" style={{ fontSize: "0.73rem" }}>
+                <span key={a.id} className="pill swarm-coord__dep-pill">
                   {a.role} ← {a.depends_on?.join(", ")}
                 </span>
               ))}
@@ -138,31 +118,19 @@ export function SwarmTileGrid({
         )}
 
         {boardOpen && (
-          <div style={{ display: "flex", flexDirection: "column", gap: "0.4rem" }}>
-            <div
-              style={{
-                maxHeight: "140px",
-                overflowY: "auto",
-                border: "1px solid var(--border)",
-                borderRadius: "6px",
-                padding: "0.4rem 0.55rem",
-                display: "flex",
-                flexDirection: "column",
-                gap: "0.25rem",
-                fontSize: "0.8rem"
-              }}
-            >
+          <div className="swarm-board">
+            <div className="swarm-board__list">
               {posts.length === 0 ? (
                 <span className="muted">No blackboard posts yet.</span>
               ) : (
                 posts.map((p) => (
-                  <div key={p.id} style={{ display: "flex", gap: "0.35rem", alignItems: "baseline", flexWrap: "wrap" }}>
-                    <span className="pill" style={{ fontSize: "0.7rem" }}>
+                  <div key={p.id} className="swarm-board__post">
+                    <span className="pill swarm-board__kind">
                       {p.kind}
                     </span>
                     <strong>@{p.author_role}</strong>
                     {p.mentions.length > 0 && (
-                      <span className="muted" style={{ fontSize: "0.72rem" }}>
+                      <span className="muted swarm-board__mentions">
                         → {p.mentions.map((m) => (m.startsWith("@") ? m : `@${m}`)).join(" ")}
                       </span>
                     )}
@@ -172,7 +140,7 @@ export function SwarmTileGrid({
               )}
             </div>
 
-            <form onSubmit={(e) => void handleBoardSubmit(e)} style={{ display: "flex", gap: "0.35rem", flexWrap: "wrap" }}>
+            <form onSubmit={(e) => void handleBoardSubmit(e)} className="swarm-board__form">
               <select
                 aria-label="Board post kind"
                 value={boardKind}
@@ -203,7 +171,7 @@ export function SwarmTileGrid({
                 onChange={(e) => setBoardInput(e.target.value)}
                 placeholder="Broadcast to shared swarm board…"
                 aria-label="Broadcast to shared swarm board"
-                style={{ flex: "1 1 200px" }}
+                className="swarm-board__input"
               />
               <button
                 type="submit"
@@ -229,7 +197,7 @@ export function SwarmTileGrid({
       )}
 
       {peerStrip.length > 0 && (
-        <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap" }}>
+        <div className="swarm-peer-strip">
           {peerStrip.map((peer) => (
             <button
               key={peer.id}
@@ -243,16 +211,7 @@ export function SwarmTileGrid({
         </div>
       )}
 
-      <div
-        className="swarm-tile-grid"
-        style={{
-          display: "grid",
-          gridTemplateColumns: maximizedId
-            ? "1fr"
-            : "repeat(auto-fit, minmax(min(100%, 360px), 1fr))",
-          gap: "0.65rem"
-        }}
-      >
+      <div className={`swarm-tile-grid${maximizedId ? " swarm-tile-grid--single" : ""}`}>
         {visibleAgents.map((agent) => (
           <SwarmTile
             key={agent.id}

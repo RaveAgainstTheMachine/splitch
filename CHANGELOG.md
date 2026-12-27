@@ -3,6 +3,22 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.79.0] - 2026-12-27
+
+### Dashboard UI Polish, Live System Logs Viewer, Service Controls & Design-System Hygiene
+- **UI-1 — Authenticated, Redacted System Logs & Service Control API (`backend/router/system_ops_api.py`, `backend/router/app.py`, `backend/shared/models/platform.py`, `dashboard/src/types.ts`, `tests/test_system_logs_and_services.py`):**
+  - Added `GET /api/system/logs?target={router|agent|llama|tray}&tail={1..1000}` reading `<data_root>/logs/*.log` (with `journalctl --user` fallback on Linux) and passing every line through `redact_secrets()` + Bearer/`spj_`/token regex scrubbing.
+  - Added `GET /api/system/services` (systemd / launchd / Windows Task Scheduler status) and gated `POST /api/system/services/{target}/restart` (enforcing `_assert_ui_update_allowed` and allowlisted targets).
+- **UI-2 — Live Logs Viewer & Service Controls UI (`dashboard/src/components/settings/SystemLogsServicesPane.tsx`, `dashboard/src/components/settings/SecuritySystemPane.tsx`, `dashboard/src/styles/studio-settings.css`, `dashboard/src/components/__tests__/SystemLogsServicesPane.test.tsx`):**
+  - Added Background Services card (status badge, OS manager label, 1-click Restart with `ConfirmDialog` for `router`) and System Logs viewer (target switcher, line limit, text filter, 3s auto-refresh, copy, download `.log`, `Secrets redacted` badge).
+- **UI-3 — Zero-Overflow 1280px Tables (`App.tsx`, `SchedulesTab.tsx`, `NodesProvisionPane.tsx`, `HfCatalogPane.tsx`):**
+  - Replaced undefined `.table-wrap` classes with `.table-wrapper.table-wrapper--fit`, added `<colgroup>` column widths to `traces-table`, and added missing `scope="col"` table headers.
+- **UI-4 — Accessibility & Keyboard Navigation (`App.tsx`, `SettingsDialog.tsx`, `McpTab.tsx`, `SkillsTab.tsx`, `SchedulesTab.tsx`, `ArtifactPreview.tsx`, `ChatMessageList.tsx`, `MemoryDrawer.tsx`, `SwarmCard.tsx`, `SwarmInspectorPane.tsx`, `WorkspaceExplorer.tsx`, `NodesProvisionPane.tsx`):**
+  - Enabled `ArrowUp`/`ArrowDown` navigation on vertical `nav-rail__tabs`, added roving `.focus()` management in `SettingsDialog`, and added descriptive `aria-label` attributes to all icon-only buttons.
+- **UI-5 — Design-System Hex Tokens & Complete Inline-Style Migration (`base.css`, `studio-settings.css`, `chat-workspace.css`, `chat-swarm.css`, `GitGraphSection.tsx`, `SplitchLogo.tsx`, `ArtifactPreview.tsx`, `SecuritySystemPane.tsx`, `NodesProvisionPane.tsx`, `MediaEngineDrawer.tsx`, `MemoryDrawer.tsx`, `ArtifactPane.tsx`, `SwarmTile.tsx`, `SwarmTileGrid.tsx`, `SwarmMergeBar.tsx`):**
+  - Replaced hardcoded hex colors outside theme pickers with CSS tokens (`--lane-0`..`--lane-5`, `var(--surface-2)`, computed `--bg`/`--text`).
+  - Migrated **133** static inline `style={{ ... }}` attributes across all 8 top offender components into semantic CSS classes (`0` remaining across all 8 files).
+
 ## [0.78.0] - 2026-12-27
 
 ### Windows 11 Performance, Reliability & Efficiency Parity: PDH Per-Process VRAM, Task Scheduler Services, Lock-Safe Updater & Graceful Tray Stop

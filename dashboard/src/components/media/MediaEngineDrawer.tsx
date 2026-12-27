@@ -218,9 +218,9 @@ export function MediaEngineDrawer({
         )}
 
         {jevStatus && (
-          <div className="media-starter-card" style={{ marginTop: "0.5rem" }}>
+          <div className="media-starter-card media-jev-card">
             <div>
-              <div className="row-actions" style={{ gap: "0.35rem", flexWrap: "wrap" }}>
+              <div className="row-actions row-actions--tight row-actions--wrap">
                 <span className="pill pill--accent">1-PASS</span>
                 <strong>Jeveration (System One 512×512)</strong>
                 <span className={`pill ${jevStatus.cuda_available ? "pill--ok" : "pill--warn"}`}>
@@ -238,7 +238,7 @@ export function MediaEngineDrawer({
                   <span className="pill pill--warn">Loading pipeline…</span>
                 ) : null}
               </div>
-              <div className="muted" style={{ fontSize: "0.73rem", marginTop: "0.2rem" }}>
+              <div className="muted media-jev-desc">
                 Single-pass T2I, I2I (hed, depth, colorize, anime, ghibli, watercolor), &amp;
                 Dense Predict (seg + depth + normals)
                 {jevStatus.install_in_progress && jevStatus.install_step
@@ -250,7 +250,7 @@ export function MediaEngineDrawer({
                 {jevStatus.error ? ` · ${jevStatus.error}` : ""}
               </div>
               {(jevStatus.install_in_progress || (jevStatus.running && !jevStatus.healthy)) && (
-                <div className="download-row" style={{ marginTop: "0.35rem" }}>
+                <div className="download-row media-jev-subblock">
                   <progress
                     aria-label={
                       jevStatus.install_in_progress
@@ -261,7 +261,7 @@ export function MediaEngineDrawer({
                 </div>
               )}
               {jevStatus.active_downloads.length > 0 && (
-                <div className="downloads-box" style={{ marginTop: "0.35rem" }}>
+                <div className="downloads-box media-jev-subblock">
                   {jevStatus.active_downloads.map((d) => (
                     <div key={d.id} className="download-row">
                       <div className="meter__row">
@@ -278,7 +278,7 @@ export function MediaEngineDrawer({
                 </div>
               )}
             </div>
-            <div className="row-actions" style={{ gap: "0.35rem", flexShrink: 0 }}>
+            <div className="row-actions row-actions--tight row-actions--shrink-0">
               {!jevStatus.installed && (
                 <button
                   type="button"
@@ -333,7 +333,7 @@ export function MediaEngineDrawer({
         )}
 
         <div className="media-starter-row">
-          <span className="muted" style={{ fontSize: "0.76rem" }}>
+          <span className="muted media-drawer-caption">
             Starter Bundles (Image &amp; Video — auto-wires VAE &amp; encoders)
           </span>
           <div className="media-starter-grid">
@@ -355,13 +355,13 @@ export function MediaEngineDrawer({
               return (
                 <div key={b.id} className="media-starter-card">
                   <div>
-                    <div className="row-actions" style={{ gap: "0.35rem" }}>
+                    <div className="row-actions row-actions--tight">
                       <span className={`pill ${b.kind === "video" ? "pill--accent" : ""}`}>
                         {b.kind.toUpperCase()}
                       </span>
                       <strong>{b.label}</strong>
                     </div>
-                    <div className="muted" style={{ fontSize: "0.73rem" }}>
+                    <div className="muted media-drawer-hint">
                       {b.hint}
                       {b.files.length > 1 && !allPresent
                         ? ` · ${presentCount}/${b.files.length} files`
@@ -399,10 +399,10 @@ export function MediaEngineDrawer({
 
         <div className="media-hf-browser">
           <div className="media-hf-browser__head">
-            <span className="muted" style={{ fontSize: "0.76rem" }}>
+            <span className="muted media-drawer-caption">
               Browse Hugging Face Image &amp; Video Models (.gguf / .safetensors)
             </span>
-            <div className="row-actions" style={{ gap: "0.3rem" }}>
+            <div className="row-actions row-actions--compact">
               {(
                 [
                   { label: "Z-Image", q: "Z-Image-Turbo", k: "image" },
@@ -492,13 +492,13 @@ export function MediaEngineDrawer({
                       aria-expanded={expanded}
                       onClick={() => void onToggleHfRepoFiles(repo.repo_id)}
                     >
-                      <span className="row-actions" style={{ gap: "0.35rem", minWidth: 0 }}>
+                      <span className="row-actions row-actions--truncate">
                         {expanded ? (
                           <ChevronDown size={13} aria-hidden="true" />
                         ) : (
                           <ChevronRight size={13} aria-hidden="true" />
                         )}
-                        <code style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
+                        <code className="media-hf-repo__code">
                           {repo.repo_id}
                         </code>
                         {repo.gated && (
@@ -507,15 +507,15 @@ export function MediaEngineDrawer({
                           </span>
                         )}
                       </span>
-                      <span className="muted" style={{ fontSize: "0.73rem", whiteSpace: "nowrap" }}>
+                      <span className="muted media-hf-repo__meta">
                         {repo.file_count} files · {repo.downloads.toLocaleString()} dl
                       </span>
                     </button>
 
                     {expanded && (
                       <div className="media-hf-repo__files">
-                        <div className="row-actions" style={{ justifyContent: "space-between" }}>
-                          <span className="muted" style={{ fontSize: "0.72rem" }}>
+                        <div className="row-actions row-actions--between">
+                          <span className="muted media-hf-files__hint">
                             Select a .gguf or .safetensors file to pull to {setupNodeId || "node"}
                           </span>
                           <a
@@ -528,7 +528,7 @@ export function MediaEngineDrawer({
                           </a>
                         </div>
                         {hfLoadingFiles && files.length === 0 ? (
-                          <span className="muted" style={{ fontSize: "0.75rem" }}>
+                          <span className="muted media-hf-files__loading">
                             Loading files…
                           </span>
                         ) : (
@@ -548,9 +548,9 @@ export function MediaEngineDrawer({
                                   <span className="pill">{f.format.toUpperCase()}</span>
                                   <code>{f.filename}</code>
                                 </span>
-                                <span className="row-actions" style={{ flexShrink: 0 }}>
+                                <span className="row-actions row-actions--shrink-0">
                                   {f.size_gb > 0 && (
-                                    <span className="muted" style={{ fontSize: "0.73rem" }}>
+                                    <span className="muted media-drawer-hint">
                                       {f.size_gb.toFixed(2)} GB
                                     </span>
                                   )}

@@ -22,7 +22,7 @@ export function SplitchLogo({ size = 28 }: { size?: number }) {
       <defs>
         <linearGradient id={lowerGradId} x1="16" y1="32" x2="52" y2="56" gradientUnits="userSpaceOnUse">
           <stop offset="0%" stopColor="var(--accent)" />
-          <stop offset="100%" stopColor="color-mix(in srgb, var(--accent) 68%, #4f46e5)" />
+          <stop offset="100%" stopColor="color-mix(in srgb, var(--accent) 68%, var(--surface-2))" />
         </linearGradient>
         <clipPath id={topClipId}>
           <rect x="0" y="0" width="64" height="30.6" />

@@ -415,8 +415,9 @@ export default function App() {
   const handleTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, current: TabId) => {
     const idx = TAB_ORDER.indexOf(current);
     let nextIdx = -1;
-    if (e.key === "ArrowRight") nextIdx = (idx + 1) % TAB_ORDER.length;
-    else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + TAB_ORDER.length) % TAB_ORDER.length;
+    if (e.key === "ArrowDown" || e.key === "ArrowRight") nextIdx = (idx + 1) % TAB_ORDER.length;
+    else if (e.key === "ArrowUp" || e.key === "ArrowLeft")
+      nextIdx = (idx - 1 + TAB_ORDER.length) % TAB_ORDER.length;
     else if (e.key === "Home") nextIdx = 0;
     else if (e.key === "End") nextIdx = TAB_ORDER.length - 1;
     if (nextIdx >= 0) {
@@ -871,9 +872,17 @@ export default function App() {
                   tabIndex={0}
                   role="region"
                   aria-labelledby={traceCaptionId}
-                  className="table-wrapper"
+                  className="table-wrapper table-wrapper--fit"
                 >
                   <table className="data-table traces-table">
+                    <colgroup>
+                      <col style={{ width: "12%" }} />
+                      <col style={{ width: "28%" }} />
+                      <col style={{ width: "30%" }} />
+                      <col style={{ width: "10%" }} />
+                      <col style={{ width: "10%" }} />
+                      <col style={{ width: "10%" }} />
+                    </colgroup>
                     <caption id={traceCaptionId}>
                       <Server size={14} aria-hidden="true" /> Recent Routing Traces
                     </caption>

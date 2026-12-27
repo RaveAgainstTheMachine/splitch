@@ -24,6 +24,12 @@
   --ok: #34d399;
   --warn: #fbbf24;
   --err: #f87171;
+  --lane-0: #3b82f6;
+  --lane-1: #a855f7;
+  --lane-2: #f97316;
+  --lane-3: #10b981;
+  --lane-4: #ec4899;
+  --lane-5: #eab308;
 
   --bg: var(--bg-dark);
   --surface: var(--surface-dark);

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Cpu, Download, ExternalLink, KeyRound, RefreshCw, RotateCcw, Save, ShieldAlert, ShieldCheck } from "lucide-react";
+import { SystemLogsServicesPane } from "./SystemLogsServicesPane";
 import type {
   AuthStatusResponse,
   ClusterUpdateJob,
@@ -279,7 +280,7 @@ export function SecuritySystemPane({
 
   return (
     <div className="settings-stack">
-      <div className="row-actions" style={{ flexWrap: "wrap" }}>
+      <div className="row-actions row-actions--wrap">
         <span className={`pill ${settings.auth_enabled ? "pill--ok" : "pill--warn"}`}>
           API Auth: {settings.auth_enabled ? "Enabled" : "Open LAN"}
         </span>
@@ -401,7 +402,7 @@ export function SecuritySystemPane({
           </button>
         </div>
         {tlsNotice && (
-          <div className="pill pill--ok" style={{ fontSize: "0.75rem" }}>
+          <div className="pill pill--ok sec-tls-notice">
             {tlsNotice}
           </div>
         )}
@@ -798,9 +799,9 @@ export function SecuritySystemPane({
           </div>
         )}
 
-        <div className="probe-list" style={{ marginTop: "0.75rem" }}>
+        <div className="probe-list sec-probe-section">
           <div className="probe-row">
-            <strong style={{ fontSize: "0.82rem" }}>Cluster Version Parity</strong>
+            <strong className="sec-section-title">Cluster Version Parity</strong>
           </div>
           <div className="probe-row">
             <span>Router</span>
@@ -826,8 +827,8 @@ export function SecuritySystemPane({
           })}
         </div>
 
-        <div className="settings-stack" style={{ marginTop: "0.75rem", gap: "0.5rem" }}>
-          <div className="row-actions" style={{ flexWrap: "wrap", alignItems: "center", gap: "0.6rem" }}>
+        <div className="settings-stack sec-update-controls">
+          <div className="row-actions row-actions--spaced">
             <label className="gaming-toggle">
               <input
                 type="checkbox"
@@ -841,8 +842,7 @@ export function SecuritySystemPane({
               </span>
             </label>
             <label
-              className="row-actions"
-              style={{ gap: "0.35rem", alignItems: "center", fontSize: "0.78rem" }}
+              className="row-actions sec-channel-field"
               title="Tested pins updates to CI-verified engine releases; Latest tracks upstream releases with post-swap smoke checks and auto-rollback"
             >
               <span className="muted">Engine channel</span>
@@ -867,7 +867,7 @@ export function SecuritySystemPane({
             </label>
           </div>
 
-          <div className="row-actions" style={{ flexWrap: "wrap" }}>
+          <div className="row-actions row-actions--wrap">
             <button
               type="button"
               className="btn btn--sm btn--accent"
@@ -893,7 +893,7 @@ export function SecuritySystemPane({
           </div>
 
           {confirmAction && (
-            <div className="probe-list" style={{ padding: "0.6rem", border: "1px solid var(--border)" }}>
+            <div className="probe-list sec-confirm-box">
               <div className="probe-row">
                 <span>
                   {confirmAction === "update"
@@ -930,9 +930,9 @@ export function SecuritySystemPane({
           )}
 
           {clusterJob && clusterJob.status !== "idle" && (
-            <div className="probe-list" style={{ marginTop: "0.25rem" }}>
+            <div className="probe-list sec-probe-section--tight">
               <div className="probe-row">
-                <strong style={{ fontSize: "0.82rem" }}>
+                <strong className="sec-section-title">
                   Last Cluster {clusterJob.action === "update" ? "Update" : "Rollback"}
                 </strong>
                 <span
@@ -1144,7 +1144,7 @@ export function SecuritySystemPane({
         )}
 
         {doctor && (
-          <div className="probe-list" style={{ marginTop: "0.5rem" }}>
+          <div className="probe-list sec-probe-section--compact">
             {doctor.checks.map((c) => (
               <div key={c.name} className="probe-row">
                 <span
@@ -1220,7 +1220,7 @@ export function SecuritySystemPane({
             </div>
 
             {auditReport.findings.length === 0 ? (
-              <p className="muted" style={{ marginTop: "0.5rem" }}>
+              <p className="muted sec-audit-empty">
                 <ShieldCheck size={13} aria-hidden="true" /> No supply-chain, CVE, or binary integrity findings.
               </p>
             ) : (
@@ -1262,6 +1262,8 @@ export function SecuritySystemPane({
           </>
         )}
       </div>
+
+      <SystemLogsServicesPane onNotice={onSavedNotice} onError={onLocalError} />
     </div>
   );
 }

@@ -1622,3 +1622,37 @@ export interface ScheduledTaskRunRecord {
   error: string | null;
   summary: string;
 }
+
+export type SystemLogTarget = "router" | "agent" | "llama" | "tray";
+export type SystemServiceTarget = "router" | "agent" | "llama";
+
+export interface SystemLogResponse {
+  target: SystemLogTarget;
+  path: string;
+  exists: boolean;
+  lines: string[];
+  total_lines: number;
+  redacted: boolean;
+  source: "file" | "journalctl" | "missing";
+}
+
+export interface ServiceItemStatus {
+  target: SystemServiceTarget;
+  unit: string;
+  platform: string;
+  installed: boolean;
+  active: boolean;
+  status_text: string;
+}
+
+export interface SystemServicesResponse {
+  platform: string;
+  manager: "systemd" | "launchd" | "task_scheduler" | "none";
+  services: ServiceItemStatus[];
+}
+
+export interface ServiceRestartResponse {
+  ok: boolean;
+  target: string;
+  message: string;
+}
