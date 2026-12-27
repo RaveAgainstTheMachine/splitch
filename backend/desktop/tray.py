@@ -302,7 +302,7 @@ class TrayController:
         control = self.snapshot.get("control") or {}
         state_lbl = "Gaming Yield" if control.get("gaming_mode") else "Online"
         title = f"Splitch v{ver} — {state_lbl} ({len(online_nodes)}/{len(nodes)} nodes)"
-        lines = [f"API: {self.router_url}/v1"]
+        lines: list[str] = []
         for n in nodes:
             t = n.get("telemetry") or {}
             vram_tot = float(t.get("vram_total_mb") or 0.0)
@@ -1018,9 +1018,17 @@ def _darwin_main_thread_dispatch() -> Callable[[Callable[[], None]], None] | Non
 
 def _format_pystray_tooltip(title: str, body: str) -> str:
     """Format `(title, body)` into a Windows/macOS pystray tooltip (max 127 chars)."""
-    body_lines = [ln for ln in (body or "").splitlines() if ln.strip()][:2]
-    full_tip = "\n".join([title, *body_lines]) if body_lines else title
-    return full_tip[:127]
+    body_lines = [ln for ln in (body or "").splitlines() if ln.strip()]
+    out = title
+    for ln in body_lines:
+        candidate = f"{out}\n{ln}"
+        if len(candidate) <= 127:
+            out = candidate
+        else:
+            if out == title:
+                out = candidate[:127]
+            break
+    return out[:127]
 
 
 def _run_pystray_tray(ctrl: TrayController) -> None:

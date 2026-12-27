@@ -1336,14 +1336,31 @@ def test_cli_desktop_sync_icon_ca_bundle_and_https_fallback(tmp_path: Path, monk
 
 
 def test_format_pystray_tooltip_preserves_full_lines_and_truncates_at_127() -> None:
-    from backend.desktop.tray import _format_pystray_tooltip
+    from backend.desktop.tray import TrayController, _format_pystray_tooltip
 
     tip = _format_pystray_tooltip(
-        "Splitch v0.83.2 — Auth Required",
+        "Splitch v0.83.3 — Auth Required",
         "Router requires API key (https://192.0.2.10:8080) — run: splitch desktop set-api-key",
     )
     assert "\nR\no" not in tip
     assert "Router requires API key" in tip
     assert len(tip) <= 127
-    assert _format_pystray_tooltip("Title", "Line 1\nLine 2\nLine 3") == "Title\nLine 1\nLine 2"
+    assert (
+        _format_pystray_tooltip("Title", "PC: 2.6/24 GB\nMac: 5.7/12 GB\nEQ12: 0.0/7.9 GB")
+        == "Title\nPC: 2.6/24 GB\nMac: 5.7/12 GB\nEQ12: 0.0/7.9 GB"
+    )
     assert _format_pystray_tooltip("Title", "") == "Title"
+
+    ctrl = TrayController(router_url="https://192.0.2.10:8080")
+    ctrl.apply_snapshot(
+        {
+            "version": "0.83.3",
+            "control": {"gaming_mode": False},
+            "nodes": [
+                {"node_id": "pc", "display_name": "PC", "online": True, "telemetry": {"vram_used_mb": 2048, "vram_total_mb": 24576}},
+            ],
+        }
+    )
+    _, body = ctrl.tooltip_summary()
+    assert "API:" not in body
+    assert "PC:" in body

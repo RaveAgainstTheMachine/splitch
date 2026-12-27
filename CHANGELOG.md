@@ -3,6 +3,12 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.83.3] - 2026-12-27
+
+### Compact Cross-OS Tray Tooltip
+- **TRAY-2 — Drop Redundant `API:` Line & Fit All Nodes in Tooltip (`backend/desktop/tray.py`, `tests/test_desktop.py`):**
+  - Removed the redundant `API: .../v1` line from `TrayController.tooltip_summary()` across Linux, macOS, and Windows (already shown in the right-click menu) and filled `_format_pystray_tooltip()` dynamically up to Windows' 127-character `NOTIFYICONDATAW.szTip` limit so multi-node clusters display cleanly on Windows.
+
 ## [0.83.2] - 2026-12-27
 
 ### Windows/macOS Tray Tooltip Fix
