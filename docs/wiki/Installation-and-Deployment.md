@@ -41,10 +41,14 @@ Download `Splitch-Setup-vX.Y.Z-win-x64.exe` from [GitHub Releases](https://githu
 # Install or update full stack + auto-install any missing prerequisites (VC++, Git, uv, Python 3.12, Node 22, llama.cpp)
 irm https://raw.githubusercontent.com/RaveAgainstTheMachine/splitch/main/install.ps1 | iex
 
-# Local checkout, headless GPU worker, media engine, or explicit engine choice
+# Local checkout, headless GPU worker (with logon Task Scheduler persistence), media engine, or explicit engine choice
 .\install.ps1 -Local -WithMedia
-.\install.ps1 -AgentOnly -Backend cuda -WithMedia
+.\install.ps1 -AgentOnly -EngineBackend cuda -WithMedia
+.\install.ps1 -Join https://<ROUTER_IP>:8080 -JoinToken <TOKEN> -InstallService -AgentPort 8090 -EnginePort 8081
 .\install.ps1 -Engine ollama
+
+# Non-interactive / CI install (skips upfront disk-space & dependency consent prompt)
+.\install.ps1 -Yes
 
 # Interactive 3-tier uninstaller (also registered in Windows Settings -> Installed Apps)
 & "$env:LOCALAPPDATA\splitch\uninstall.ps1"
@@ -84,7 +88,7 @@ If you use `install.sh`, `install.ps1`, or `Splitch-Setup-vX.Y.Z-win-x64.exe`, *
 | **Git** | Any current version | Yes on Windows (`winget install Git.Git` or zero-git GitHub `.zip` fallback) | Managed source installs (not needed for `.exe`/`.zip` bundle) |
 | **Visual C++ Redistributable** | 2015–2022 (`x64` / `arm64`) | Yes on Windows (auto-installed via `winget` if `vcruntime140_1.dll` is missing) | Windows hosts running `llama-server.exe` |
 | **Python** + [`uv`](https://docs.astral.sh/uv/) | Python 3.11+ (auto-provisions 3.12) | Yes (pinned SHA-256 `uv` + isolated Python 3.12; bundled in `.exe`) | Router & every Node Agent |
-| **Node.js** + `npm` | Node 20+ (auto-provisions 22.14.0) | Yes (pinned SHA-256 standalone Node 22; pre-built in `.exe`) | Router host only (skipped with `--agent-only`) |
+| **Node.js** + `npm` | Node 20+ (auto-provisions 22.24.0 LTS) | Yes (pinned SHA-256 standalone Node 22; pre-built in `.exe`) | Router host only (skipped with `--agent-only`) |
 | **Local Inference Engine** | `llama.cpp`, Ollama, LM Studio, vLLM, MLX, or Strata | Yes (hardware-matched `llama.cpp` installed automatically unless `--engine none`) | Every compute node |
 
 ---

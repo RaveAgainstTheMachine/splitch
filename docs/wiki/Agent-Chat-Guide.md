@@ -74,9 +74,26 @@ Switch the left sidebar between **Chats**, **Files**, and **Changes (N)** to ins
 - **Safe Local Git Actions (`Changes`):** View current branch + ahead/behind counts, **Stage / Unstage** individual or all files, **Discard** uncommitted changes (with confirmation), **Commit**, and click **Generate** to draft a Conventional Commit message from your diff using the router's active/fast model. (`git push` and `reset --hard` are intentionally excluded.)
 - **Auto-Refresh:** Git status automatically refreshes after every completed agent turn.
 
+### Harness Resilience: Multi-Pass Edits, Undo Turn & Walkthroughs
+Splitch hardens Agent Chat specifically for local models:
+- **Resilient Multi-Pass `edit_file`:** Matches exact text first, then falls back to trailing-whitespace/CRLF-tolerant (`rstrip`, preserving original EOL) and indentation-flexible (`indent_flex`) matching, with optional `start_line`/`end_line` and `replace_all`. On miss, returns up to 10 numbered nearest lines so local models self-correct in one round.
+- **Deterministic Tool-Arg JSON Repair:** Repairs markdown fences, trailing commas, raw control characters, truncated closing delimiters, and Python-style single-quoted dicts before failing closed with property hints.
+- **Parallel Read-Only Fan-Out & Output Decay:** Runs concurrent read-only tool batches (`read_file`, `list_dir`, `grep_search`) while preserving sequential barriers for mutating/approval-gated tools, and compacts verbose tool outputs from older rounds once in-flight tool text exceeds 24,000 chars (archiving raw text cleanly).
+- **Per-Turn Ephemeral Git Checkpoints & 1-Click Undo Turn:** Before mutating turns in a git repo, Splitch creates an ephemeral `git stash create` checkpoint (without modifying your stash list). Click **Undo Turn** on any assistant reply to restore changed files non-destructively (saves a safety backup stash; refuses moved `HEAD` unless forced).
+- **Post-Task Walkthroughs:** When all checklist steps finish after file edits, Splitch recommends a `walkthrough` artifact and appends a deterministic verification receipt footer.
+
 ---
 
-## 5. Organizing Chats: Pinning, Multi-Select Bulk Delete & Trash Bin
+## 5. Scheduled, Timed & Repeating Tasks (`Schedules` Tab)
+
+Open the **Schedules** tab (`/api/schedules/*`) to run recurring or delayed prompts automatically without leaving your terminal open:
+- **Zero-Dependency Triggers:** Supports `once` (ISO-8601 timestamp), `interval` (`60s`–`365d`), and DST-safe 5-field `cron` expressions evaluated with Python's stdlib `ZoneInfo`.
+- **Gaming-Mode & Idle-GPU Aware:** Enable **Yield during Gaming Mode** and **Idle GPU Only** so unattended runs defer cleanly while you play games or run interactive inference.
+- **Fail-Closed Read-Only Execution:** Unattended scheduled runs always execute in `read_only` (`plan`) mode with `auto_approve=False` and zero mutating tool approvals. Every run writes to a clickable Agent Chat transcript with optional desktop notifications and run history.
+
+---
+
+## 6. Organizing Chats: Pinning, Multi-Select Bulk Delete & Trash Bin
 
 - **Pin to Top:** Click the **Pin** icon on any conversation in the sidebar to keep important threads anchored at the top. Unpinning preserves the original `updated_at` timestamp so the thread returns smoothly to its exact chronological slot.
 - **Multi-Select Bulk Actions:** Click **Select** next to **New Chat** (press `Esc` or **Done** to exit):
@@ -89,7 +106,7 @@ Switch the left sidebar between **Chats**, **Files**, and **Changes (N)** to ins
 
 ---
 
-## 6. Appearance & Theme Customization
+## 7. Appearance & Theme Customization
 
 ![Splitch Appearance and Theme Customizer](../assets/screenshots/appearance.png)
 

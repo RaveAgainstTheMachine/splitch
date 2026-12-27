@@ -23,10 +23,15 @@ Re-running the installer on an existing machine updates Splitch in place without
 | `--agent-only` | `-AgentOnly` | `SPLITCH_AGENT_ONLY=1` | `0` | Skip Node.js & dashboard UI build (ideal for GPU workers) |
 | `--no-ui-build` | `-NoUiBuild` | `SPLITCH_NO_UI_BUILD=1` | `0` | Skip Vite dashboard rebuild |
 | `--engine <target>` | `-Engine <target>` | `SPLITCH_ENGINE` | `auto` | Inference backend: `auto`, `llama.cpp`, `ollama`, or `none` |
-| `--backend <accel>` | `-Backend <accel>` | `SPLITCH_ENGINE_BACKEND` | `auto` | Accelerator override: `auto`, `cuda`, `rocm`, `vulkan`, `metal`, `cpu` |
+| `--backend <accel>` | `-Backend` / `-EngineBackend <accel>` | `SPLITCH_ENGINE_BACKEND` | `auto` | Accelerator override: `auto`, `cuda`, `rocm`, `vulkan`, `metal`, `cpu` |
 | `--with-media` | `-WithMedia` | `SPLITCH_WITH_MEDIA=1` | `0` | Also install/update managed `stable-diffusion.cpp` (`sd-server`) for Media Studio |
 | `--dir <path>` | `-Dir <path>` | `SPLITCH_HOME` | `<data_root>/app` | Target managed installation directory |
-| `--bin-dir <path>` | *(fixed `<data_root>\bin`)* | `SPLITCH_BIN_DIR` | `~/.local/bin` | Global `splitch` & `llama-server` shim directory |
+| `--bin-dir <path>` | `-BinDir <path>` | `SPLITCH_BIN_DIR` | `~/.local/bin` / `<data_root>\bin` | Global `splitch` & `llama-server` shim directory |
+| `--models-dir <path>` | `-ModelsDir <path>` | `SPLITCH_STORAGE_PATH` | `<data_root>/models` | Custom GGUF/media model storage directory |
+| `--yes` | `-Yes` | `SPLITCH_YES=1` | `0` | Accept upfront disk-space & dependency consent plan non-interactively |
+| `--agent-port <port>` | `-AgentPort <port>` | — | `8090` | Worker agent listen port when using `--join` / `-Join` |
+| `--engine-port <port>` | `-EnginePort <port>` | — | `8081` | Local engine port advertised by worker when using `--join` / `-Join` |
+| `--install-service` | `-InstallService` | — | `0` | Register persistent `systemd --user` unit (Linux) or Windows logon Scheduled Task (`SplitchAgent`) |
 | `--repo <url>` | `-Repo <url>` | `SPLITCH_REPO` | GitHub repo URL | Source git repository URL |
 | `--branch <name>` | `-Branch <name>` | `SPLITCH_BRANCH` | `main` | Git branch or ref to track |
 | `--python <ver>` | `-Python <ver>` | `SPLITCH_PYTHON` | `3.12` | Python version managed by `uv` |
@@ -122,18 +127,19 @@ splitch doctor --fix --with-media    # also install/update managed stable-diffus
 splitch doctor --json                # structured JSON (same schema as GET /api/system/doctor)
 ```
 
-Audits 11 dimensions:
+Audits 12 dimensions:
 1. **python** — Python `>= 3.11` runtime path
 2. **uv** — `uv` CLI version & path
 3. **git** — Branch, short SHA, clean/dirty tree state
-4. **nodejs** — System or managed standalone Node.js `>= 20` & `npm`
+4. **nodejs** — System or managed standalone Node.js `>= 20` (`22.24.0 LTS`) & `npm`
 5. **dashboard_dist** — Built `dashboard/dist/index.html` presence
-6. **accelerator** — NVIDIA CUDA (`nvidia-smi`), AMD ROCm (`rocm-smi`), Apple Silicon Metal, or CPU-only
+6. **accelerator** — NVIDIA CUDA (`nvidia-smi`), AMD ROCm (`rocm-smi`), Apple Silicon Metal, Vulkan / Intel iGPU, or CPU-only
 7. **engine_binary** — Managed & system `llama-server` / `ollama` / `sd-server` binaries, parsed build tags, and upstream update status
-8. **local_engine** — Reachability probe across `:8081`, `:11434`, `:1234`, `:8000`
-9. **media_engine** — Reachability probe across `:8082` (`sd-server`) and `:8188` (`ComfyUI`) + managed binary status
-10. **data_dir** — Write permissions & SQLite conversation count
-11. **security** — Active status of `SPLITCH_API_KEY`, `SPLITCH_AGENT_TOKEN`, and `SPLITCH_ENABLE_TOOLS`
+8. **engine_backend** — Detects suboptimal installed backends (e.g. `cpu` installed on a `vulkan`/`cuda`/`rocm`/`metal` host); auto-upgraded by `splitch doctor --fix` or 1-click **Switch Backend** in Settings → Security & System (`POST /api/system/engine/install`)
+9. **local_engine** — Reachability probe across `:8081`, `:11434`, `:1234`, `:8000` (uses `listening_loopback_ports()` to skip closed ports with zero Windows latency)
+10. **media_engine** — Reachability probe across `:8082` (`sd-server`) and `:8188` (`ComfyUI`) + managed binary status
+11. **data_dir** — Write permissions & SQLite conversation count
+12. **security** — Active status of `SPLITCH_API_KEY`, `SPLITCH_AGENT_TOKEN`, TLS, and `SPLITCH_ENABLE_TOOLS`
 
 ### `splitch engine` — Install, Inspect & Update Inference & Media Engines
 

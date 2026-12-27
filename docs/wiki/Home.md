@@ -8,10 +8,10 @@ Welcome to the **Splitch** documentation hub. Splitch is a hardware-aware multi-
 
 ## Documentation Map
 
-1. **[Installation & Deployment](Installation-and-Deployment.md)** — 1-command installer (`install.sh` / `install.ps1`), self-updater, multi-node LAN & Tailscale clusters, inference engines (`llama-server`, Ollama, LM Studio, vLLM), Docker Compose, `systemd`, and macOS `launchd`.
-2. **[CLI, Installer & Updater](CLI-and-Updater-Reference.md)** — Complete flag-by-flag reference for `splitch up|router|agent|init|doctor|update|version`, `install.sh`, and `install.ps1`.
+1. **[Installation & Deployment](Installation-and-Deployment.md)** — 1-command installer (`install.sh` / `install.ps1` with upfront consent gate & transactional rollback), self-updater, multi-node LAN & Tailscale clusters, inference engines (`llama-server`, Ollama, LM Studio, vLLM), Docker Compose, `systemd`, macOS `launchd`, and Windows Task Scheduler.
+2. **[CLI, Installer & Updater](CLI-and-Updater-Reference.md)** — Complete flag-by-flag reference for `splitch up|router|agent|init|doctor|engine|desktop|tls|secret|update|version`, `install.sh`, and `install.ps1`.
 3. **[Configuration & Routing](Configuration-and-Routing.md)** — Complete `splitch.toml` specification, environment variables, routing policy decision tree, Gaming-Mode automatic VRAM preemption, and manual overrides.
-4. **[Agent Chat Guide](Agent-Chat-Guide.md)** — Full walkthrough of Agent Chat: pre-prompt settings, Workspace Folder Browser, HITL tool approvals, Web Search toggle, Context Progress Ring, Non-Destructive Auto-Compact & Manual Compact, Inline Sandboxed HTML/JS/SVG Previews, Pinned Chats, Multi-Select Bulk Delete, Trash Bin recovery, and Themes.
+4. **[Agent Chat Guide](Agent-Chat-Guide.md)** — Full walkthrough of Agent Chat: pre-prompt settings, Workspace Folder Browser, HITL tool approvals, Harness Resilience (multi-pass `edit_file`, tool-arg JSON repair, parallel read fan-out, ephemeral Git Undo Turn, Walkthroughs), Scheduled & Repeating Tasks, Web Search toggle, Context Progress Ring, Non-Destructive Auto-Compact & Manual Compact, Inline Sandboxed HTML/JS/SVG Previews, Pinned Chats, Multi-Select Bulk Delete, Trash Bin recovery, and Themes.
 5. **[Models, MCP & Skills](Models-MCP-and-Skills.md)** — Hugging Face GGUF search with per-node VRAM/RAM fit badges, direct streaming pulls, hot-reloadable aliases, Official MCP Registry & npm search, Paste JSON import, Guided Python MCP Builder, OpenCode/Zed client sync, and `SKILL.md` management.
 6. **[Clients & Integrations](Clients-and-Integrations.md)** — Ready-to-use configs and compatibility matrix for Hermes Agent, Claude Code (`/v1/messages`), Codex CLI (`/v1/responses`), OpenCode, Aider, Goose, OpenHands, Zed, Cline, Roo Code, Continue, Cursor, Open WebUI, LiteLLM, Python/Node/Anthropic SDKs, LangChain, and `curl`.
 7. **[HTTPS & Reverse Proxies](HTTPS-and-Reverse-Proxies.md)** — Native HTTPS with and without Let's Encrypt (`splitch tls init`, `splitch tls letsencrypt`, custom CA/`mkcert`) plus production configs for Nginx, Nginx Proxy Manager, Caddy, Apache, HAProxy, Traefik, and Tailscale Serve.
@@ -82,8 +82,8 @@ flowchart TB
 | --- | --- | --- |
 | **Cluster Control Plane** | `backend/router/app.py`, `backend/router/policy.py`, `backend/router/gpu_lease.py`, `backend/router/provision_api.py`, `backend/router/trace_store.py`, `backend/router/metrics.py` | Node registry, health/telemetry polling, `GpuSlotLease` VRAM admission control, circuit breakers, gaming-mode yield, SQLite WAL trace/event durability, Prometheus `/metrics`, cluster updates/rollback |
 | **Inference Data Plane** | `backend/router/proxy.py`, `backend/router/anthropic_api.py`, `backend/router/media_api.py`, `backend/agent/main.py` | OpenAI `/v1/*`, Anthropic `/v1/messages`, `/infill`, `/v1/images`, `/v1/videos` streaming/failover, upstream adapter translation, node GPU/process telemetry |
-| **Agent Execution Plane** | `backend/router/chat_api.py`, `backend/router/chat_context.py`, `backend/router/swarm.py`, `backend/agent/tools.py`, `backend/router/mcp_api.py`, `backend/router/skills_api.py` | Multi-turn Agent Chat, SQLite WAL persistence, context compaction & LTM, HITL tool approvals, sandboxed workspace tools, multi-agent Swarm, MCP/Skills orchestration |
-| **User Interface** | `dashboard/src/App.tsx`, `dashboard/src/components/*`, `backend/desktop/tray.py` | 3-column Agent Chat IDE, Media Studio, Overview & Explainable Scheduling Traces, Models/MCP/Skills management, OS tray & desktop integration |
+| **Agent Execution Plane** | `backend/router/chat_api.py`, `backend/router/chat_context.py`, `backend/router/schedule_runner.py`, `backend/router/swarm.py`, `backend/agent/tools.py`, `backend/agent/win_sandbox.py`, `backend/router/mcp_api.py`, `backend/router/skills_api.py` | Multi-turn Agent Chat, SQLite WAL persistence, Harness Resilience (multi-pass edits, parallel read fan-out, output decay, Git Undo Turn, Walkthroughs), Scheduled Tasks, context compaction & LTM, HITL tool approvals, sandboxed workspace tools, multi-agent Swarm, MCP/Skills orchestration |
+| **User Interface** | `dashboard/src/App.tsx`, `dashboard/src/components/*`, `backend/desktop/tray.py` | 3-column Agent Chat IDE, Schedules, Media Studio, Overview & Explainable Scheduling Traces, Models/MCP/Skills management, Universal Engine Backend Switcher, OS tray & desktop integration |
 
 ---
 
@@ -94,7 +94,7 @@ flowchart TB
 | **Linux + NVIDIA GPU** | `nvidia-smi` + `nvidia-smi pmon` (per-PID LLM vs non-LLM VRAM) | Automatic (`non_llm_vram_mb`) + Manual | `llama-server`, **Strata (Sparse MoE)**, Ollama, vLLM, LM Studio, OpenAI-compatible |
 | **Linux + AMD GPU** | `rocm-smi` (VRAM, GPU util, temperature) | Automatic (util/VRAM) + Manual | `llama-server`, **Strata (Sparse MoE)**, Ollama, vLLM, OpenAI-compatible |
 | **macOS Apple Silicon** | `sysctl` + `vm_stat` + unified GPU cap (`max_recommended_working_set`) | Manual (typically `yield_on_gaming = false`) | `llama-server`, **Managed `mlx-lm`**, **Strata (Sparse MoE)**, Ollama, LM Studio |
-| **Windows (NVIDIA / CPU)** | `nvidia-smi` + `psutil` | Automatic (NVIDIA) + Manual | `llama-server`, **Strata (Sparse MoE)**, Ollama, LM Studio |
+| **Windows 11 (NVIDIA / AMD / Intel / CPU)** | `nvidia-smi` + Win32 `pdh.dll` (live GPU util & dedicated/shared VRAM) + `CurrentControlSet` CIM + `psutil` | Automatic (NVIDIA + PDH) + Manual | `llama-server` (managed runtime config + VRAM auto-fit), **Strata (Sparse MoE)**, `sd-server`, Ollama, LM Studio |
 | **CPU-Only / Mini-PC / VM** | `psutil` (CPU %, RAM, disk storage) | Manual (`role = "cpu"`) | `llama-server`, Ollama, any `/v1` backend |
 
 ---

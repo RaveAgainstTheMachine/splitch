@@ -29,7 +29,7 @@
 
 - **Game on your AI box without killing your chat:** Live GPU telemetry detects 3D workloads, unloads models if needed, and routes new requests (and pre-first-chunk errors) to your standby node.
 - **One endpoint for everything:** Serves OpenAI (`/v1/chat/completions`, `/v1/responses`, `/v1/embeddings`), Anthropic (`/v1/messages`), FIM (`/infill`), and image/video endpoints over `llama-server`, Apple Silicon `mlx-lm`, Strata, Ollama, LM Studio, vLLM, `sd-server`, and ComfyUI.
-- **Built-in IDE & cluster UI:** Includes a 3-column Agent Chat with workspace file tree, Git review, MCP/Skills management, HF GGUF/MLX pulls with hardware-fit checks, and one-click cluster updates/rollbacks.
+- **Built-in IDE, Schedules & cluster UI:** Includes a 3-column Agent Chat with workspace file tree, Git review + 1-click Undo Turn checkpoints, Scheduled/Repeating Tasks (Gaming-Mode & idle-GPU aware), MCP/Skills management, HF GGUF/MLX pulls with hardware-fit checks, universal engine backend switching, and one-click cluster updates/rollbacks.
 
 ---
 
@@ -41,8 +41,8 @@ Full OS × GPU × Engine compatibility table: [Support Matrix](docs/wiki/Support
 
 | Maturity | Capabilities |
 | :--- | :--- |
-| **Core** | OpenAI & Anthropic APIs, Gaming-Mode GPU auto-yield & failover, auto-aliases with recency + non-abliterated tie-breaking, concurrent `llama-server` + Apple Silicon `mlx-lm` sidecar, HF Xet/HTTP downloads, Router-as-Cluster-CA HTTPS, sandboxed Agent Chat tools, AES-GCM secret vault |
-| **Beta / Experimental** | Multi-node Swarm orchestration, Strata Sparse MoE sidecar, Media Studio (`sd-server` / ComfyUI / Jeveration), MCP/Skills auto-discovery, cross-OS tray icon & live accent sync |
+| **Core** | OpenAI & Anthropic APIs, Gaming-Mode GPU auto-yield & failover, auto-aliases with recency + non-abliterated tie-breaking, concurrent `llama-server` + Apple Silicon `mlx-lm` sidecar, universal engine backend mismatch detection & 1-click switcher, HF Xet/HTTP downloads, Router-as-Cluster-CA HTTPS, sandboxed Agent Chat tools with Harness Resilience (multi-pass `edit_file`, JSON arg repair, parallel read fan-out, ephemeral Git Undo Turn, Walkthroughs), AES-GCM secret vault, Windows 11 full Linux parity (Win32 PDH live GPU telemetry, managed engine runtime config, Job Objects, NTFS secret ACLs) |
+| **Beta / Experimental** | Scheduled & Repeating Tasks (`once` / `interval` / 5-field `cron`, read-only default), Multi-node Swarm orchestration, Strata Sparse MoE sidecar, Media Studio (`sd-server` / ComfyUI / Jeveration), MCP/Skills auto-discovery, cross-OS tray icon & live accent sync |
 
 ---
 
@@ -145,8 +145,8 @@ See [Installation & Deployment](docs/wiki/Installation-and-Deployment.md) and [C
 ## Security
 
 - **HTTPS + Auth by default:** Router acts as a pure-Python Cluster Root CA (`cluster-ca.pem`), signs worker CSRs (`agent.crt`), requires auth on non-loopback binds, and signs router-to-agent requests + tool approvals with Ed25519.
-- **Secrets & sessions:** Admin keys use salted `scrypt`, MCP/search keys are AES-256-GCM encrypted at rest, and sessions use `HttpOnly`, `SameSite=Strict`, CSRF-guarded cookies.
-- **Sandboxed tools:** Workspace tools are opt-in and fail closed behind Linux `bwrap` or macOS `seatbelt` (`SPLITCH_CMD_SANDBOX=required`).
+- **Secrets & sessions:** Admin keys use salted `scrypt`, MCP/search keys are AES-256-GCM encrypted at rest with `0600` POSIX / NTFS owner-only ACLs, and sessions use `HttpOnly`, `SameSite=Strict`, CSRF-guarded cookies.
+- **Sandboxed tools:** Workspace tools are opt-in and fail closed behind Linux `bwrap`, macOS `seatbelt`, or Windows Win32 `AppContainer` + Job Object (`SPLITCH_CMD_SANDBOX=required`).
 - **Supply chain & privacy:** Pinned SHA-256 digests in installers, traversal-safe archive extraction, zero telemetry. Details: [Security & Troubleshooting](docs/wiki/Security-and-Troubleshooting.md).
 
 ---
