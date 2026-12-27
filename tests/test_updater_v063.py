@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import stat
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -24,7 +25,7 @@ from backend.shared.runtime_manifest import (
     detect_managed_runtimes,
     is_semver_older,
 )
-from backend.shared.updater import _touch_tray_restart_stamp
+from backend.shared.updater import _touch_tray_restart_stamp, check_update, perform_update
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -254,3 +255,191 @@ def test_macos_launchctl_service_labels_present_in_updater() -> None:
     ):
         assert label in updater_src
     assert os.environ.get("PYTEST_CURRENT_TEST")
+
+
+def _run_git(cwd: Path, *args: str) -> str:
+    proc = subprocess.run(
+        ["git", *args],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return proc.stdout.strip()
+
+
+def _create_single_branch_shallow_clone(tmp_path: Path) -> tuple[Path, Path, str, str]:
+    """Create a bare origin with main + dev (1 commit ahead) and a shallow single-branch main clone."""
+    origin = tmp_path / "origin.git"
+    seed = tmp_path / "seed"
+    clone = tmp_path / "app"
+
+    subprocess.run(["git", "init", "--bare", str(origin)], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(origin), "symbolic-ref", "HEAD", "refs/heads/main"], check=True, capture_output=True)
+
+    subprocess.run(["git", "init", "-b", "main", str(seed)], check=True, capture_output=True)
+    _run_git(seed, "config", "user.email", "verifier@example.com")
+    _run_git(seed, "config", "user.name", "Verifier")
+    (seed / "README.md").write_text("main commit\n", encoding="utf-8")
+    _run_git(seed, "add", "README.md")
+    _run_git(seed, "commit", "-m", "initial main commit")
+    _run_git(seed, "remote", "add", "origin", origin.as_uri())
+    _run_git(seed, "push", "-u", "origin", "main")
+
+    _run_git(seed, "checkout", "-b", "dev")
+    (seed / "DEV.md").write_text("dev commit\n", encoding="utf-8")
+    _run_git(seed, "add", "DEV.md")
+    _run_git(seed, "commit", "-m", "dev ahead commit")
+    _run_git(seed, "push", "-u", "origin", "dev")
+
+    dev_full_sha = _run_git(seed, "rev-parse", "dev")
+    dev_short_sha = _run_git(seed, "rev-parse", "--short", "dev")
+
+    subprocess.run(
+        ["git", "clone", "--depth", "1", "--branch", "main", origin.as_uri(), str(clone)],
+        check=True,
+        capture_output=True,
+    )
+    _run_git(clone, "config", "user.email", "verifier@example.com")
+    _run_git(clone, "config", "user.name", "Verifier")
+
+    return clone, origin, dev_full_sha, dev_short_sha
+
+
+def test_single_branch_shallow_clone_check_and_perform_update_to_dev(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data_root = tmp_path / "data_root"
+    monkeypatch.setenv("SPLITCH_DATA_ROOT", str(data_root))
+
+    clone, _origin, dev_full_sha, dev_short_sha = _create_single_branch_shallow_clone(tmp_path)
+
+    # Confirm the clone starts as a single-branch clone tracking only main
+    fetch_spec = _run_git(clone, "config", "--get", "remote.origin.fetch")
+    assert "refs/heads/main" in fetch_spec
+    assert "refs/heads/*" not in fetch_spec
+    dev_ref_before = subprocess.run(
+        ["git", "show-ref", "--verify", "refs/remotes/origin/dev"],
+        cwd=clone,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert dev_ref_before.returncode != 0
+
+    status = check_update(app_dir=clone, branch="dev", fetch_remote=True)
+    assert status.error is None
+    assert status.branch == "dev"
+    assert status.update_available is True
+    assert status.behind_count == 1
+    assert status.remote_sha == dev_short_sha
+
+    # Explicit refspec fetch must have materialized refs/remotes/origin/dev
+    dev_ref_after = _run_git(clone, "rev-parse", "refs/remotes/origin/dev")
+    assert dev_ref_after == dev_full_sha
+
+    res = perform_update(
+        app_dir=clone,
+        branch="dev",
+        restart_services=False,
+        sync_deps=False,
+    )
+    assert res.ok is True
+    assert res.updated is True
+    assert res.error is None
+    assert _run_git(clone, "rev-parse", "HEAD") == dev_full_sha
+
+
+@pytest.mark.parametrize(
+    "bad_branch",
+    [
+        "--upload-pack=sh",
+        "-b",
+        " -b",
+        "   ",
+        "main..dev",
+        "dev branch",
+        "dev\tbranch",
+        "dev\nbranch",
+    ],
+)
+def test_check_update_rejects_invalid_branch_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad_branch: str
+) -> None:
+    data_root = tmp_path / "data_root"
+    monkeypatch.setenv("SPLITCH_DATA_ROOT", str(data_root))
+
+    clone, _origin, _dev_full_sha, _dev_short_sha = _create_single_branch_shallow_clone(tmp_path)
+
+    status = check_update(app_dir=clone, branch=bad_branch, fetch_remote=True)
+    assert status.error is not None and status.error.strip() != ""
+    assert status.update_available is False
+
+
+def test_check_update_detached_head_falls_back_to_main(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data_root = tmp_path / "data_root"
+    monkeypatch.setenv("SPLITCH_DATA_ROOT", str(data_root))
+
+    clone, _origin, _dev_full_sha, _dev_short_sha = _create_single_branch_shallow_clone(tmp_path)
+    seed = tmp_path / "seed"
+
+    # Advance origin/main by 1 commit
+    _run_git(seed, "checkout", "main")
+    (seed / "MAIN2.md").write_text("main commit 2\n", encoding="utf-8")
+    _run_git(seed, "add", "MAIN2.md")
+    _run_git(seed, "commit", "-m", "second main commit")
+    _run_git(seed, "push", "origin", "main")
+    main2_short = _run_git(seed, "rev-parse", "--short", "main")
+
+    # Put clone into detached HEAD (rev-parse --abbrev-ref HEAD == "HEAD")
+    _run_git(clone, "checkout", "--detach", "HEAD")
+    assert _run_git(clone, "rev-parse", "--abbrev-ref", "HEAD") == "HEAD"
+
+    status = check_update(app_dir=clone, branch=None, fetch_remote=True)
+    assert status.error is None
+    assert status.branch == "main"
+    assert status.update_available is True
+    assert status.behind_count == 1
+    assert status.remote_sha == main2_short
+
+
+def test_single_branch_shallow_clone_existing_ref_advances(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data_root = tmp_path / "data_root"
+    monkeypatch.setenv("SPLITCH_DATA_ROOT", str(data_root))
+
+    clone, _origin, _dev_full_sha, _dev_short_sha = _create_single_branch_shallow_clone(tmp_path)
+    seed = tmp_path / "seed"
+
+    # First check materializes refs/remotes/origin/dev
+    first = check_update(app_dir=clone, branch="dev", fetch_remote=True)
+    assert first.error is None
+    assert first.behind_count == 1
+
+    # Advance origin/dev again while refs/remotes/origin/dev already exists in shallow clone
+    _run_git(seed, "checkout", "dev")
+    (seed / "DEV2.md").write_text("dev commit 2\n", encoding="utf-8")
+    _run_git(seed, "add", "DEV2.md")
+    _run_git(seed, "commit", "-m", "second dev commit")
+    _run_git(seed, "push", "origin", "dev")
+    dev2_full = _run_git(seed, "rev-parse", "dev")
+    dev2_short = _run_git(seed, "rev-parse", "--short", "dev")
+
+    second = check_update(app_dir=clone, branch="dev", fetch_remote=True)
+    assert second.error is None
+    assert second.update_available is True
+    assert second.behind_count == 2
+    assert second.remote_sha == dev2_short
+
+    res = perform_update(
+        app_dir=clone,
+        branch="dev",
+        restart_services=False,
+        sync_deps=False,
+    )
+    assert res.ok is True
+    assert res.updated is True
+    assert _run_git(clone, "rev-parse", "HEAD") == dev2_full

@@ -652,7 +652,7 @@ def test_is_standalone_runtime_cmdline_does_not_match_update_subcommand() -> Non
     )
     assert (
         _is_standalone_runtime_cmdline(
-            ["pythonw", "-m", "backend.cli", "tray", "--url", "https://10.10.20.137:8080"]
+            ["pythonw", "-m", "backend.cli", "tray", "--url", "https://198.51.100.10:8080"]
         )
         is False
     )

@@ -3,6 +3,13 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.83.4] - 2026-12-27
+
+### Single-Branch Git Fetch & Cluster Update Reliability Fix
+- **UPD-1 — Explicit Refspec Fetch & Branch Name Validation (`backend/shared/updater.py`, `tests/test_updater_v063.py`):**
+  - Updated `check_update()` to fetch with an explicit refspec (`git fetch --quiet -- <remote> +refs/heads/<branch>:refs/remotes/<remote>/<branch>`) so single-branch / `--depth 1` clones created by `install.sh` and `install.ps1` always materialize `refs/remotes/origin/<branch>` instead of failing with `Remote ref 'origin/<branch>' not found (run with fetch enabled)` during **Update All Nodes**.
+  - Added fail-closed branch name validation (rejecting leading `-`, `..`, whitespace, or empty branch names) and detached `HEAD` fallback to `main`, verified by `tests/test_updater_v063.py`.
+
 ## [0.83.3] - 2026-12-27
 
 ### Compact Cross-OS Tray Tooltip

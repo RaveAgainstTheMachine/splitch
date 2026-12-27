@@ -1072,7 +1072,9 @@ def check_update(
         return status
 
     _, cur_branch, _ = _run([git_bin, "rev-parse", "--abbrev-ref", "HEAD"], cwd=resolved)
-    target_branch = branch or str(meta.get("branch") or "") or cur_branch or "main"
+    target_branch = (branch or str(meta.get("branch") or "") or cur_branch or "main").strip()
+    if target_branch == "HEAD":
+        target_branch = "main"
     _, local_sha, _ = _run([git_bin, "rev-parse", "--short", "HEAD"], cwd=resolved)
     dirty_lines = _dirty_entries(resolved, git_bin)
     is_managed = str(meta.get("mode") or "") == "managed"
@@ -1084,14 +1086,24 @@ def check_update(
     status.local_sha = local_sha
     status.dirty = bool(dirty_lines)
 
+    if (
+        not target_branch
+        or target_branch.startswith("-")
+        or ".." in target_branch
+        or any(c.isspace() for c in target_branch)
+    ):
+        status.error = f"Invalid git branch name: {target_branch!r}"
+        return status
+
     remote_name, rem_err = _resolve_update_remote(resolved, git_bin, meta)
     if not remote_name:
         status.error = rem_err or "No 'origin' git remote configured"
         return status
 
     if fetch_remote:
+        refspec = f"+refs/heads/{target_branch}:refs/remotes/{remote_name}/{target_branch}"
         rc_fetch, _, err_fetch = _run(
-            [git_bin, "fetch", "--quiet", remote_name, target_branch],
+            [git_bin, "fetch", "--quiet", "--", remote_name, refspec],
             cwd=resolved,
             timeout=15.0,
         )
