@@ -443,3 +443,114 @@ def test_single_branch_shallow_clone_existing_ref_advances(
     assert res.ok is True
     assert res.updated is True
     assert _run_git(clone, "rev-parse", "HEAD") == dev2_full
+
+
+def test_build_win_task_restart_script_valid_tasks() -> None:
+    from backend.shared.updater import _build_win_task_restart_script
+
+    script = _build_win_task_restart_script(["SplitchAgent", "SplitchRouter"])
+    assert "Start-Sleep -Milliseconds 600" in script
+
+    sleep_pos = script.index("Start-Sleep -Milliseconds 600")
+    stop_agent_pos = script.index("Stop-ScheduledTask -TaskName 'SplitchAgent'")
+    stop_router_pos = script.index("Stop-ScheduledTask -TaskName 'SplitchRouter'")
+    assert sleep_pos < stop_agent_pos
+    assert sleep_pos < stop_router_pos
+
+    assert "backend.cli agent" in script
+    assert "backend.cli router" in script
+    assert "ProcessId -ne $PID" in script
+
+    for task in ("SplitchAgent", "SplitchRouter"):
+        start_match = re.search(
+            rf"(?:schtasks\s+/Run\s+/TN\s+'{task}'|Start-ScheduledTask\b[^\n]*{task})",
+            script,
+            flags=re.IGNORECASE,
+        )
+        assert start_match is not None, f"Missing start command for {task}"
+        stop_pos = script.index(f"Stop-ScheduledTask -TaskName '{task}'")
+        assert stop_pos < start_match.start(), f"{task} started before being stopped"
+
+    llama_script = _build_win_task_restart_script(["SplitchLlama"], delay_ms=1500)
+    assert "Start-Sleep -Milliseconds 1500" in llama_script
+    assert "Stop-ScheduledTask -TaskName 'SplitchLlama'" in llama_script
+    assert re.search(
+        r"(?:schtasks\s+/Run\s+/TN\s+'SplitchLlama'|Start-ScheduledTask\b[^\n]*SplitchLlama)",
+        llama_script,
+        flags=re.IGNORECASE,
+    )
+
+
+def test_build_win_task_restart_script_rejects_unknown_and_injection() -> None:
+    from backend.shared.updater import _build_win_task_restart_script
+
+    assert _build_win_task_restart_script([]) == ""
+    assert (
+        _build_win_task_restart_script(
+            [
+                "EvilTask",
+                "SplitchAgent; calc.exe",
+                "SplitchRouter' & whoami",
+                "../SplitchAgent",
+            ]
+        )
+        == ""
+    )
+
+    mixed = _build_win_task_restart_script(
+        ["BadTask; Remove-Item C:\\", "SplitchAgent", "NotATask"]
+    )
+    assert mixed != ""
+    assert "Stop-ScheduledTask -TaskName 'SplitchAgent'" in mixed
+    assert "BadTask" not in mixed
+    assert "Remove-Item" not in mixed
+    assert "NotATask" not in mixed
+
+
+def test_utf8_bom_install_meta_immunity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    from backend.shared.cluster_join import resolve_router_public_key
+    from backend.shared.updater import read_install_meta
+
+    monkeypatch.setenv("SPLITCH_DATA_ROOT", str(tmp_path))
+    monkeypatch.delenv("SPLITCH_ROUTER_PUBLIC_KEY", raising=False)
+
+    payload = json.dumps(
+        {
+            "branch": "dev",
+            "router_public_key": "ed25519_test_key_bom_12345",
+        }
+    ).encode("utf-8")
+    (tmp_path / "install_meta.json").write_bytes(b"\xef\xbb\xbf" + payload)
+
+    meta = read_install_meta()
+    assert meta.get("branch") == "dev"
+    assert meta.get("router_public_key") == "ed25519_test_key_bom_12345"
+
+    assert resolve_router_public_key(data_root=tmp_path) == "ed25519_test_key_bom_12345"
+    assert resolve_router_public_key() == "ed25519_test_key_bom_12345"
+
+
+def test_install_ps1_splitch_agent_task_persistence_settings() -> None:
+    install_ps1 = (REPO_ROOT / "install.ps1").read_text(encoding="utf-8")
+    normalized = re.sub(r"`\r?\n\s*", " ", install_ps1)
+
+    assert "SplitchAgent" in normalized
+    assert "New-ScheduledTaskSettingsSet" in normalized
+    assert "Register-ScheduledTask" in normalized
+    assert re.search(r"New-ScheduledTaskSettingsSet\b[^\n]*-Hidden\b", normalized)
+    assert re.search(
+        r"New-ScheduledTaskSettingsSet\b[^\n]*-DontStopIfGoingOnBatteries\b",
+        normalized,
+    )
+    assert re.search(
+        r"New-ScheduledTaskSettingsSet\b[^\n]*-RestartCount\s+3\b",
+        normalized,
+    )
+    assert re.search(
+        r"New-ScheduledTaskSettingsSet\b[^\n]*-ExecutionTimeLimit\s+\(New-TimeSpan\s+-Seconds\s+0\)",
+        normalized,
+    )

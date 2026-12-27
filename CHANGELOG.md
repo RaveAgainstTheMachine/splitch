@@ -3,6 +3,16 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.83.5] - 2026-12-27
+
+### Windows Cluster Self-Restart, UTF-8 BOM Immunity & Unlimited Task Runtime
+- **WIN-3 — Detached Windows Scheduled Task Restart on Update (`backend/shared/updater.py`, `tests/test_updater_v063.py`):**
+  - Added a `win32` branch (`_restart_win_scheduled_tasks` + `_build_win_task_restart_script`) in `_restart_active_services()` so Windows nodes running `SplitchAgent` / `SplitchRouter` under Task Scheduler cleanly self-restart via a detached hidden PowerShell helper after **Update All Nodes** (fixing post-update version mismatch where the old `pythonw.exe` stayed alive) and case-insensitively deduplicated router restart checks.
+- **WIN-4 — PowerShell 5.1 UTF-8 BOM Immunity (`backend/shared/updater.py`, `backend/shared/cluster_join.py`, `backend/agent/main.py`, `backend/shared/breadcrumb.py`, `tests/test_updater_v063.py`):**
+  - Switched `install_meta.json`, `desktop.json`, `agent_launch.json`, and breadcrumb JSON readers to `encoding="utf-8-sig"` so files written by PowerShell 5.1 `Set-Content -Encoding UTF8` (UTF-8 BOM) never silently wipe `router_public_key` or `branch`.
+- **WIN-5 — Unlimited Runtime & Crash-Restart Task Policy in `install.ps1` (`install.ps1`, `tests/test_updater_v063.py`):**
+  - Upgraded `install.ps1` `SplitchAgent` task registration to use `Register-ScheduledTask` with `New-ScheduledTaskSettingsSet -Hidden -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit (New-TimeSpan -Seconds 0) -StartWhenAvailable` (preventing Windows' default 72-hour task kill).
+
 ## [0.83.4] - 2026-12-27
 
 ### Single-Branch Git Fetch & Cluster Update Reliability Fix

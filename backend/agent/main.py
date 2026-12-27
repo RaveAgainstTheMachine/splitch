@@ -305,7 +305,7 @@ def _default_storage_path() -> str:
     meta_file = default_data_root() / "install_meta.json"
     if meta_file.is_file():
         with contextlib.suppress(OSError, ValueError):
-            meta = json.loads(meta_file.read_text(encoding="utf-8"))
+            meta = json.loads(meta_file.read_text(encoding="utf-8-sig"))
             if isinstance(meta, dict) and str(meta.get("storage_path") or "").strip():
                 return str(meta["storage_path"]).strip()
     return str(default_data_root() / "models")

@@ -34,7 +34,7 @@ def resolve_router_public_key(data_root: Path | None = None) -> str:
     meta_file = root / "install_meta.json"
     if meta_file.is_file():
         with contextlib.suppress(OSError, ValueError, TypeError):
-            raw = json.loads(meta_file.read_text(encoding="utf-8"))
+            raw = json.loads(meta_file.read_text(encoding="utf-8-sig"))
             if isinstance(raw, dict):
                 val = str(raw.get("router_public_key") or "").strip()
                 if val:

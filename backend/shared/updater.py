@@ -115,7 +115,7 @@ def read_install_meta() -> dict:
     if not p.exists():
         return {}
     try:
-        data = json.loads(p.read_text(encoding="utf-8"))
+        data = json.loads(p.read_text(encoding="utf-8-sig"))
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
@@ -1337,7 +1337,7 @@ def reconcile_os_services(data_root: Path | None = None) -> list[str]:
     meta_file = root / "install_meta.json"
     if meta_file.is_file():
         with contextlib.suppress(OSError, ValueError):
-            loaded = json.loads(meta_file.read_text(encoding="utf-8"))
+            loaded = json.loads(meta_file.read_text(encoding="utf-8-sig"))
             if isinstance(loaded, dict):
                 meta = loaded
 
@@ -1351,7 +1351,7 @@ def reconcile_os_services(data_root: Path | None = None) -> list[str]:
         desk_file = root / "desktop.json"
         if desk_file.is_file():
             with contextlib.suppress(OSError, ValueError):
-                desk = json.loads(desk_file.read_text(encoding="utf-8"))
+                desk = json.loads(desk_file.read_text(encoding="utf-8-sig"))
                 if isinstance(desk, dict):
                     cur_url = str(desk.get("router_url") or "")
                     if desk.get("mode") != "remote" or "127.0.0.1" in cur_url or "localhost" in cur_url:
@@ -1363,7 +1363,7 @@ def reconcile_os_services(data_root: Path | None = None) -> list[str]:
         launch_file = root / "agent_launch.json"
         if launch_file.is_file():
             with contextlib.suppress(OSError, ValueError):
-                ldata = json.loads(launch_file.read_text(encoding="utf-8"))
+                ldata = json.loads(launch_file.read_text(encoding="utf-8-sig"))
                 if isinstance(ldata, dict) and isinstance(ldata.get("argv"), list):
                     argv = [str(x) for x in ldata["argv"]]
                     dirty = False
@@ -1417,6 +1417,66 @@ def reconcile_os_services(data_root: Path | None = None) -> list[str]:
                     changes.append("Patched splitch-llama.service (LLAMA_CACHE)")
 
     return changes
+
+
+_WIN_ALLOWED_TASKS: dict[str, str] = {
+    "SplitchAgent": "*backend.cli agent*",
+    "SplitchRouter": "*backend.cli router*",
+    "SplitchLlama": "*llama-server*",
+}
+
+
+def _build_win_task_restart_script(task_names: list[str], *, delay_ms: int = 600) -> str:
+    """Build a detached PowerShell snippet to stop/restart allowed Windows Scheduled Tasks."""
+    valid = list(dict.fromkeys(t for t in task_names if t in _WIN_ALLOWED_TASKS))
+    if not valid:
+        return ""
+    clamped_delay = max(0, min(int(delay_ms), 30_000))
+    lines = [
+        "$ErrorActionPreference = 'SilentlyContinue'",
+        f"Start-Sleep -Milliseconds {clamped_delay}",
+    ]
+    for task in valid:
+        pattern = _WIN_ALLOWED_TASKS[task]
+        lines.append(f"Stop-ScheduledTask -TaskName '{task}' -ErrorAction SilentlyContinue")
+        lines.append(
+            f"Get-CimInstance Win32_Process | "
+            f"Where-Object {{ $_.ProcessId -ne $PID -and $_.CommandLine -like '{pattern}' }} | "
+            f"ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}"
+        )
+    lines.append("Start-Sleep -Milliseconds 1000")
+    for task in valid:
+        lines.append(f"schtasks /Run /TN '{task}' | Out-Null")
+    return "; ".join(lines)
+
+
+def _restart_win_scheduled_tasks() -> list[str]:
+    """Query existing Windows Splitch Scheduled Tasks and launch a detached hidden restarter."""
+    if sys.platform != "win32" or os.getenv("PYTEST_CURRENT_TEST"):
+        return []
+    ps_bin = shutil.which("powershell") or shutil.which("pwsh")
+    if not ps_bin:
+        return []
+    present: list[str] = []
+    for task in ("SplitchAgent", "SplitchRouter"):
+        rc, _, _ = _run(["schtasks", "/Query", "/TN", task], timeout=5.0)
+        if rc == 0:
+            present.append(task)
+    if not present:
+        return []
+    script = _build_win_task_restart_script(present, delay_ms=600)
+    if not script:
+        return []
+    try:
+        popen_hidden(
+            [ps_bin, "-NoProfile", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-Command", script],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL,
+        )
+    except OSError:
+        return []
+    return present
 
 
 def _restart_active_services() -> list[str]:
@@ -1479,11 +1539,16 @@ def _restart_active_services() -> list[str]:
                         agent_restarted = True
                     elif label.endswith(".tray"):
                         tray_restarted = True
+    elif sys.platform == "win32":
+        for win_task in _restart_win_scheduled_tasks():
+            restarted.append(win_task)
+            if win_task == "SplitchAgent":
+                agent_restarted = True
 
     if not agent_restarted and _restart_detached_agent():
         restarted.append("splitch-agent")
 
-    if not any("router" in r for r in restarted) and _restart_detached_process(
+    if not any("router" in r.lower() for r in restarted) and _restart_detached_process(
         default_data_root() / "router.pid",
         default_data_root() / "router_launch.json",
     ):

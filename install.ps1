@@ -1225,10 +1225,21 @@ if ($Join) {
     if ($InstallService) {
         try {
             $TaskName = "SplitchAgent"
-            $TaskCmd = "`"$AgentExe`" " + ($BaseAgentArgs -join " ")
-            $null = schtasks /Create /TN $TaskName /TR $TaskCmd /SC ONLOGON /F 2>&1
-            if ($LASTEXITCODE -eq 0) {
-                Write-Ok "Registered headless Windows logon Scheduled Task '$TaskName' for splitch-agent persistence"
+            $TaskArgs = ($BaseAgentArgs -join " ")
+            $TaskRegistered = $false
+            try {
+                $Action = New-ScheduledTaskAction -Execute $AgentExe -Argument $TaskArgs -WorkingDirectory $AppDir
+                $Trigger = New-ScheduledTaskTrigger -AtLogOn
+                $Settings = New-ScheduledTaskSettingsSet -Hidden -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit (New-TimeSpan -Seconds 0) -StartWhenAvailable
+                Register-ScheduledTask -TaskName $TaskName -Action $Action -Trigger $Trigger -Settings $Settings -Force | Out-Null
+                $TaskRegistered = $true
+            } catch {
+                $TaskCmd = "`"$AgentExe`" $TaskArgs"
+                $null = schtasks /Create /TN $TaskName /TR $TaskCmd /SC ONLOGON /F 2>&1
+                if ($LASTEXITCODE -eq 0) { $TaskRegistered = $true }
+            }
+            if ($TaskRegistered) {
+                Write-Ok "Registered headless Windows logon Scheduled Task '$TaskName' for splitch-agent persistence (ONLOGON + RestartCount=3 + unlimited runtime)"
             } else {
                 # Non-admin fallback: user-level Startup folder shortcut (zero elevation required)
                 $StartupDir = [Environment]::GetFolderPath("Startup")

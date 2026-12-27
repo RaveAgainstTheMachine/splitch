@@ -61,7 +61,7 @@ def _read_json_dict(path: Path) -> dict[str, Any]:
     if not path.is_file():
         return {}
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw = json.loads(path.read_text(encoding="utf-8-sig"))
         return raw if isinstance(raw, dict) else {}
     except (OSError, ValueError):
         return {}
