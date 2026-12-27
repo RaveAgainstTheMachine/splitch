@@ -897,69 +897,69 @@ def test_r1_6_kv_import_fails_closed_on_missing_or_invalid_headers(
 
     try:
         _set_snap()
-        with TestClient(agent_main.app) as client:
-            # Missing sha256 -> HTTP 400
+        client = TestClient(agent_main.app)
+        # Missing sha256 -> HTTP 400
+        h = _base_headers()
+        h.pop("X-Splitch-KV-Sha256")
+        r = client.post("/kv/import", content=payload, headers=h)
+        assert r.status_code == 400, r.text
+
+        # Malformed sha256 -> HTTP 400
+        for bad_sha in ("not-hex", "a" * 32, "g" * 64):
             h = _base_headers()
-            h.pop("X-Splitch-KV-Sha256")
+            h["X-Splitch-KV-Sha256"] = bad_sha
             r = client.post("/kv/import", content=payload, headers=h)
-            assert r.status_code == 400, r.text
+            assert r.status_code == 400, f"bad_sha={bad_sha}: {r.status_code} {r.text}"
 
-            # Malformed sha256 -> HTTP 400
-            for bad_sha in ("not-hex", "a" * 32, "g" * 64):
-                h = _base_headers()
-                h["X-Splitch-KV-Sha256"] = bad_sha
-                r = client.post("/kv/import", content=payload, headers=h)
-                assert r.status_code == 400, f"bad_sha={bad_sha}: {r.status_code} {r.text}"
+        # Mismatched valid-length sha256 -> HTTP 400
+        h = _base_headers()
+        h["X-Splitch-KV-Sha256"] = "0" * 64
+        r = client.post("/kv/import", content=payload, headers=h)
+        assert r.status_code == 400, r.text
 
-            # Mismatched valid-length sha256 -> HTTP 400
+        # Missing model -> HTTP 400
+        h = _base_headers()
+        h.pop("X-Splitch-KV-Model")
+        r = client.post("/kv/import", content=payload, headers=h)
+        assert r.status_code == 400, r.text
+
+        # Missing source build -> ok=False or HTTP 400
+        h = _base_headers()
+        h.pop("X-Splitch-KV-Build")
+        r = client.post("/kv/import", content=payload, headers=h)
+        assert r.status_code == 400 or (r.status_code == 200 and r.json()["ok"] is False), r.text
+
+        # Missing source context (absent and 0) -> ok=False or HTTP 400
+        for ctx_val in (None, "0"):
             h = _base_headers()
-            h["X-Splitch-KV-Sha256"] = "0" * 64
+            if ctx_val is None:
+                h.pop("X-Splitch-KV-Context")
+            else:
+                h["X-Splitch-KV-Context"] = ctx_val
             r = client.post("/kv/import", content=payload, headers=h)
-            assert r.status_code == 400, r.text
+            assert (
+                r.status_code == 400 or (r.status_code == 200 and r.json()["ok"] is False)
+            ), f"ctx_val={ctx_val}: {r.status_code} {r.text}"
 
-            # Missing model -> HTTP 400
-            h = _base_headers()
-            h.pop("X-Splitch-KV-Model")
-            r = client.post("/kv/import", content=payload, headers=h)
-            assert r.status_code == 400, r.text
+        # Missing local engine_build -> ok=False or HTTP 400
+        _set_snap(build="", ctx=32768)
+        r = client.post("/kv/import", content=payload, headers=_base_headers())
+        assert r.status_code == 400 or (r.status_code == 200 and r.json()["ok"] is False), r.text
 
-            # Missing source build -> ok=False or HTTP 400
-            h = _base_headers()
-            h.pop("X-Splitch-KV-Build")
-            r = client.post("/kv/import", content=payload, headers=h)
-            assert r.status_code == 400 or (r.status_code == 200 and r.json()["ok"] is False), r.text
+        # Missing local context_length -> ok=False or HTTP 400
+        _set_snap(build="b13581", ctx=0)
+        r = client.post("/kv/import", content=payload, headers=_base_headers())
+        assert r.status_code == 400 or (r.status_code == 200 and r.json()["ok"] is False), r.text
 
-            # Missing source context (absent and 0) -> ok=False or HTTP 400
-            for ctx_val in (None, "0"):
-                h = _base_headers()
-                if ctx_val is None:
-                    h.pop("X-Splitch-KV-Context")
-                else:
-                    h["X-Splitch-KV-Context"] = ctx_val
-                r = client.post("/kv/import", content=payload, headers=h)
-                assert (
-                    r.status_code == 400 or (r.status_code == 200 and r.json()["ok"] is False)
-                ), f"ctx_val={ctx_val}: {r.status_code} {r.text}"
+        # Ensure no partial KV file was persisted during any failed check
+        assert not (tmp_path / ".splitch_kv_cache" / "conv_r1_test.kv").exists()
 
-            # Missing local engine_build -> ok=False or HTTP 400
-            _set_snap(build="", ctx=32768)
-            r = client.post("/kv/import", content=payload, headers=_base_headers())
-            assert r.status_code == 400 or (r.status_code == 200 and r.json()["ok"] is False), r.text
-
-            # Missing local context_length -> ok=False or HTTP 400
-            _set_snap(build="b13581", ctx=0)
-            r = client.post("/kv/import", content=payload, headers=_base_headers())
-            assert r.status_code == 400 or (r.status_code == 200 and r.json()["ok"] is False), r.text
-
-            # Ensure no partial KV file was persisted during any failed check
-            assert not (tmp_path / ".splitch_kv_cache" / "conv_r1_test.kv").exists()
-
-            # Valid matching import succeeds
-            _set_snap(build="b13581", ctx=32768)
-            r_ok = client.post("/kv/import", content=payload, headers=_base_headers())
-            assert r_ok.status_code == 200, r_ok.text
-            assert r_ok.json()["ok"] is True
-            assert (tmp_path / ".splitch_kv_cache" / "conv_r1_test.kv").read_bytes() == payload
+        # Valid matching import succeeds
+        _set_snap(build="b13581", ctx=32768)
+        r_ok = client.post("/kv/import", content=payload, headers=_base_headers())
+        assert r_ok.status_code == 200, r_ok.text
+        assert r_ok.json()["ok"] is True
+        assert (tmp_path / ".splitch_kv_cache" / "conv_r1_test.kv").read_bytes() == payload
     finally:
         agent_main.state.snapshot = orig_snap
 
