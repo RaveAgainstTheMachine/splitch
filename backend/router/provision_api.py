@@ -421,6 +421,8 @@ def build_provision_router(
             "  printf 'SPLITCH=1\\n'; else printf 'SPLITCH=0\\n'; fi"
         )
         proc: asyncio.subprocess.Process | None = None
+        from backend.shared.subproc import win_async_subprocess_kwargs
+
         try:
             proc = await asyncio.create_subprocess_exec(
                 "ssh",
@@ -437,6 +439,7 @@ def build_provision_router(
                 probe_script,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
+                **win_async_subprocess_kwargs(),
             )
             stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=12.0)
         except TimeoutError:
@@ -536,6 +539,8 @@ def build_provision_router(
             )
             proc: asyncio.subprocess.Process | None = None
             before_nodes = set(cluster.nodes.keys())
+            from backend.shared.subproc import win_async_subprocess_kwargs
+
             try:
                 proc = await asyncio.create_subprocess_exec(
                     "ssh",
@@ -552,6 +557,7 @@ def build_provision_router(
                     remote_cmd,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.STDOUT,
+                    **win_async_subprocess_kwargs(),
                 )
                 assert proc.stdout is not None
                 deadline = time.monotonic() + 420.0

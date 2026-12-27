@@ -3,6 +3,14 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.83.6] - 2026-12-27
+
+### Zero Flashing PowerShell / Console Windows on Windows Async Subprocesses
+- **WIN-6 — Enforce `CREATE_NO_WINDOW` on All Cross-Platform Async Subprocesses & Cache Async Windows CIM Probe (`backend/shared/gpu_probe.py`, `backend/shared/mcp_stdio.py`, `backend/agent/main.py`, `backend/agent/tools.py`, `backend/agent/media_routes.py`, `backend/agent/jeveration_routes.py`, `backend/router/mcp_api.py`, `backend/router/provision_api.py`, `tests/test_windows_hardening.py`):**
+  - Added `**win_async_subprocess_kwargs()` (`CREATE_NO_WINDOW`) to `gpu_probe._run_async()` (eliminating the blank PowerShell window flashed during Windows iGPU telemetry polling) and every other cross-platform `asyncio.create_subprocess_exec` / `create_subprocess_shell` call across `backend/`.
+  - Shared the 30s `_WIN_CIM_CACHE` with `_collect_windows_cim_async()` so Windows iGPU hosts don't spawn PowerShell on every 5s telemetry tick.
+  - Added an AST regression gate (`test_all_async_subprocesses_pass_win_async_subprocess_kwargs`) in `tests/test_windows_hardening.py`.
+
 ## [0.83.5] - 2026-12-27
 
 ### Windows Cluster Self-Restart, UTF-8 BOM Immunity & Unlimited Task Runtime

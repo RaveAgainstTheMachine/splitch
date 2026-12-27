@@ -222,6 +222,7 @@ def build_jeveration_agent_router(main_getter: Callable[[], Any]) -> APIRouter:
                     "uvicorn",
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
+                    **win_async_subprocess_kwargs(),
                 )
                 _, err = await asyncio.wait_for(proc.communicate(), timeout=900.0)
                 if proc.returncode != 0:
@@ -338,6 +339,8 @@ def build_jeveration_agent_router(main_getter: Callable[[], Any]) -> APIRouter:
         st.jev_port = req.port
         st.jev_last_error = None
         log_path = wdir / "jeveration-worker.log"
+        from backend.shared.subproc import win_async_subprocess_kwargs
+
         try:
             with log_path.open("wb") as log_fh:
                 proc = await asyncio.create_subprocess_exec(
@@ -345,6 +348,7 @@ def build_jeveration_agent_router(main_getter: Callable[[], Any]) -> APIRouter:
                     env=env,
                     stdout=log_fh,
                     stderr=asyncio.subprocess.STDOUT,
+                    **win_async_subprocess_kwargs(),
                 )
             st.jev_proc = proc
         except OSError as exc:

@@ -1034,12 +1034,15 @@ async def _refresh_engine_model_index(expected_stem: str | None = None) -> None:
         if not restarted:
             return
     else:
+        from backend.shared.subproc import win_async_subprocess_kwargs
+
         try:
             logger.info("Refreshing llama-server model index via: %s", " ".join(cmd))
             proc = await asyncio.create_subprocess_exec(
                 *cmd,
                 stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.DEVNULL,
+                **win_async_subprocess_kwargs(),
             )
             await asyncio.wait_for(proc.wait(), timeout=15.0)
         except (OSError, TimeoutError) as exc:

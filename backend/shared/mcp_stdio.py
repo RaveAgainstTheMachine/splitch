@@ -105,6 +105,8 @@ async def run_stdio_mcp_call(
     if not command:
         return "MCP server missing command"
     proc: asyncio.subprocess.Process | None = None
+    from backend.shared.subproc import win_async_subprocess_kwargs
+
     try:
         proc = await asyncio.create_subprocess_exec(
             command,
@@ -115,6 +117,7 @@ async def run_stdio_mcp_call(
             env=env,
             cwd=str(cwd) if cwd is not None else None,
             limit=4 * 1024 * 1024,
+            **win_async_subprocess_kwargs(),
         )
         assert proc.stdin is not None and proc.stdout is not None
 
@@ -168,6 +171,8 @@ async def run_stdio_mcp_list_tools(
     if not command:
         return []
     proc: asyncio.subprocess.Process | None = None
+    from backend.shared.subproc import win_async_subprocess_kwargs
+
     try:
         proc = await asyncio.create_subprocess_exec(
             command,
@@ -178,6 +183,7 @@ async def run_stdio_mcp_list_tools(
             env=env,
             cwd=str(cwd) if cwd is not None else None,
             limit=4 * 1024 * 1024,
+            **win_async_subprocess_kwargs(),
         )
         assert proc.stdin is not None and proc.stdout is not None
 

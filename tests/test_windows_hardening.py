@@ -520,3 +520,48 @@ def test_install_sh_declined_consent_creates_no_files(tmp_path: Path) -> None:
         f"Declined install must leave {app_dir} empty; rc={proc.returncode}, "
         f"stdout={proc.stdout!r}, stderr={proc.stderr!r}"
     )
+
+
+def test_all_async_subprocesses_pass_win_async_subprocess_kwargs() -> None:
+    """Every cross-platform asyncio.create_subprocess_{exec,shell} in backend/ must unpack win_async_subprocess_kwargs()."""
+    posix_only_commands = {"systemctl", "launchctl"}
+    posix_only_files = {"mlx_routes.py"}
+    offenders: list[str] = []
+
+    for py_file in sorted(BACKEND_DIR.rglob("*.py")):
+        if py_file.name in posix_only_files:
+            continue
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            if not (
+                isinstance(func, ast.Attribute)
+                and func.attr in ("create_subprocess_exec", "create_subprocess_shell")
+            ):
+                continue
+            if (
+                node.args
+                and isinstance(node.args[0], ast.Constant)
+                and isinstance(node.args[0].value, str)
+                and node.args[0].value in posix_only_commands
+            ):
+                continue
+            has_win_kwargs = any(
+                kw.arg is None
+                and isinstance(kw.value, ast.Call)
+                and (
+                    (isinstance(kw.value.func, ast.Name) and kw.value.func.id == "win_async_subprocess_kwargs")
+                    or (isinstance(kw.value.func, ast.Attribute) and kw.value.func.attr == "win_async_subprocess_kwargs")
+                )
+                for kw in node.keywords
+            )
+            if not has_win_kwargs:
+                rel = py_file.relative_to(REPO_ROOT)
+                offenders.append(f"{rel}:{node.lineno}")
+
+    assert not offenders, (
+        "Async subprocess calls missing **win_async_subprocess_kwargs() (flashes console windows on Windows): "
+        + ", ".join(offenders)
+    )

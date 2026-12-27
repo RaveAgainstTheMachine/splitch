@@ -174,6 +174,8 @@ async def probe_mcp_server(
     env = os.environ.copy()
     env.update(resolve_env_map(srv.env, vault=vault))
     proc: asyncio.subprocess.Process | None = None
+    from backend.shared.subproc import win_async_subprocess_kwargs
+
     try:
         proc = await asyncio.create_subprocess_exec(
             srv.command,
@@ -183,6 +185,7 @@ async def probe_mcp_server(
             stderr=asyncio.subprocess.DEVNULL,
             env=env,
             limit=4 * 1024 * 1024,
+            **win_async_subprocess_kwargs(),
         )
         assert proc.stdin is not None and proc.stdout is not None
 

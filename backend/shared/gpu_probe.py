@@ -31,7 +31,7 @@ from typing import Any
 import psutil
 
 from backend.shared.models import GpuDevice, GpuProcess, GpuVendor
-from backend.shared.subproc import run_hidden
+from backend.shared.subproc import run_hidden, win_async_subprocess_kwargs
 
 LLM_PROCESS_TOKENS = (
     "llama-server",
@@ -107,6 +107,7 @@ async def _run_async(args: list[str], timeout: float = 3.0) -> tuple[int, str]:
             *args,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
+            **win_async_subprocess_kwargs(),
         )
         stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
         return proc.returncode or 0, stdout.decode("utf-8", errors="replace").strip()
@@ -1269,16 +1270,23 @@ def _parse_win_combined_json(out: str) -> list[GpuDevice]:
 
 
 async def _collect_windows_cim_async() -> list[GpuDevice]:
+    global _WIN_CIM_CACHE
     if sys.platform != "win32":
         return []
+    now = time.monotonic()
+    if _WIN_CIM_CACHE is not None and (now - _WIN_CIM_CACHE[0]) < _WIN_CIM_CACHE_TTL_S:
+        return _refresh_windows_unified_vram(list(_WIN_CIM_CACHE[1]))
     ps_bin = shutil.which("powershell") or shutil.which("pwsh")
     if not ps_bin:
         return []
     rc, out = await _run_async(
-        [ps_bin, "-NoProfile", "-Command", _WIN_CIM_PS_SCRIPT],
+        [ps_bin, "-NoProfile", "-WindowStyle", "Hidden", "-Command", _WIN_CIM_PS_SCRIPT],
         timeout=5.0,
     )
-    return _parse_win_combined_json(out) if rc == 0 else []
+    parsed = _parse_win_combined_json(out) if rc == 0 else []
+    if parsed:
+        _WIN_CIM_CACHE = (now, list(parsed))
+    return parsed
 
 
 _WIN_CIM_CACHE: tuple[float, list[GpuDevice]] | None = None

@@ -32,7 +32,7 @@ from fastapi import HTTPException
 from backend.router.config import default_data_root
 from backend.shared.models import ToolExecRequest, ToolExecResponse, WorkspaceDirListing
 from backend.shared.secrets import is_secret_env_key
-from backend.shared.subproc import run_hidden
+from backend.shared.subproc import run_hidden, win_async_subprocess_kwargs
 
 _SANDBOX_ENV_DENYLIST = frozenset(
     {
@@ -1154,6 +1154,7 @@ async def run_sandboxed_shell_command(
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
                 start_new_session=(os.name != "nt"),
+                **win_async_subprocess_kwargs(),
             )
         else:
             proc = await asyncio.create_subprocess_shell(
@@ -1163,6 +1164,7 @@ async def run_sandboxed_shell_command(
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
                 start_new_session=(os.name != "nt"),
+                **win_async_subprocess_kwargs(),
             )
         assert proc.stdout is not None
 

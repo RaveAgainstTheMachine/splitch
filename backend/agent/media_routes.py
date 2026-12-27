@@ -451,12 +451,15 @@ def build_media_agent_router(main_getter: Callable[[], Any]) -> APIRouter:
             if req.negative_prompt.strip():
                 cmd.extend(["-n", req.negative_prompt.strip()])
 
+            from backend.shared.subproc import win_async_subprocess_kwargs
+
             try:
                 proc = await asyncio.create_subprocess_exec(
                     *cmd,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
                     env=_media_lib_env(sd_cli),
+                    **win_async_subprocess_kwargs(),
                 )
                 _, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=600.0)
             except TimeoutError as exc:
