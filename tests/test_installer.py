@@ -646,7 +646,11 @@ def test_tray_action_check_updates_and_snapshot_indicator(
 
     ctrl.action_check_updates()
     for _ in range(150):
-        if "4 behind" in ctrl.update_note:
+        if (
+            "4 behind" in ctrl.update_note
+            and notify_log.is_file()
+            and "4 behind" in notify_log.read_text(encoding="utf-8")
+        ):
             break
         time.sleep(0.05)
     assert "4 behind" in ctrl.update_note
