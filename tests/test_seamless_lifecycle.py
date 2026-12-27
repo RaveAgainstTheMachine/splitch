@@ -638,40 +638,24 @@ def test_post_nodes_invalid_join_token_returns_distinct_401_under_api_key_hash(
             )
 
 
-def test_stop_standalone_runtime_processes_does_not_match_update_subcommand(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_is_standalone_runtime_cmdline_does_not_match_update_subcommand() -> None:
     """Exact CLI token check must never match `backend.cli update` when looking for `up`."""
-    import psutil
+    from backend.shared.cluster_join import _is_standalone_runtime_cmdline
 
-    from backend.shared.cluster_join import _stop_standalone_runtime_processes
-
-    terminated: list[int] = []
-
-    class _FakeProc:
-        def __init__(self, pid: int, cmdline: list[str]) -> None:
-            self.info = {"pid": pid, "cmdline": cmdline}
-            self._pid = pid
-
-        def terminate(self) -> None:
-            terminated.append(self._pid)
-
-        def wait(self, timeout: float = 3.0) -> None:
-            return None
-
-        def kill(self) -> None:
-            return None
-
-    fake_procs = [
-        _FakeProc(99001, ["python", "-m", "backend.cli", "update"]),
-        _FakeProc(99002, ["python", "-m", "backend.cli", "up"]),
-    ]
-    monkeypatch.setattr(psutil, "process_iter", lambda _attrs=None: iter(fake_procs))
-
-    stopped = _stop_standalone_runtime_processes(tmp_path)
-    assert 99001 not in terminated
-    assert 99002 in terminated
-    assert "pid:99002" in stopped
+    assert _is_standalone_runtime_cmdline(["python", "-m", "backend.cli", "update"]) is False
+    assert _is_standalone_runtime_cmdline(["python", "-m", "backend.cli", "up"]) is True
+    assert (
+        _is_standalone_runtime_cmdline(
+            ["pythonw", "-m", "backend.cli", "tray", "--url", "https://127.0.0.1:8080"]
+        )
+        is True
+    )
+    assert (
+        _is_standalone_runtime_cmdline(
+            ["pythonw", "-m", "backend.cli", "tray", "--url", "https://10.10.20.137:8080"]
+        )
+        is False
+    )
 
 
 def test_install_llama_service_win32_uses_hidden_and_log_file(

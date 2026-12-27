@@ -213,8 +213,27 @@ def _update_desktop_config(data_root: Path, router_url: str) -> bool:
     return changed
 
 
+def _is_standalone_runtime_cmdline(cmdline: list[str] | None) -> bool:
+    """Return True only for local standalone `splitch up` or loopback `agent`/`tray` processes."""
+    raw_parts = [str(p).lower() for p in (cmdline or [])]
+    if not raw_parts:
+        return False
+    joined = " ".join(raw_parts)
+    is_local_up = "backend.cli" in raw_parts and "up" in raw_parts
+    is_local_agent = (
+        "backend.agent.main:app" in raw_parts and "--host 127.0.0.1" in joined
+    )
+    is_local_tray = (
+        "backend.cli" in raw_parts
+        and "tray" in raw_parts
+        and ("127.0.0.1" in joined or "localhost" in joined)
+    )
+    return is_local_up or is_local_agent or is_local_tray
+
+
 def _stop_standalone_runtime_processes(data_root: Path) -> list[str]:
     """Stop local `splitch up` and loopback-bound `tray`/`agent` processes safely."""
+    del data_root
     stopped: list[str] = []
     my_pid = os.getpid()
     try:
@@ -224,18 +243,7 @@ def _stop_standalone_runtime_processes(data_root: Path) -> list[str]:
             pid = proc.info.get("pid")
             if not pid or pid == my_pid:
                 continue
-            raw_parts = [str(p).lower() for p in (proc.info.get("cmdline") or [])]
-            cmdline = " ".join(raw_parts)
-            is_local_up = "backend.cli" in raw_parts and "up" in raw_parts
-            is_local_agent = (
-                "backend.agent.main:app" in raw_parts and "--host 127.0.0.1" in cmdline
-            )
-            is_local_tray = (
-                "backend.cli" in raw_parts
-                and "tray" in raw_parts
-                and ("127.0.0.1" in cmdline or "localhost" in cmdline)
-            )
-            if not (is_local_up or is_local_agent or is_local_tray):
+            if not _is_standalone_runtime_cmdline(proc.info.get("cmdline")):
                 continue
             with contextlib.suppress(psutil.NoSuchProcess, psutil.AccessDenied, OSError):
                 proc.terminate()
