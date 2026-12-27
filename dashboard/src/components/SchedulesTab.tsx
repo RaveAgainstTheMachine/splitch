@@ -11,7 +11,9 @@ import {
   ShieldCheck,
   Trash2
 } from "lucide-react";
+import { ConfirmDialog } from "./ConfirmDialog";
 import type {
+  AliasConfig,
   NodeStatus,
   ScheduledTaskCreate,
   ScheduledTaskRecord,
@@ -21,9 +23,40 @@ import type {
 
 export interface SchedulesTabProps {
   nodes: NodeStatus[];
+  aliases?: AliasConfig[];
   onError: (msg: string | null) => void;
   onOpenConversation: (convId: string) => void;
 }
+
+const SCHEDULE_TEMPLATES: {
+  label: string;
+  name: string;
+  triggerKind: ScheduleTriggerKind;
+  triggerSpec: string;
+  prompt: string;
+}[] = [
+  {
+    label: "Daily Health Digest",
+    name: "Daily Cluster Health Digest",
+    triggerKind: "cron",
+    triggerSpec: "0 8 * * *",
+    prompt: "Summarize cluster node health, GPU VRAM status, and any offline engines."
+  },
+  {
+    label: "Hourly Telemetry Check",
+    name: "Hourly Node Telemetry Check",
+    triggerKind: "interval",
+    triggerSpec: "3600",
+    prompt: "Report current active models, GPU utilization, and any gaming-mode yields."
+  },
+  {
+    label: "Weekly Model Audit",
+    name: "Weekly Model Inventory Audit",
+    triggerKind: "cron",
+    triggerSpec: "0 9 * * 1",
+    prompt: "Audit downloaded models across nodes and suggest unused or duplicate weights."
+  }
+];
 
 function fmtTs(ts: number | null | undefined): string {
   if (!ts) return "—";
@@ -42,10 +75,11 @@ function runStatusClass(status: ScheduledTaskRunRecord["status"]): string {
   return "";
 }
 
-export function SchedulesTab({ nodes, onError, onOpenConversation }: SchedulesTabProps) {
+export function SchedulesTab({ nodes, aliases = [], onError, onOpenConversation }: SchedulesTabProps) {
   const [tasks, setTasks] = useState<ScheduledTaskRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<ScheduledTaskRecord | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [runsByTask, setRunsByTask] = useState<Record<string, ScheduledTaskRunRecord[]>>({});
   const [showCreate, setShowCreate] = useState(false);
@@ -242,6 +276,24 @@ export function SchedulesTab({ nodes, onError, onOpenConversation }: SchedulesTa
           data-testid="schedule-create-form"
           onSubmit={(e) => void handleCreate(e)}
         >
+          <div className="schedule-templates" role="group" aria-label="Schedule starter templates">
+            <span className="schedule-templates__label">Templates:</span>
+            {SCHEDULE_TEMPLATES.map((tpl) => (
+              <button
+                key={tpl.name}
+                type="button"
+                className="btn btn--sm btn--ghost"
+                onClick={() => {
+                  setName(tpl.name);
+                  setTriggerKind(tpl.triggerKind);
+                  setTriggerSpec(tpl.triggerSpec);
+                  setPrompt(tpl.prompt);
+                }}
+              >
+                {tpl.label}
+              </button>
+            ))}
+          </div>
           <div className="form-grid">
             <label className="field">
               <span>Name</span>
@@ -292,9 +344,21 @@ export function SchedulesTab({ nodes, onError, onOpenConversation }: SchedulesTa
               <span>Model / Alias</span>
               <input
                 type="text"
+                list="schedule-models-datalist"
                 value={modelOrAlias}
                 onChange={(e) => setModelOrAlias(e.target.value)}
               />
+              <datalist id="schedule-models-datalist">
+                <option value="auto" />
+                {aliases.map((a) => (
+                  <option key={a.alias} value={a.alias} />
+                ))}
+                {nodes.flatMap((n) =>
+                  (n.telemetry?.models ?? []).map((m) => (
+                    <option key={`${n.node_id}/${m.id}`} value={`${n.node_id}/${m.id}`} />
+                  ))
+                )}
+              </datalist>
             </label>
             <label className="field">
               <span>Node Pin (optional)</span>
@@ -448,7 +512,7 @@ export function SchedulesTab({ nodes, onError, onOpenConversation }: SchedulesTa
                             type="button"
                             className="btn btn--sm btn--danger"
                             disabled={busyId === task.id}
-                            onClick={() => void deleteTask(task)}
+                            onClick={() => setPendingDelete(task)}
                             title="Delete schedule"
                             aria-label={`Delete schedule ${task.name}`}
                           >
@@ -500,6 +564,18 @@ export function SchedulesTab({ nodes, onError, onOpenConversation }: SchedulesTa
             </tbody>
           </table>
         </div>
+      )}
+      {pendingDelete && (
+        <ConfirmDialog
+          pending={{
+            title: `Delete schedule "${pendingDelete.name}"?`,
+            message: "This removes the schedule and its run history. Existing chat transcripts are kept.",
+            confirmLabel: "Delete Schedule",
+            danger: true,
+            onConfirm: () => deleteTask(pendingDelete)
+          }}
+          onClose={() => setPendingDelete(null)}
+        />
       )}
     </section>
   );

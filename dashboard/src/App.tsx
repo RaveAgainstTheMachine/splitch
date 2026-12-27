@@ -8,6 +8,7 @@ import {
   Gamepad2,
   Gauge,
   HardDrive,
+  Keyboard,
   Layers,
   Lock,
   MessageSquare,
@@ -22,6 +23,7 @@ import {
 import { ChatTab } from "./components/ChatTab";
 import { ConfirmDialog, type ConfirmState } from "./components/ConfirmDialog";
 import { ErrorBanner } from "./components/ErrorBanner";
+import { KeyboardShortcutsDialog } from "./components/KeyboardShortcutsDialog";
 import { ScrollToTopButton } from "./components/ScrollToTopButton";
 import type { SettingsTabId } from "./components/SettingsDialog";
 import { truncateMiddle } from "./utils/paths";
@@ -96,6 +98,7 @@ export default function App() {
     nonce: number;
   } | null>(null);
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [authStatus, setAuthStatus] = useState<AuthStatusResponse>({
     auth_required: false,
     authenticated: true
@@ -118,6 +121,38 @@ export default function App() {
   useEffect(() => {
     setVisitedTabs((prev) => (prev[activeTab] ? prev : { ...prev, [activeTab]: true }));
   }, [activeTab]);
+
+  useEffect(() => {
+    const onGlobalKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isEditable =
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable);
+      if ((e.ctrlKey || e.metaKey) && e.key === ",") {
+        e.preventDefault();
+        openSettings("clients");
+        return;
+      }
+      if (isEditable) return;
+      if (e.key === "?" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        setShortcutsOpen((v) => !v);
+        return;
+      }
+      if (e.altKey && !e.ctrlKey && !e.metaKey) {
+        const idx = Number(e.key) - 1;
+        if (idx >= 0 && idx < TAB_ORDER.length) {
+          e.preventDefault();
+          selectTab(TAB_ORDER[idx]);
+        }
+      }
+    };
+    window.addEventListener("keydown", onGlobalKey);
+    return () => window.removeEventListener("keydown", onGlobalKey);
+  }, []);
 
   const openSettings = (tab: SettingsTabId) => {
     setSettingsTab(tab);
@@ -614,6 +649,15 @@ export default function App() {
             <button
               type="button"
               className="nav-rail__btn"
+              onClick={() => setShortcutsOpen(true)}
+              aria-label="Keyboard shortcuts"
+              title="Keyboard shortcuts (?)"
+            >
+              <Keyboard size={16} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className="nav-rail__btn"
               onClick={() => openSettings("clients")}
               aria-label="Settings"
               title="Settings"
@@ -1097,6 +1141,7 @@ export default function App() {
               <Suspense fallback={<div className="empty-state">Loading Schedules…</div>}>
                 <SchedulesTab
                   nodes={snapshot?.nodes ?? []}
+                  aliases={snapshot?.aliases ?? []}
                   onError={setErrorMsg}
                   onOpenConversation={(convId) => {
                     selectTab("chat");
@@ -1161,6 +1206,7 @@ export default function App() {
       </dialog>
 
       <ConfirmDialog pending={confirmState} onClose={() => setConfirmState(null)} />
+      <KeyboardShortcutsDialog open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
     </div>
   );
 }

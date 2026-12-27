@@ -3,6 +3,18 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.80.0] - 2026-12-27
+
+### Dashboard UX Polish, Modular Settings, Keyboard Shortcuts, Schedules Safety & Zero-Warning Test Suite
+- **UX-1 — Modular `SecuritySystemPane` Decomposition (`dashboard/src/components/settings/SecurityKeysPane.tsx`, `ClusterUpdatesPane.tsx`, `SecuritySystemPane.tsx`):**
+  - Split the 1,250-line `SecuritySystemPane.tsx` into focused sub-panes (`SecurityKeysPane.tsx`, `ClusterUpdatesPane.tsx`, and existing `SystemLogsServicesPane.tsx`) with zero behavior regressions and zero inline styles.
+- **UX-2 — Keyboard Shortcuts Modal (`?`) & Global Shortcuts (`dashboard/src/components/KeyboardShortcutsDialog.tsx`, `dashboard/src/App.tsx`, `dashboard/src/styles/base.css`):**
+  - Added native `<dialog closedby="any">` `KeyboardShortcutsDialog` triggered via `?` or the nav-rail footer button, plus global `Ctrl/Cmd+,` (Settings) and `Alt+1..7` (workspace tabs) guarded against editable inputs.
+- **UX-3 — Schedules Safety, Datalist & Starter Templates (`dashboard/src/components/SchedulesTab.tsx`, `dashboard/src/components/__tests__/SchedulesAndShortcuts.test.tsx`):**
+  - Guarded schedule deletion with conditional `ConfirmDialog`, added `<datalist>` model/alias suggestions from live cluster state, and added 3 1-click starter templates (`Daily Health Digest`, `Hourly Telemetry Check`, `Weekly Model Audit`).
+- **UX-4 — Zero-Warning Test Suite (`backend/desktop/tray.py`, `tests/test_security.py`):**
+  - Converted `httpx verify=<str>` in `tray.py` to `ssl.create_default_context(cafile=...)` and per-request `TestClient cookies=` in `test_security.py` to `tc.cookies.set(...)` / `tc.cookies.clear()`.
+
 ## [0.79.0] - 2026-12-27
 
 ### Dashboard UI Polish, Live System Logs Viewer, Service Controls & Design-System Hygiene

@@ -1651,10 +1651,13 @@ def test_session_cookie_random_revocable_and_cors_restricted(
     assert cookie1
 
     # Logout revokes the token server-side
-    r_out = tc.post("/api/auth/logout", cookies={router_mod.SESSION_COOKIE_NAME: cookie1})
+    tc.cookies.set(router_mod.SESSION_COOKIE_NAME, cookie1)
+    r_out = tc.post("/api/auth/logout")
     assert r_out.status_code == 200
-    r_after = tc.get("/api/settings", cookies={router_mod.SESSION_COOKIE_NAME: cookie1})
+    tc.cookies.set(router_mod.SESSION_COOKIE_NAME, cookie1)
+    r_after = tc.get("/api/settings")
     assert r_after.status_code == 401
+    tc.cookies.clear()
 
     # Second login issues a fresh distinct random token
     r2 = tc.post("/api/auth/login", json={"api_key": "sess-key-123"})
@@ -1880,15 +1883,17 @@ def test_expired_session_token_rejected(monkeypatch: pytest.MonkeyPatch) -> None
     old_expiry = router_mod._SESSION_TOKENS[tok]
     # Simulate time passing slightly or set expiry to a near future
     time.sleep(0.01)
-    r_settings = tc.get("/api/settings", cookies={router_mod.SESSION_COOKIE_NAME: tok})
+    tc.cookies.set(router_mod.SESSION_COOKIE_NAME, tok)
+    r_settings = tc.get("/api/settings")
     assert r_settings.status_code == 200
     new_expiry = router_mod._SESSION_TOKENS[tok]
     assert new_expiry > old_expiry
 
     # Force token expiry
     router_mod._SESSION_TOKENS[tok] = 1.0
-    r_expired = tc.get("/api/settings", cookies={router_mod.SESSION_COOKIE_NAME: tok})
+    r_expired = tc.get("/api/settings")
     assert r_expired.status_code == 401
+    tc.cookies.clear()
 
 
 def test_login_failures_prunes_and_caps_tracked_ips(monkeypatch: pytest.MonkeyPatch) -> None:
