@@ -1215,8 +1215,12 @@ if ($Join) {
         try {
             $TaskName = "SplitchAgent"
             $TaskCmd = "`"$VenvPython`" " + ($BaseAgentArgs -join " ")
-            schtasks /Create /TN $TaskName /TR $TaskCmd /SC ONLOGON /F | Out-Null
-            Write-Ok "Registered Windows logon Scheduled Task '$TaskName' for splitch-agent persistence"
+            $null = schtasks /Create /TN $TaskName /TR $TaskCmd /SC ONLOGON /F 2>&1
+            if ($LASTEXITCODE -eq 0) {
+                Write-Ok "Registered Windows logon Scheduled Task '$TaskName' for splitch-agent persistence"
+            } else {
+                Write-Warn "Could not register Scheduled Task '$TaskName' (exit $LASTEXITCODE - run PowerShell as Administrator): schtasks /Create /TN $TaskName /TR `"$TaskCmd`" /SC ONLOGON /F"
+            }
         } catch {
             Write-Warn "Could not register Scheduled Task for splitch-agent: $($_.Exception.Message)"
         }
@@ -1273,7 +1277,10 @@ if (-not $AgentOnly -and -not $NoDesktop -and -not $Join) {
 $script:InstallCompleted = $true
 Write-Host ""
 Write-Step "Splitch is ready!"
-if ($AgentOnly) {
+if ($AgentOnly -and $Join) {
+    Write-Host "  Worker agent joined and running against $Join."
+    Write-Host "  Check status anytime: splitch service status"
+} elseif ($AgentOnly) {
     Write-Host "  Next step: splitch agent --yield-on-gaming --join https://<ROUTER_IP>:8080"
 } else {
     Write-Host "  Next steps:"
