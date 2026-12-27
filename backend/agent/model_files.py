@@ -327,6 +327,7 @@ class ModelInventoryCache:
         self._scope_key: tuple[str, tuple[str, ...], tuple[int, ...]] | None = None
         self._lock: asyncio.Lock | None = None
         self._bg_task: asyncio.Task[list[LocalModelFile]] | None = None
+        self._generation: int = 0
         self.scan_count: int = 0
 
     def _get_lock(self) -> asyncio.Lock:
@@ -335,13 +336,16 @@ class ModelInventoryCache:
         return self._lock
 
     def invalidate(self) -> None:
+        self._generation += 1
         self._updated_at = 0.0
+        self._scope_key = None
 
     async def _do_scan(
         self, storage_path: str, extra_model_dirs: list[str], *, force: bool = False
     ) -> list[LocalModelFile]:
         async with self._get_lock():
-            scope = (storage_path, tuple(extra_model_dirs), _dir_mtime_sig(storage_path, extra_model_dirs))
+            sig_before = _dir_mtime_sig(storage_path, extra_model_dirs)
+            scope = (storage_path, tuple(extra_model_dirs), sig_before)
             now = time.monotonic()
             if (
                 not force
@@ -350,17 +354,22 @@ class ModelInventoryCache:
                 and (now - self._updated_at) < 1.0
             ):
                 return list(self._files)
+            gen_before = self._generation
             ggufs = await asyncio.to_thread(scan_local_ggufs, storage_path, extra_model_dirs)
             mlxs = await asyncio.to_thread(scan_local_mlx_models, storage_path)
-            self._files = [*ggufs, *mlxs]
-            self._scope_key = (
-                storage_path,
-                tuple(extra_model_dirs),
-                _dir_mtime_sig(storage_path, extra_model_dirs),
-            )
-            self._updated_at = time.monotonic()
+            files = [*ggufs, *mlxs]
             self.scan_count += 1
-            return list(self._files)
+            sig_after = _dir_mtime_sig(storage_path, extra_model_dirs)
+            if self._generation == gen_before and sig_after == sig_before:
+                self._files = files
+                self._scope_key = (storage_path, tuple(extra_model_dirs), sig_after)
+                self._updated_at = time.monotonic()
+            else:
+                # Directory mutated or cache was invalidated mid-scan; never poison cache with stale snapshot.
+                self._files = files
+                self._scope_key = None
+                self._updated_at = 0.0
+            return list(files)
 
     async def get(
         self,
