@@ -680,7 +680,6 @@ class MediaService:
             f"({req.width}x{req.height}, {req.frames}f @ {req.fps}fps)"
         )
         job.progress = 25
-        ca = self.cluster.config.tls.ca_bundle.strip()
         payload = SdCliVideoRequest(
             prompt=req.prompt,
             negative_prompt=req.negative_prompt,
@@ -696,7 +695,7 @@ class MediaService:
         async with httpx.AsyncClient(
             timeout=httpx.Timeout(660.0, connect=10.0),
             auth=self.cluster.agent_auth(),
-            verify=ca or True,
+            verify=self.cluster.httpx_verify,
         ) as client:
             resp = await client.post(f"{node.agent_url}/media/video/generate", json=payload)
             if resp.status_code >= 400:

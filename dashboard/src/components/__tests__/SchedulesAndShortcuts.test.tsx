@@ -3,6 +3,9 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { KeyboardShortcutsDialog } from "../KeyboardShortcutsDialog";
 import { SchedulesTab } from "../SchedulesTab";
+import { ChatMessageList } from "../chat/ChatMessageList";
+import { createRef } from "react";
+import type { NodeStatus } from "../../types";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 if (typeof HTMLDialogElement !== "undefined") {
@@ -170,5 +173,121 @@ describe("KeyboardShortcutsDialog", () => {
     expect(container.textContent).toContain("Keyboard Shortcuts");
     expect(container.textContent).toContain("Alt + 1");
     expect(container.textContent).toContain("Ctrl / Cmd + ,");
+  });
+});
+
+describe("ChatMessageList empty-state quick actions", () => {
+  afterEach(cleanupMount);
+
+  const baseProps = () => ({
+    activeId: "c1",
+    activeConv: null,
+    visibleMessages: [],
+    messages: [],
+    streaming: false,
+    copiedMsgId: null,
+    toolResultsByCallId: {},
+    pendingApprovals: {},
+    inspectedArtifact: null,
+    markdownComponents: {},
+    threadRef: createRef<HTMLDivElement>(),
+    latestMsgRef: createRef<HTMLElement>(),
+    bottomSentinelRef: createRef<HTMLDivElement>(),
+    handleThreadScroll: () => {},
+    jumpToBottom: () => {},
+    openArtifactInPane: () => {},
+    resolveApproval: async () => {},
+    editAndBranch: async () => {},
+    copyMessage: async () => {},
+    regenerateFromAssistant: async () => {},
+    clearCompaction: async () => {}
+  });
+
+  it("shows Open Overview when 0 nodes are online", async () => {
+    const onOpenOverviewTab = vi.fn();
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root!.render(
+        <ChatMessageList
+          {...baseProps()}
+          nodes={[]}
+          onOpenOverviewTab={onOpenOverviewTab}
+        />
+      );
+    });
+    expect(container.textContent).toContain("No online nodes detected.");
+    const btn = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Open Overview")
+    ) as HTMLButtonElement;
+    expect(btn).toBeTruthy();
+    await act(async () => {
+      btn.click();
+    });
+    expect(onOpenOverviewTab).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows Browse Models when nodes are online with 0 models", async () => {
+    const onOpenModelsTab = vi.fn();
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    const node = {
+      node_id: "pc",
+      display_name: "PC",
+      online: true,
+      telemetry: { models: [] }
+    } as unknown as NodeStatus;
+
+    await act(async () => {
+      root!.render(
+        <ChatMessageList
+          {...baseProps()}
+          nodes={[node]}
+          onOpenModelsTab={onOpenModelsTab}
+        />
+      );
+    });
+    expect(container.textContent).toContain("No models available on online nodes.");
+    const btn = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Browse Models")
+    ) as HTMLButtonElement;
+    expect(btn).toBeTruthy();
+    await act(async () => {
+      btn.click();
+    });
+    expect(onOpenModelsTab).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows 3 starter prompt chips when models are ready", async () => {
+    const onQuickPrompt = vi.fn();
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    const node = {
+      node_id: "pc",
+      display_name: "PC",
+      online: true,
+      telemetry: { models: [{ id: "qwen.gguf" }] }
+    } as unknown as NodeStatus;
+
+    await act(async () => {
+      root!.render(
+        <ChatMessageList
+          {...baseProps()}
+          nodes={[node]}
+          onQuickPrompt={onQuickPrompt}
+        />
+      );
+    });
+    const chips = container.querySelectorAll(".chat-empty__chip");
+    expect(chips.length).toBe(3);
+    await act(async () => {
+      (chips[0] as HTMLButtonElement).click();
+    });
+    expect(onQuickPrompt).toHaveBeenCalledTimes(1);
+    expect(onQuickPrompt.mock.calls[0][0]).toContain("Summarize cluster health");
   });
 });

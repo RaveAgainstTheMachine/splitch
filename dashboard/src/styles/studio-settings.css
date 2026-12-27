@@ -628,10 +628,27 @@ dialog::backdrop {
   flex-shrink: 0;
 }
 
+.bench-report-time {
+  font-size: 0.75rem;
+}
+
+.bench-table {
+  table-layout: fixed;
+  width: 100%;
+}
+
+.bench-table .bench-col-target { width: 18%; }
+.bench-table .bench-col-node { width: 10%; }
+.bench-table .bench-col-model { width: 22%; }
+.bench-table .bench-col-num { width: 8%; }
+.bench-table .bench-col-flag { width: 9%; }
+
 .bench-table th,
 .bench-table td {
   font-size: 0.78rem;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 input[type="checkbox"][switch] {

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Check, Copy, Gauge, RefreshCw } from "lucide-react";
 import type { BenchReport } from "../../types";
+import { truncateMiddle } from "../../utils/paths";
 
 export function BenchmarksPane({
   availableModels,
@@ -223,12 +224,23 @@ export function BenchmarksPane({
               Latest Result ({benchReport.id}) · c={benchReport.concurrency} ·{" "}
               {benchReport.max_tokens} tok
             </strong>
-            <span className="muted" style={{ fontSize: "0.75rem" }}>
+            <span className="muted bench-report-time">
               {new Date(benchReport.timestamp * 1000).toLocaleTimeString()}
             </span>
           </div>
-          <div className="table-wrapper">
+          <div className="table-wrapper table-wrapper--fit">
             <table className="data-table bench-table">
+              <colgroup>
+                <col className="bench-col-target" />
+                <col className="bench-col-node" />
+                <col className="bench-col-model" />
+                <col className="bench-col-num" />
+                <col className="bench-col-num" />
+                <col className="bench-col-num" />
+                <col className="bench-col-num" />
+                <col className="bench-col-flag" />
+                <col className="bench-col-flag" />
+              </colgroup>
               <thead>
                 <tr>
                   <th scope="col">Target</th>
@@ -246,7 +258,9 @@ export function BenchmarksPane({
                 {benchReport.results.map((r) => (
                   <tr key={`${benchReport.id}-${r.requested_model}`}>
                     <th scope="row">
-                      <code>{r.requested_model}</code>
+                      <code className="code-truncate" title={r.requested_model}>
+                        {truncateMiddle(r.requested_model, 24)}
+                      </code>
                     </th>
                     <td>
                       {r.ok ? (
@@ -257,7 +271,9 @@ export function BenchmarksPane({
                     </td>
                     <td>
                       {r.ok ? (
-                        <code>{r.resolved_model}</code>
+                        <code className="code-truncate" title={r.resolved_model}>
+                          {truncateMiddle(r.resolved_model, 28)}
+                        </code>
                       ) : (
                         <span className="text-err">{r.error}</span>
                       )}

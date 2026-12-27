@@ -77,6 +77,10 @@ export interface ChatMessageListProps {
   onOpenSkillsTab?: (query?: string) => void;
   onSaveToMemory?: (msg: ChatMessageRecord) => Promise<void>;
   savedMemoryMsgIds?: Record<string, boolean>;
+  totalModels?: number;
+  onOpenOverviewTab?: () => void;
+  onOpenModelsTab?: () => void;
+  onQuickPrompt?: (prompt: string) => void;
 }
 
 function renderApprovalSandboxBadge(approval: PendingApproval) {
@@ -843,8 +847,25 @@ export function ChatMessageList({
   onEnableSkill,
   onOpenSkillsTab,
   onSaveToMemory,
-  savedMemoryMsgIds
+  savedMemoryMsgIds,
+  totalModels,
+  onOpenOverviewTab,
+  onOpenModelsTab,
+  onQuickPrompt
 }: ChatMessageListProps) {
+  const onlineNodeCount = nodes.filter((n) => n.online).length;
+  const effectiveModelCount =
+    totalModels ??
+    new Set(
+      nodes
+        .filter((n) => n.online)
+        .flatMap((n) => (n.telemetry?.models ?? []).map((m) => m.id))
+    ).size;
+  const starterPrompts = [
+    "Summarize cluster health & active models",
+    "Review recent code changes in workspace",
+    "Explain a complex concept concisely"
+  ];
   return (
     <div
       key={activeId ?? "empty"}
@@ -861,8 +882,54 @@ export function ChatMessageList({
         </div>
       )}
       {visibleMessages.length === 0 ? (
-        <div className="chat-empty">
+        <div className="chat-empty" data-testid="chat-empty-state">
           <SplitchLogo size={44} />
+          {onlineNodeCount === 0 ? (
+            <>
+              <p className="chat-empty__hint">No online nodes detected.</p>
+              {onOpenOverviewTab && (
+                <div className="chat-empty__actions">
+                  <button
+                    type="button"
+                    className="btn btn--sm btn--accent"
+                    onClick={onOpenOverviewTab}
+                  >
+                    Open Overview
+                  </button>
+                </div>
+              )}
+            </>
+          ) : effectiveModelCount === 0 ? (
+            <>
+              <p className="chat-empty__hint">No models available on online nodes.</p>
+              {onOpenModelsTab && (
+                <div className="chat-empty__actions">
+                  <button
+                    type="button"
+                    className="btn btn--sm btn--accent"
+                    onClick={onOpenModelsTab}
+                  >
+                    Browse Models
+                  </button>
+                </div>
+              )}
+            </>
+          ) : (
+            onQuickPrompt && (
+              <div className="chat-empty__actions">
+                {starterPrompts.map((prompt) => (
+                  <button
+                    key={prompt}
+                    type="button"
+                    className="chat-empty__chip"
+                    onClick={() => onQuickPrompt(prompt)}
+                  >
+                    {prompt}
+                  </button>
+                ))}
+              </div>
+            )
+          )}
         </div>
       ) : (
         visibleMessages.map((msg, idx) => {

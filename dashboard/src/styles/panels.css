@@ -1156,6 +1156,36 @@ dialog h2 {
   width: auto;
 }
 
+.mcp-table,
+.skills-table,
+.strata-table {
+  table-layout: fixed;
+  width: 100%;
+}
+
+.mcp-table .mcp-col-id { width: 16%; }
+.mcp-table .mcp-col-target { width: 26%; }
+.mcp-table .mcp-col-egress { width: 12%; }
+.mcp-table .mcp-col-scope { width: 10%; }
+.mcp-table .mcp-col-flag { width: 6%; }
+.mcp-table .mcp-col-status { width: 10%; }
+.mcp-table .mcp-col-actions { width: 14%; }
+
+.skills-table .skills-col-id { width: 22%; }
+.skills-table .skills-col-desc { width: auto; }
+.skills-table .skills-col-flag { width: 4.5rem; }
+.skills-table .skills-col-actions { width: 8.5rem; }
+
+.strata-table .strata-col-id { width: auto; }
+.strata-table .strata-col-status { width: 8rem; }
+.strata-table .strata-col-action { width: 8.5rem; }
+
+.truncate-line {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .alias-reason {
   margin-block-start: 0.2rem;
   font-size: 0.72rem;

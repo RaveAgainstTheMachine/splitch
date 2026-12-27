@@ -239,8 +239,12 @@ class TrayController:
                 return str(candidate)
         return None
 
-    def _httpx_verify(self) -> bool | str:
-        return self._ca_bundle_path() or True
+    def _httpx_verify(self) -> bool | ssl.SSLContext:
+        ca = self._ca_bundle_path()
+        if ca:
+            with contextlib.suppress(OSError, ssl.SSLError):
+                return ssl.create_default_context(cafile=ca)
+        return True
 
     def _ws_ssl_context(self, ws_url: str) -> ssl.SSLContext | None:
         if not ws_url.startswith("wss://"):

@@ -696,6 +696,8 @@ export default function App() {
                 }
                 setActiveTab("skills");
               }}
+              onOpenOverviewTab={() => setActiveTab("overview")}
+              onOpenModelsTab={() => setActiveTab("models")}
             />
           </div>
 
@@ -853,7 +855,14 @@ export default function App() {
                       </tr>
                     </thead>
                     <tbody>
-                      {(snapshot?.aliases ?? []).map((a) => {
+                      {(snapshot?.aliases ?? []).length === 0 ? (
+                        <tr>
+                          <td colSpan={2} className="muted empty-cell">
+                            No model aliases configured.
+                          </td>
+                        </tr>
+                      ) : (
+                        (snapshot?.aliases ?? []).map((a) => {
                         const isAuto = a.managed_by === "auto";
                         const metaTitle = isAuto
                           ? `${a.auto_score != null ? `${a.auto_score.toFixed(1)} pts · ` : ""}${a.auto_reason || "Automatically scored"}`
@@ -905,7 +914,8 @@ export default function App() {
                             </td>
                           </tr>
                         );
-                      })}
+                      })
+                      )}
                     </tbody>
                   </table>
                 </div>

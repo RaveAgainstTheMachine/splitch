@@ -450,9 +450,40 @@
   text-align: center;
   display: grid;
   justify-items: center;
-  gap: 0.65rem;
+  gap: 0.75rem;
   padding: 1.5rem 1rem;
-  opacity: 0.85;
+  opacity: 0.92;
+}
+
+.chat-empty__hint {
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.chat-empty__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.5rem;
+  margin-block-start: 0.15rem;
+}
+
+.chat-empty__chip {
+  background: var(--bg-surface, var(--panel));
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0.35rem 0.7rem;
+  font-size: 0.78rem;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.chat-empty__chip:hover,
+.chat-empty__chip:focus-visible {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
 }
 
 .chat-msg-slot {

@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import type { ConfirmState } from "./ConfirmDialog";
 import type { NodeStatus, NodeStrataStatus } from "../types";
+import { truncateMiddle } from "../utils/paths";
 
 interface Props {
   nodes: NodeStatus[];
@@ -352,8 +353,13 @@ export function StrataPane({
       )}
 
       {nodeStatus && (nodeStatus.installed_models.length > 0 || nodeStatus.presets.length > 0) && (
-        <div className="table-wrapper">
-          <table className="data-table">
+        <div className="table-wrapper table-wrapper--fit">
+          <table className="data-table strata-table">
+            <colgroup>
+              <col className="strata-col-id" />
+              <col className="strata-col-status" />
+              <col className="strata-col-action" />
+            </colgroup>
             <thead>
               <tr>
                 <th scope="col">Installed / Preset</th>
@@ -365,7 +371,9 @@ export function StrataPane({
               {nodeStatus.installed_models.map((im) => (
                 <tr key={`im:${im.id}`}>
                   <td>
-                    <code>{im.id}</code>
+                    <code className="code-truncate" title={im.id}>
+                      {truncateMiddle(im.id, 44)}
+                    </code>
                   </td>
                   <td>
                     <span className={`pill ${im.is_active ? "pill--ok" : ""}`}>
@@ -388,7 +396,9 @@ export function StrataPane({
               {nodeStatus.presets.map((preset) => (
                 <tr key={`preset:${preset}`}>
                   <td>
-                    <code>preset:{preset}</code>
+                    <code className="code-truncate" title={`preset:${preset}`}>
+                      {truncateMiddle(`preset:${preset}`, 44)}
+                    </code>
                   </td>
                   <td>
                     <span className="pill">Preset</span>

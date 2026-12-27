@@ -48,6 +48,8 @@ interface Props {
   onConfirm: (state: ConfirmState) => void;
   onOpenMcpTab?: (query?: string) => void;
   onOpenSkillsTab?: (query?: string) => void;
+  onOpenOverviewTab?: () => void;
+  onOpenModelsTab?: () => void;
 }
 
 export function ChatTab({
@@ -55,7 +57,9 @@ export function ChatTab({
   onError,
   onConfirm,
   onOpenMcpTab,
-  onOpenSkillsTab
+  onOpenSkillsTab,
+  onOpenOverviewTab,
+  onOpenModelsTab
 }: Props) {
   const [messages, setMessages] = useState<ChatMessageRecord[]>([]);
   const [draftConfig, setDraftConfig] = useState<DraftChatConfig>(DEFAULT_DRAFT);
@@ -1481,6 +1485,12 @@ export function ChatTab({
           }}
           onOpenSkillsTab={onOpenSkillsTab}
           savedMemoryMsgIds={savedMemoryMsgIds}
+          onOpenOverviewTab={onOpenOverviewTab}
+          onOpenModelsTab={onOpenModelsTab}
+          onQuickPrompt={(prompt) => {
+            setComposerText(prompt);
+            textareaRef.current?.focus();
+          }}
           onSaveToMemory={async (msg) => {
             const snippet = msg.content.trim().slice(0, 1200);
             if (!snippet) return;

@@ -1084,11 +1084,14 @@ def test_tray_poll_once_sync_tls_ca_bundle_upgrade_and_error(tmp_path: Path, mon
     monkeypatch.setenv("SPLITCH_DATA_ROOT", str(tmp_path))
     monkeypatch.delenv("SPLITCH_CA_BUNDLE", raising=False)
 
-    # 1. Local <data_root>/certs/ca.crt is passed as verify= for https://
+    # 1. Local <data_root>/certs/ca.crt is passed as SSLContext verify= for https://
+    from backend.shared.tls import ensure_cluster_ca
+
     certs_dir = tmp_path / "certs"
     certs_dir.mkdir(parents=True)
+    generated_ca, _, _ = ensure_cluster_ca(certs_dir=tmp_path / "gen_local")
     local_ca = certs_dir / "ca.crt"
-    local_ca.write_text("dummy-ca", encoding="utf-8")
+    local_ca.write_bytes(generated_ca.read_bytes())
 
     seen_calls: list[tuple[str, object]] = []
 
@@ -1101,14 +1104,19 @@ def test_tray_poll_once_sync_tls_ca_bundle_upgrade_and_error(tmp_path: Path, mon
     ctrl.poll_once_sync()
     assert ctrl.online is True
     assert ctrl.tls_error is False
-    assert seen_calls[-1] == ("https://127.0.0.1:8443/api/status", str(local_ca))
+    assert ctrl._ca_bundle_path() == str(local_ca)
+    assert seen_calls[-1][0] == "https://127.0.0.1:8443/api/status"
+    assert isinstance(seen_calls[-1][1], ssl.SSLContext)
 
     # 2. SPLITCH_CA_BUNDLE overrides <data_root>/certs/ca.crt
+    generated_custom, _, _ = ensure_cluster_ca(certs_dir=tmp_path / "gen_custom")
     custom_ca = tmp_path / "custom-ca.pem"
-    custom_ca.write_text("custom-ca", encoding="utf-8")
+    custom_ca.write_bytes(generated_custom.read_bytes())
     monkeypatch.setenv("SPLITCH_CA_BUNDLE", str(custom_ca))
     ctrl.poll_once_sync()
-    assert seen_calls[-1] == ("https://127.0.0.1:8443/api/status", str(custom_ca))
+    assert ctrl._ca_bundle_path() == str(custom_ca)
+    assert seen_calls[-1][0] == "https://127.0.0.1:8443/api/status"
+    assert isinstance(seen_calls[-1][1], ssl.SSLContext)
 
     # 3. Auto-upgrade http:// -> https:// when http:// fails with RemoteProtocolError and https:// returns 200
     save_desktop_config(DesktopConfig(mode="local", router_url="http://127.0.0.1:8443"))

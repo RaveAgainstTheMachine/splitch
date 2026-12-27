@@ -1491,7 +1491,14 @@ export function ModelsTab({
               </tr>
             </thead>
             <tbody>
-              {sortedAliases.map((a) => {
+              {sortedAliases.length === 0 ? (
+                <tr>
+                  <td colSpan={aliasManageMode ? 3 : 2} className="muted empty-cell">
+                    No model aliases configured.
+                  </td>
+                </tr>
+              ) : (
+                sortedAliases.map((a) => {
                 const isAuto = a.managed_by === "auto";
                 const isCanonical = ["fast", "heavy", "coder", "vision", "reasoning", "embed"].includes(
                   a.alias
@@ -1575,7 +1582,8 @@ export function ModelsTab({
                     )}
                   </tr>
                 );
-              })}
+              })
+              )}
             </tbody>
           </table>
         </div>

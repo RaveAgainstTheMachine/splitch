@@ -2190,3 +2190,72 @@ async def test_ui_e2e_schedules_tab_workflow(tmp_path: Path) -> None:
         await wait_until(
             "document.querySelector('button[aria-label=\"Agent Chat\"]')?.getAttribute('aria-selected') === 'true'"
         )
+
+
+@pytest.mark.asyncio
+async def test_ui_v081_logs_services_shortcuts_and_1280px_fit(tmp_path: Path) -> None:
+    """Headless Chromium E2E: Settings logs/services viewer, ? shortcuts dialog, nav ArrowDown, and 1280px table fit."""
+    async with _chromium_session(tmp_path) as (_port, _client, cdp, eval_js, wait_until, _app, _media_state):
+        # Enforce 1280x800 viewport for zero-horizontal-overflow assertions
+        await cdp(
+            "Emulation.setDeviceMetricsOverride",
+            {"width": 1280, "height": 800, "deviceScaleFactor": 1, "mobile": False},
+        )
+
+        # 1. Context-aware Chat empty state should render cleanly
+        await wait_until("Boolean(document.querySelector('[data-testid=\"chat-empty-state\"]'))")
+
+        # 2. Press '?' outside an input to open KeyboardShortcutsDialog, then close with Escape
+        await eval_js("document.body.focus()")
+        await eval_js(
+            "window.dispatchEvent(new KeyboardEvent('keydown', { key: '?', bubbles: true }))"
+        )
+        await wait_until("Boolean(document.querySelector('dialog[open]'))")
+        dialog_text = await eval_js("document.querySelector('dialog[open]')?.textContent || ''")
+        assert "Keyboard Shortcuts" in dialog_text
+        await eval_js("document.querySelector('dialog[open]')?.close()")
+        await wait_until("!document.querySelector('dialog[open]')")
+
+        # 3. ArrowDown on vertical nav rail moves focus to next tab button
+        focused_after_arrow = await eval_js("""(() => {
+            const tablist = document.querySelector('[role="tablist"]');
+            const tabs = Array.from(tablist.querySelectorAll('[role="tab"]'));
+            tabs[0].focus();
+            tabs[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+            return document.activeElement?.getAttribute('aria-label') || '';
+        })()""")
+        assert focused_after_arrow and focused_after_arrow != "Agent Chat", focused_after_arrow
+
+        # 4. Open Settings -> Security & System and verify Live System Logs & Services UI
+        await eval_js("document.querySelector('button[aria-label=\"Settings\"]')?.click()")
+        await wait_until("Boolean(document.querySelector('dialog[open]'))")
+        await eval_js("""(() => {
+            const tabs = Array.from(document.querySelectorAll('dialog[open] [role="tab"]'));
+            const sec = tabs.find(t => (t.textContent || '').includes('Security'));
+            sec?.click();
+        })()""")
+        await wait_until(
+            "(document.querySelector('dialog[open]')?.textContent || '').includes('System Logs')"
+        )
+        await wait_until(
+            "(document.querySelector('dialog[open]')?.textContent || '').includes('Background Services')"
+        )
+        await eval_js("document.querySelector('dialog[open]')?.close()")
+        await wait_until("!document.querySelector('dialog[open]')")
+
+        # 5. Zero horizontal overflow at 1280x800 across Overview, Models, Schedules, MCP, Skills
+        for label in ("Overview", "Models & Aliases", "Schedules", "MCP Servers", "Skills Library"):
+            await eval_js(f"document.querySelector('button[aria-label=\"{label}\"]')?.click()")
+            await wait_until(
+                f"document.querySelector('button[aria-label=\"{label}\"]')?.getAttribute('aria-selected') === 'true'"
+            )
+            overflow = await eval_js("""(() => {
+                const docOverflow = document.documentElement.scrollWidth - document.documentElement.clientWidth;
+                const tables = Array.from(document.querySelectorAll('.table-wrapper')).filter(el => el.offsetParent !== null);
+                const bad = tables
+                    .map(el => ({ cls: el.className, diff: el.scrollWidth - el.clientWidth }))
+                    .filter(x => x.diff > 1);
+                return { docOverflow, bad };
+            })()""")
+            assert overflow["docOverflow"] <= 1, f"{label} doc overflow: {overflow}"
+            assert not overflow["bad"], f"{label} table overflow: {overflow['bad']}"

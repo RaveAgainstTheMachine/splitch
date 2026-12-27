@@ -24,6 +24,7 @@ import { McpConfigDialog } from "./mcp/McpConfigDialog";
 import { McpRegistryPane } from "./mcp/McpRegistryPane";
 import { MCP_PRESETS, type DialogMode, type McpPreset } from "./mcp/mcpPresets";
 import { useDialogLightDismiss } from "../utils/dialog";
+import { truncateMiddle } from "../utils/paths";
 import { classifyClientMcpEgress } from "../utils/mcp";
 
 export function McpTab({
@@ -520,8 +521,18 @@ export function McpTab({
           </button>
         </div>
 
-        <div tabIndex={0} role="region" aria-labelledby={tableCaptionId} className="table-wrapper">
+        <div tabIndex={0} role="region" aria-labelledby={tableCaptionId} className="table-wrapper table-wrapper--fit">
           <table className="data-table mcp-table">
+            <colgroup>
+              <col className="mcp-col-id" />
+              <col className="mcp-col-target" />
+              <col className="mcp-col-egress" />
+              <col className="mcp-col-scope" />
+              <col className="mcp-col-flag" />
+              <col className="mcp-col-flag" />
+              <col className="mcp-col-status" />
+              <col className="mcp-col-actions" />
+            </colgroup>
             <thead>
               <tr>
                 <th scope="col">ID</th>
@@ -562,16 +573,24 @@ export function McpTab({
                   return (
                     <tr key={s.id}>
                       <th scope="row">
-                        <code>{s.id}</code>
-                        {s.description && <div className="muted">{s.description}</div>}
+                        <code className="code-truncate" title={s.id}>{truncateMiddle(s.id, 24)}</code>
+                        {s.description && <div className="muted truncate-line" title={s.description}>{s.description}</div>}
                       </th>
                       <td>
-                        <span className="pill">{s.transport}</span>{" "}
-                        <code>
-                          {s.transport === "stdio"
-                            ? `${s.command ?? ""} ${s.args.join(" ")}`.trim()
-                            : (s.url ?? "")}
-                        </code>
+                        {(() => {
+                          const targetText =
+                            s.transport === "stdio"
+                              ? `${s.command ?? ""} ${s.args.join(" ")}`.trim()
+                              : (s.url ?? "");
+                          return (
+                            <>
+                              <span className="pill">{s.transport}</span>{" "}
+                              <code className="code-truncate" title={targetText}>
+                                {truncateMiddle(targetText, 38)}
+                              </code>
+                            </>
+                          );
+                        })()}
                       </td>
                       <td>
                         {egress === "local" ? (

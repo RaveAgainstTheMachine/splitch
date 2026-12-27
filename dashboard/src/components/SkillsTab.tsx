@@ -17,6 +17,7 @@ import type {
 } from "../types";
 import type { ConfirmState } from "./ConfirmDialog";
 import { useDialogLightDismiss } from "../utils/dialog";
+import { truncateMiddle } from "../utils/paths";
 
 const SKILL_TEMPLATE = `---
 name: my-skill
@@ -413,8 +414,15 @@ export function SkillsTab({
           </div>
         </div>
 
-        <div tabIndex={0} role="region" aria-labelledby={tableCaptionId} className="table-wrapper">
+        <div tabIndex={0} role="region" aria-labelledby={tableCaptionId} className="table-wrapper table-wrapper--fit">
           <table className="data-table skills-table">
+            <colgroup>
+              <col className="skills-col-id" />
+              <col className="skills-col-desc" />
+              <col className="skills-col-flag" />
+              <col className="skills-col-flag" />
+              <col className="skills-col-actions" />
+            </colgroup>
             <thead>
               <tr>
                 <th scope="col">Skill ID</th>
@@ -437,7 +445,7 @@ export function SkillsTab({
                 skills.map((s) => (
                   <tr key={s.id}>
                     <th scope="row">
-                      <code>{s.id}</code>
+                      <code className="code-truncate" title={s.id}>{truncateMiddle(s.id, 28)}</code>
                       {(s.risk_level === "high" || s.risk_level === "critical") && (
                         <span
                           className="cap-tag cap-tag--warn skill-risk-tag"

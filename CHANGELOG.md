@@ -3,6 +3,16 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.81.0] - 2026-12-27
+
+### Chat Empty-State Quick Actions, Remaining Table Colgroups, `SSLContext` TLS Verification & Chromium `1280px` Overflow E2E
+- **UX-4a — Context-Aware Chat Empty State (`dashboard/src/components/chat/ChatMessageList.tsx`, `ChatTab.tsx`, `App.tsx`, `dashboard/src/styles/chat.css`):**
+  - Replaced the bare logo-only empty state with live state-aware actions: `Open Overview` when 0 nodes are online, `Browse Models` when nodes have 0 loaded/available models, and 3 clickable starter prompt chips that populate and focus the composer when ready.
+- **UX-4b — Remaining Table Colgroups & Empty Rows (`ModelsTab.tsx`, `App.tsx`, `McpTab.tsx`, `SkillsTab.tsx`, `BenchmarksPane.tsx`, `StrataPane.tsx`, `panels.css`, `studio-settings.css`):**
+  - Added explicit empty-state rows to `aliases-table` (`ModelsTab.tsx`, `App.tsx`), added `table-layout: fixed` + `<colgroup>` + `.code-truncate` + `truncateMiddle()` to `mcp-table`, `skills-table`, `bench-table`, and `strata-table`, and removed the residual inline font-size style in `BenchmarksPane.tsx`.
+- **UX-5 — `SSLContext` `httpx` Verify & Expanded E2E/Vitest Coverage (`backend/desktop/tray.py`, `backend/router/media_api.py`, `tests/test_desktop.py`, `tests/test_ui_e2e.py`, `dashboard/src/components/__tests__/SchedulesAndShortcuts.test.tsx`):**
+  - Converted `tray.py` `_httpx_verify()` and `media_api.py` video generation call to pass `ssl.SSLContext` instead of string CA paths, updated `tests/test_desktop.py` to generate real PEM CAs via `ensure_cluster_ca`, added 3 Vitest tests for `ChatMessageList` empty states (`49/49` passing), and added `test_ui_v081_logs_services_shortcuts_and_1280px_fit` verifying Live System Logs & Background Services UI, `?` Keyboard Shortcuts modal, `ArrowDown` vertical nav-rail focus, and `scrollWidth <= clientWidth + 1` at `1280×800` across all 5 main tables.
+
 ## [0.80.0] - 2026-12-27
 
 ### Dashboard UX Polish, Modular Settings, Keyboard Shortcuts, Schedules Safety & Zero-Warning Test Suite
