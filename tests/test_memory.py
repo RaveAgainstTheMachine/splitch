@@ -1256,7 +1256,9 @@ def test_memory_distill_scheduler_debounce_threshold_and_shutdown(tmp_path: Path
                 )
                 is True
             )
-            await asyncio.sleep(0.25)
+            pending = list(sched._tasks.values())
+            assert len(pending) == 1
+            await asyncio.wait_for(asyncio.gather(*pending), timeout=5.0)
             assert distill_calls == 1
             assert sched._last_count[conv.id] == 4
             assert len(ms.list_memories(scope="project:ai_orchestrator")) == 1
