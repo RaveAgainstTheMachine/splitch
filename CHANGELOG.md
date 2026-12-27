@@ -3,6 +3,12 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.83.2] - 2026-12-27
+
+### Windows/macOS Tray Tooltip Fix
+- **TRAY-1 — Fix Character-by-Character Tooltip Unpacking (`backend/desktop/tray.py`, `tests/test_desktop.py`):**
+  - Fixed `pystray` tooltip formatting (`_format_pystray_tooltip`) where `*body[:2]` unpacked the first 2 characters (`R\no`) of the tooltip string instead of splitting on newlines (`body.splitlines()[:2]`).
+
 ## [0.83.1] - 2026-12-27
 
 ### Headless Windows Services, Live File Logging, Elevated Auto-Firewall & Worker Engine Autostart

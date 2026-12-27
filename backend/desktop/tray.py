@@ -1016,6 +1016,13 @@ def _darwin_main_thread_dispatch() -> Callable[[Callable[[], None]], None] | Non
     return AppHelper.callAfter
 
 
+def _format_pystray_tooltip(title: str, body: str) -> str:
+    """Format `(title, body)` into a Windows/macOS pystray tooltip (max 127 chars)."""
+    body_lines = [ln for ln in (body or "").splitlines() if ln.strip()][:2]
+    full_tip = "\n".join([title, *body_lines]) if body_lines else title
+    return full_tip[:127]
+
+
 def _run_pystray_tray(ctrl: TrayController) -> None:
     import pystray
     from PIL import Image
@@ -1044,10 +1051,9 @@ def _run_pystray_tray(ctrl: TrayController) -> None:
 
     def _apply_sync() -> None:
         with ui_lock:
-            title, lines = ctrl.tooltip_summary()
-            full_tip = "\n".join([title, *lines[:2]]) if lines else title
+            title, body = ctrl.tooltip_summary()
             icon.icon = _get_image()
-            icon.title = full_tip[:127]
+            icon.title = _format_pystray_tooltip(title, body)
             # Setting `icon.menu` invokes `pystray` `_update_menu()` once on the current thread.
             icon.menu = _build_menu()
 

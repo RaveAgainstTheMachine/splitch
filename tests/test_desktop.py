@@ -1333,3 +1333,17 @@ def test_cli_desktop_sync_icon_ca_bundle_and_https_fallback(tmp_path: Path, monk
     assert exc_info2.value.code == 0
     assert calls == [("https://127.0.0.1:9443/api/theme", str(custom_ca))]
     assert load_desktop_config().theme.accent == "#34d399"
+
+
+def test_format_pystray_tooltip_preserves_full_lines_and_truncates_at_127() -> None:
+    from backend.desktop.tray import _format_pystray_tooltip
+
+    tip = _format_pystray_tooltip(
+        "Splitch v0.83.2 — Auth Required",
+        "Router requires API key (https://192.0.2.10:8080) — run: splitch desktop set-api-key",
+    )
+    assert "\nR\no" not in tip
+    assert "Router requires API key" in tip
+    assert len(tip) <= 127
+    assert _format_pystray_tooltip("Title", "Line 1\nLine 2\nLine 3") == "Title\nLine 1\nLine 2"
+    assert _format_pystray_tooltip("Title", "") == "Title"
