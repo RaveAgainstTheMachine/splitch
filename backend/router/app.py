@@ -521,8 +521,14 @@ async def _security_and_auth_middleware(request: Request, call_next):
         and auth_kind == "none"
         and not has_join_token
     ):
+        raw_jtok = request.headers.get("x-splitch-join-token", "").strip()
+        detail = (
+            "Invalid or expired join token (mint a fresh single-use token on the router)"
+            if path == "/api/nodes" and request.method == "POST" and raw_jtok
+            else "Invalid or missing API key"
+        )
         response: Response = JSONResponse(
-            status_code=401, content={"detail": "Invalid or missing API key"}
+            status_code=401, content={"detail": detail}
         )
     elif _needs_csrf_guard(request, auth_kind):
         blocked = _csrf_block_reason(request)

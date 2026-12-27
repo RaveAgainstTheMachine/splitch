@@ -1219,14 +1219,25 @@ if ($Join) {
             if ($LASTEXITCODE -eq 0) {
                 Write-Ok "Registered Windows logon Scheduled Task '$TaskName' for splitch-agent persistence"
             } else {
-                Write-Warn "Could not register Scheduled Task '$TaskName' (exit $LASTEXITCODE - run PowerShell as Administrator): schtasks /Create /TN $TaskName /TR `"$TaskCmd`" /SC ONLOGON /F"
+                # Non-admin fallback: user-level Startup folder shortcut (zero elevation required)
+                $StartupDir = [Environment]::GetFolderPath("Startup")
+                $LnkPath = Join-Path $StartupDir "$TaskName.lnk"
+                $Wsh = New-Object -ComObject WScript.Shell
+                $Sc = $Wsh.CreateShortcut($LnkPath)
+                $Sc.TargetPath = $VenvPython
+                $Sc.Arguments = ($BaseAgentArgs -join " ")
+                $Sc.WorkingDirectory = $AppDir
+                $Sc.WindowStyle = 7
+                $Sc.Save()
+                Write-Ok "Installed user-level Startup shortcut for '$TaskName' persistence ($LnkPath)"
             }
         } catch {
-            Write-Warn "Could not register Scheduled Task for splitch-agent: $($_.Exception.Message)"
+            Write-Warn "Could not register Scheduled Task or Startup shortcut for splitch-agent: $($_.Exception.Message)"
         }
     }
 } else {
     try {
+        $null = & $VenvPython -c "from backend.shared.updater import reconcile_os_services; reconcile_os_services()" 2>$null
         $Restarted = (& $VenvPython -c "from backend.shared.updater import _restart_active_services; print(', '.join(_restart_active_services()))" 2>$null).Trim()
         if ($Restarted) { Write-Ok "Restarted active services: $Restarted" }
     } catch {}

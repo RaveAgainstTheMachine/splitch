@@ -199,6 +199,12 @@ def _find_node_bin() -> tuple[str | None, str | None, str]:
                 str(managed_root / "npm.cmd") if (managed_root / "npm.cmd").exists() else None,
             )
         )
+    elif sys.platform == "darwin":
+        for brew_dir in ("/opt/homebrew/bin", "/usr/local/bin"):
+            bn = Path(brew_dir) / "node"
+            bp = Path(brew_dir) / "npm"
+            if bn.exists():
+                candidates.append((str(bn), str(bp) if bp.exists() else None))
     for node_path, npm_path in candidates:
         if not node_path:
             continue
@@ -1309,6 +1315,98 @@ def _touch_tray_restart_stamp() -> None:
         stamp_file.write_text(f"{time.time():.6f}\n", encoding="utf-8")
 
 
+def reconcile_os_services(data_root: Path | None = None) -> list[str]:
+    """Idempotently repair OS service definitions, desktop.json, and agent_launch.json drift."""
+    root = (data_root or default_data_root()).expanduser()
+    changes: list[str] = []
+    cache_dir = root / "cache"
+
+    meta: dict[str, Any] = {}
+    meta_file = root / "install_meta.json"
+    if meta_file.is_file():
+        with contextlib.suppress(OSError, ValueError):
+            loaded = json.loads(meta_file.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                meta = loaded
+
+    is_worker = bool(meta.get("agent_only"))
+    joined_url = str(meta.get("joined_router_url") or "").strip().rstrip("/")
+    is_valid_joined = joined_url.startswith(("http://", "https://")) and (
+        "127.0.0.1" not in joined_url and "localhost" not in joined_url
+    )
+
+    if is_worker and is_valid_joined:
+        desk_file = root / "desktop.json"
+        if desk_file.is_file():
+            with contextlib.suppress(OSError, ValueError):
+                desk = json.loads(desk_file.read_text(encoding="utf-8"))
+                if isinstance(desk, dict):
+                    cur_url = str(desk.get("router_url") or "")
+                    if desk.get("mode") != "remote" or "127.0.0.1" in cur_url or "localhost" in cur_url:
+                        desk["mode"] = "remote"
+                        desk["router_url"] = joined_url
+                        desk_file.write_text(json.dumps(desk, indent=2), encoding="utf-8")
+                        changes.append(f"Repaired desktop.json -> remote ({joined_url})")
+
+        launch_file = root / "agent_launch.json"
+        if launch_file.is_file():
+            with contextlib.suppress(OSError, ValueError):
+                ldata = json.loads(launch_file.read_text(encoding="utf-8"))
+                if isinstance(ldata, dict) and isinstance(ldata.get("argv"), list):
+                    argv = [str(x) for x in ldata["argv"]]
+                    dirty = False
+                    if "--host" in argv:
+                        idx = argv.index("--host")
+                        if idx + 1 < len(argv) and argv[idx + 1] in ("127.0.0.1", "localhost"):
+                            argv[idx + 1] = "0.0.0.0"
+                            dirty = True
+                    else:
+                        argv.extend(["--host", "0.0.0.0"])
+                        dirty = True
+                    if dirty:
+                        ldata["argv"] = argv
+                        launch_file.write_text(json.dumps(ldata, indent=2), encoding="utf-8")
+                        changes.append("Updated agent_launch.json to bind --host 0.0.0.0")
+
+    if sys.platform == "darwin":
+        llama_plist = Path.home() / "Library" / "LaunchAgents" / "com.splitch.llama.plist"
+        if llama_plist.is_file():
+            with contextlib.suppress(OSError, ValueError):
+                import plistlib
+
+                pdata = plistlib.loads(llama_plist.read_bytes())
+                env = pdata.setdefault("EnvironmentVariables", {})
+                dirty = False
+                if not env.get("LLAMA_CACHE"):
+                    cache_dir.mkdir(parents=True, exist_ok=True)
+                    env["LLAMA_CACHE"] = str(cache_dir)
+                    dirty = True
+                cur_path = str(env.get("PATH") or "")
+                if "/opt/homebrew/bin" not in cur_path:
+                    env["PATH"] = f"/opt/homebrew/bin:{cur_path}".strip(":")
+                    dirty = True
+                if dirty:
+                    llama_plist.write_bytes(plistlib.dumps(pdata))
+                    changes.append("Patched com.splitch.llama.plist (LLAMA_CACHE/PATH)")
+
+    if sys.platform.startswith("linux"):
+        llama_unit = Path.home() / ".config" / "systemd" / "user" / "splitch-llama.service"
+        if llama_unit.is_file():
+            with contextlib.suppress(OSError):
+                text = llama_unit.read_text(encoding="utf-8")
+                if "LLAMA_CACHE=" not in text and "[Service]" in text:
+                    cache_dir.mkdir(parents=True, exist_ok=True)
+                    patched = text.replace(
+                        "[Service]",
+                        f'[Service]\nEnvironment="LLAMA_CACHE={cache_dir}"',
+                        1,
+                    )
+                    llama_unit.write_text(patched, encoding="utf-8")
+                    changes.append("Patched splitch-llama.service (LLAMA_CACHE)")
+
+    return changes
+
+
 def _restart_active_services() -> list[str]:
     restarted: list[str] = []
     agent_restarted = False
@@ -1921,7 +2019,10 @@ def perform_update(
                 result.updated = True
 
     if restart_services and (result.updated or result.ui_rebuilt):
-        with step_ctx("Restarting active services"):
+        with step_ctx("Reconciling & restarting active services"):
+            reconciled = reconcile_os_services()
+            if reconciled:
+                result.steps.extend(reconciled)
             restarted = _restart_active_services()
         result.restarted_services = restarted
         if restarted:

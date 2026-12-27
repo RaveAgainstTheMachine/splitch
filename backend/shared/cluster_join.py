@@ -20,7 +20,7 @@ import httpx
 from backend.router.config import default_data_root
 from backend.shared.models.platform import JoinClusterResult
 from backend.shared.models.telemetry import NodeRole
-from backend.shared.subproc import run_hidden
+from backend.shared.subproc import popen_hidden, run_hidden
 from backend.shared.tls import fetch_and_verify_cluster_ca, generate_agent_csr
 from backend.shared.updater import read_install_meta, write_install_meta
 
@@ -193,20 +193,161 @@ def _archive_or_purge_router_state(
     return str(archive_dir), moved_names
 
 
-def _update_desktop_config(data_root: Path, router_url: str) -> None:
+def _update_desktop_config(data_root: Path, router_url: str) -> bool:
     desk_file = data_root / "desktop.json"
     if not desk_file.is_file():
-        return
+        return False
     try:
         raw = json.loads(desk_file.read_text(encoding="utf-8"))
         if not isinstance(raw, dict):
-            return
+            return False
     except (OSError, ValueError):
-        return
-    raw["router_url"] = router_url.rstrip("/")
+        return False
+    clean = router_url.rstrip("/")
+    changed = raw.get("router_url") != clean or raw.get("mode") != "remote"
+    raw["router_url"] = clean
     raw["mode"] = "remote"
+    if changed:
+        with contextlib.suppress(OSError):
+            desk_file.write_text(json.dumps(raw, indent=2), encoding="utf-8")
+    return changed
+
+
+def _stop_standalone_runtime_processes(data_root: Path) -> list[str]:
+    """Stop local `splitch up` and loopback-bound `tray`/`agent` processes safely."""
+    stopped: list[str] = []
+    my_pid = os.getpid()
+    try:
+        import psutil
+
+        for proc in psutil.process_iter(["pid", "cmdline"]):
+            pid = proc.info.get("pid")
+            if not pid or pid == my_pid:
+                continue
+            cmdline = " ".join(proc.info.get("cmdline") or []).lower()
+            is_local_up = "backend.cli" in cmdline and " up" in cmdline
+            is_local_agent = (
+                "backend.agent.main:app" in cmdline and "--host 127.0.0.1" in cmdline
+            )
+            is_local_tray = (
+                "backend.cli" in cmdline
+                and " tray" in cmdline
+                and ("127.0.0.1" in cmdline or "localhost" in cmdline)
+            )
+            if not (is_local_up or is_local_agent or is_local_tray):
+                continue
+            with contextlib.suppress(psutil.NoSuchProcess, psutil.AccessDenied, OSError):
+                proc.terminate()
+                try:
+                    proc.wait(timeout=3.0)
+                except psutil.TimeoutExpired:
+                    proc.kill()
+                stopped.append(f"pid:{pid}")
+    except (ImportError, OSError):
+        pass
+    return stopped
+
+
+def finalize_worker_join(
+    router_url: str,
+    *,
+    node_id: str,
+    role: NodeRole = "gpu",
+    agent_port: int = 8090,
+    engine_port: int = 8081,
+    router_pub_key: str = "",
+    data_root: Path | None = None,
+    purge_router_data: bool = False,
+    restart_tray: bool = False,
+) -> dict[str, Any]:
+    """Canonical post-registration transition from standalone to cluster worker on ALL OSes."""
+    del engine_port  # reserved for future engine service binding overrides
+    root = data_root or default_data_root()
+    clean_router = router_url.strip().rstrip("/")
+    stopped_services = _stop_and_disable_local_router(root)
+    stopped_services.extend(_stop_standalone_runtime_processes(root))
+
+    meta = read_install_meta()
+    meta["agent_only"] = True
+    meta["joined_router_url"] = clean_router
+    meta["node_id"] = node_id
+    if router_pub_key:
+        meta["router_public_key"] = router_pub_key
+    write_install_meta(meta)
+
+    desktop_updated = _update_desktop_config(root, clean_router)
+    archived_path, handled_files = _archive_or_purge_router_state(
+        root, purge=purge_router_data
+    )
+
+    # Always rewrite agent_launch.json cleanly to replace stale IDs/roles/loopback binds
+    launch_file = root / "agent_launch.json"
+    argv = [
+        sys.executable,
+        "-m",
+        "backend.cli",
+        "agent",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        str(agent_port),
+        "--role",
+        role,
+        "--id",
+        node_id,
+    ]
+    env_map: dict[str, str] = {}
+    if launch_file.is_file():
+        with contextlib.suppress(OSError, ValueError):
+            prev = json.loads(launch_file.read_text(encoding="utf-8"))
+            if isinstance(prev, dict) and isinstance(prev.get("env"), dict):
+                env_map = {
+                    str(k): str(v) for k, v in prev["env"].items() if str(k) != "SPLITCH_JOIN_TOKEN"
+                }
+    env_map["SPLITCH_NODE_ID"] = node_id
+    env_map["SPLITCH_NODE_ROLE"] = role
+    if router_pub_key:
+        env_map["SPLITCH_ROUTER_PUBLIC_KEY"] = router_pub_key
+    root.mkdir(parents=True, exist_ok=True)
     with contextlib.suppress(OSError):
-        desk_file.write_text(json.dumps(raw, indent=2), encoding="utf-8")
+        launch_file.write_text(
+            json.dumps({"argv": argv, "cwd": str(Path.cwd()), "env": env_map}, indent=2),
+            encoding="utf-8",
+        )
+        if sys.platform != "win32":
+            launch_file.chmod(0o600)
+
+    if restart_tray and (root / "desktop.json").is_file():
+        py_exe = sys.executable
+        if sys.platform == "win32":
+            sib = Path(py_exe).with_name("pythonw.exe")
+            if sib.is_file():
+                py_exe = str(sib)
+        with contextlib.suppress(OSError):
+            kwargs: dict[str, Any] = {
+                "stdin": subprocess.DEVNULL,
+                "stdout": subprocess.DEVNULL,
+                "stderr": subprocess.DEVNULL,
+                "close_fds": True,
+            }
+            if sys.platform == "win32":
+                kwargs["creationflags"] = (
+                    getattr(subprocess, "DETACHED_PROCESS", 0)
+                    | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                )
+            else:
+                kwargs["start_new_session"] = True
+            popen_hidden(
+                [py_exe, "-m", "backend.cli", "tray", "--url", clean_router],
+                **kwargs,
+            )
+
+    return {
+        "stopped_services": stopped_services,
+        "archived_path": archived_path,
+        "handled_files": handled_files,
+        "desktop_updated": desktop_updated,
+    }
 
 
 def _update_agent_launch_env(
@@ -455,34 +596,21 @@ def convert_standalone_to_worker(
                 if sys.platform != "win32":
                     cap.chmod(0o644)
 
-    # 2. Stop & disable local standalone router (keep agent & engine alive).
-    stopped_services = _stop_and_disable_local_router(root)
-
-    # 3. Flip install_meta.json to agent_only worker mode.
-    meta = read_install_meta()
-    meta["agent_only"] = True
-    meta["joined_router_url"] = clean_router
-    meta["node_id"] = resolved_id
-    if router_pub_key:
-        meta["router_public_key"] = router_pub_key
-    write_install_meta(meta)
-
-    # 4. Repoint desktop.json to the existing router URL.
-    _update_desktop_config(root, clean_router)
-
-    # 5. Archive (default) or purge unused standalone router DBs/files (never touch models/).
-    archived_path, handled_files = _archive_or_purge_router_state(
-        root, purge=purge_router_data
-    )
-
-    # 6. Pin target router Ed25519 public key into agent_launch.json (create if absent).
-    _update_agent_launch_env(
-        root,
-        router_pub_key,
-        agent_port=agent_port,
+    # 2-6. Run canonical post-registration finalizer across all OSes.
+    fin = finalize_worker_join(
+        clean_router,
         node_id=resolved_id,
         role=role,
+        agent_port=agent_port,
+        engine_port=engine_port,
+        router_pub_key=router_pub_key,
+        data_root=root,
+        purge_router_data=purge_router_data,
+        restart_tray=start_agent,
     )
+    stopped_services = fin["stopped_services"]
+    archived_path = fin["archived_path"]
+    handled_files = fin["handled_files"]
 
     if install_service and sys.platform == "win32":
         from backend.cli import _win_register_task

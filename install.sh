@@ -900,6 +900,7 @@ EOF
 else
   # Restart any already-active Splitch services & tray on manual/curl updates (no reboot needed)
   if [ -x "$SPLITCH_HOME/.venv/bin/python" ]; then
+    SPLITCH_DATA_ROOT="$SPLITCH_DATA_ROOT" "$SPLITCH_HOME/.venv/bin/python" -c 'from backend.shared.updater import reconcile_os_services; reconcile_os_services()' >/dev/null 2>&1 || true
     _restarted="$(SPLITCH_DATA_ROOT="$SPLITCH_DATA_ROOT" "$SPLITCH_HOME/.venv/bin/python" -c 'from backend.shared.updater import _restart_active_services; print(", ".join(_restart_active_services()))' 2>/dev/null || true)"
     if [ -n "$_restarted" ]; then
       ok "Restarted active services: $_restarted"

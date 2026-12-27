@@ -443,22 +443,6 @@ def _cmd_agent(args: argparse.Namespace) -> int:
             )
             r.raise_for_status()
             router_pub_key = r.headers.get("x-splitch-router-public-key", "").strip()
-            if router_pub_key:
-                from backend.shared.cluster_join import _update_agent_launch_env
-                from backend.shared.updater import read_install_meta, write_install_meta
-
-                meta = read_install_meta()
-                meta["router_public_key"] = router_pub_key
-                meta["joined_router_url"] = args.join.rstrip("/")
-                meta["node_id"] = node_id
-                write_install_meta(meta)
-                _update_agent_launch_env(
-                    default_data_root(),
-                    router_pub_key,
-                    agent_port=args.port,
-                    node_id=node_id,
-                    role=role,
-                )
             with contextlib.suppress(ValueError, OSError):
                 body = r.json()
                 if isinstance(body, dict):
@@ -475,7 +459,26 @@ def _cmd_agent(args: argparse.Namespace) -> int:
                         (cdir / "cluster-ca.pem").write_text(signed_ca, encoding="utf-8")
                         if os.name != "nt":
                             os.chmod(cdir / "cluster-ca.pem", 0o644)
+            from backend.shared.cluster_join import finalize_worker_join
+
+            finalize_worker_join(
+                args.join.rstrip("/"),
+                node_id=node_id,
+                role=role,
+                agent_port=args.port,
+                router_pub_key=router_pub_key,
+                data_root=default_data_root(),
+                restart_tray=bool((default_data_root() / "desktop.json").is_file()),
+            )
             print(f"[splitch] Joined router {args.join} as node '{node_id}' ({reg_payload['agent_url']})")
+        except httpx.HTTPStatusError as exc:
+            detail = exc.response.text.strip()[:240]
+            print(
+                f"[splitch] Error: registration rejected by {args.join} (HTTP {exc.response.status_code}): {detail}",
+                file=sys.stderr,
+            )
+            if getattr(args, "join_only", False):
+                return 1
         except httpx.HTTPError as exc:
             print(f"[splitch] Warning: failed to register with {args.join}: {exc}", file=sys.stderr)
             if getattr(args, "join_only", False):
@@ -1510,6 +1513,10 @@ def _cmd_desktop(args: argparse.Namespace) -> int:
 def _cmd_doctor(args: argparse.Namespace) -> int:
     if args.fix:
         print("[splitch] Running automated doctor fixes...")
+        from backend.shared.updater import reconcile_os_services
+
+        for msg in reconcile_os_services():
+            print(f"  ✓ {msg}")
         progress = TerminalProgress()
         for msg in fix_doctor_issues(
             engine=args.engine,

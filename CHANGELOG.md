@@ -3,6 +3,17 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.83.0] - 2026-12-27
+
+### Seamless Zero-Touch Lifecycle: Unified `finalize_worker_join()`, `reconcile_os_services()`, Non-Admin Windows Persistence & Clear Join-Token Errors
+- **LIFE-1 — Canonical `finalize_worker_join()` (`backend/shared/cluster_join.py`, `backend/cli.py`, `tests/test_seamless_lifecycle.py`):**
+  - Unified `splitch join`, `splitch agent --join`, `install.ps1 -Join`, and `install.sh --join` around `finalize_worker_join()`, stopping local `splitch up` / loopback `agent` / loopback `tray`, flipping `desktop.json` to `mode="remote"` + `router_url`, rewriting stale `agent_launch.json` (`--host 0.0.0.0`, `node_id`, `role`, `SPLITCH_ROUTER_PUBLIC_KEY`), and retargeting the tray to the remote router.
+- **LIFE-2 — Idempotent `reconcile_os_services()` (`backend/shared/updater.py`, `backend/cli.py`, `install.ps1`, `install.sh`):**
+  - Automatically invoked by `splitch update`, `splitch doctor --fix`, `install.ps1`, and `install.sh` to repair stale `desktop.json` on joined workers, enforce `--host 0.0.0.0` in `agent_launch.json`, ensure `LLAMA_CACHE` and `/opt/homebrew/bin` `PATH` in `com.splitch.llama.plist` / `splitch-llama.service`, and find Homebrew `node`/`npm` during non-interactive dashboard rebuilds.
+- **LIFE-3 — Non-Admin Windows Persistence & Clear `401` Join Diagnostics (`install.ps1`, `backend/router/app.py`, `backend/cli.py`):**
+  - Added user-level Windows Startup `.lnk` shortcut fallback when `schtasks /Create` fails in non-elevated shells (zero false `[ok]` messages).
+  - Updated `POST /api/nodes` middleware to return `"Invalid or expired join token"` when a rejected `X-Splitch-Join-Token` header is sent, and updated `cli.py` to print HTTP error detail bodies.
+
 ## [0.82.0] - 2026-12-27
 
 ### Cross-Platform Cluster Join Hardening, Pinned CA-SHA256 Bootstrap & Mac Mini TCC `engine_error` Diagnostics
