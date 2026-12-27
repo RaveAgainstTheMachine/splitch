@@ -636,3 +636,82 @@ def test_post_nodes_invalid_join_token_returns_distinct_401_under_api_key_hash(
                 f"/api/nodes/{node_id}",
                 headers={"Authorization": f"Bearer {raw_key}"},
             )
+
+
+def test_stop_standalone_runtime_processes_does_not_match_update_subcommand(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Exact CLI token check must never match `backend.cli update` when looking for `up`."""
+    import psutil
+
+    from backend.shared.cluster_join import _stop_standalone_runtime_processes
+
+    terminated: list[int] = []
+
+    class _FakeProc:
+        def __init__(self, pid: int, cmdline: list[str]) -> None:
+            self.info = {"pid": pid, "cmdline": cmdline}
+            self._pid = pid
+
+        def terminate(self) -> None:
+            terminated.append(self._pid)
+
+        def wait(self, timeout: float = 3.0) -> None:
+            return None
+
+        def kill(self) -> None:
+            return None
+
+    fake_procs = [
+        _FakeProc(99001, ["python", "-m", "backend.cli", "update"]),
+        _FakeProc(99002, ["python", "-m", "backend.cli", "up"]),
+    ]
+    monkeypatch.setattr(psutil, "process_iter", lambda _attrs=None: iter(fake_procs))
+
+    stopped = _stop_standalone_runtime_processes(tmp_path)
+    assert 99001 not in terminated
+    assert 99002 in terminated
+    assert "pid:99002" in stopped
+
+
+def test_install_llama_service_win32_uses_hidden_and_log_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows install_llama_service passes -Hidden and --log-file llama-server.log."""
+    import shutil
+    import subprocess
+    import sys
+
+    from backend.shared.engines import install_llama_service
+
+    monkeypatch.setenv("SPLITCH_DATA_ROOT", str(tmp_path))
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(shutil, "which", lambda name: "powershell.exe" if "powershell" in name else None)
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    (bin_dir / "llama-server.cmd").write_text("@echo off\n", encoding="utf-8")
+    llama_exe = tmp_path / "engines" / "llama.cpp" / "llama-server.exe"
+    llama_exe.parent.mkdir(parents=True, exist_ok=True)
+    llama_exe.write_bytes(b"MZ")
+
+    captured_cmds: list[list[str]] = []
+
+    def _fake_run(cmd: list[str], **_kwargs):
+        captured_cmds.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", _fake_run)
+
+    res = install_llama_service(
+        bin_dir=bin_dir,
+        host="0.0.0.0",
+        port=8081,
+        start_now=False,
+    )
+    assert res.ok is True
+    assert captured_cmds, "Expected PowerShell Register-ScheduledTask invocation"
+    ps_blob = " ".join(captured_cmds[0])
+    assert "-Hidden" in ps_blob
+    assert "--log-file" in ps_blob
+    assert "llama-server.log" in ps_blob

@@ -528,6 +528,19 @@ def _cmd_agent(args: argparse.Namespace) -> int:
     if ssl_cert and ssl_key:
         uv_kwargs["ssl_certfile"] = ssl_cert
         uv_kwargs["ssl_keyfile"] = ssl_key
+    # Under Windows pythonw.exe (windowless), stdout/stderr are None — route logs to agent.log
+    if sys.stdout is None or sys.stderr is None:
+        logs_dir = data_root / "logs"
+        logs_dir.mkdir(parents=True, exist_ok=True)
+        agent_log_path = logs_dir / "agent.log"
+        _rotate_log_if_large(agent_log_path)
+        with contextlib.suppress(OSError):
+            fh = open(agent_log_path, "a", encoding="utf-8", buffering=1)  # noqa: SIM115
+            if sys.stdout is None:
+                sys.stdout = fh
+            if sys.stderr is None:
+                sys.stderr = fh
+            uv_kwargs["use_colors"] = False
     try:
         uvicorn.run("backend.agent.main:app", host=args.host, port=args.port, **uv_kwargs)
     finally:
@@ -765,7 +778,7 @@ def _win_register_task(task_name: str, executable: str, arguments: str, cwd: str
             f"$action = New-ScheduledTaskAction -Execute '{_esc(executable)}' "
             f"-Argument '{_esc(arguments)}' -WorkingDirectory '{_esc(cwd)}'; "
             "$trigger = New-ScheduledTaskTrigger -AtLogOn; "
-            "$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries "
+            "$settings = New-ScheduledTaskSettingsSet -Hidden -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries "
             "-RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit (New-TimeSpan -Seconds 0) "
             "-StartWhenAvailable; "
             f"Register-ScheduledTask -TaskName '{task_name}' -Action $action -Trigger $trigger -Settings $settings -Force | Out-Null"
@@ -806,8 +819,8 @@ def _cmd_service(args: argparse.Namespace) -> int:
     if sys.platform == "win32":
         task_map = {"router": "SplitchRouter", "agent": "SplitchAgent", "llama": "SplitchLlama"}
         py_exe = sys.executable
-        if Path(py_exe).name.lower() == "pythonw.exe":
-            sib = Path(py_exe).with_name("python.exe")
+        if Path(py_exe).name.lower() == "python.exe":
+            sib = Path(py_exe).with_name("pythonw.exe")
             if sib.is_file():
                 py_exe = str(sib)
         if action == "install":

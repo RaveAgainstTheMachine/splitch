@@ -1198,15 +1198,26 @@ if ($Join) {
     New-Item -ItemType Directory -Force -Path $LogsDir | Out-Null
     $AgentLog = Join-Path $LogsDir "agent.log"
     $AgentErrLog = Join-Path $LogsDir "agent.err.log"
-    Start-Process -FilePath $VenvPython -ArgumentList $BaseAgentArgs -WindowStyle Hidden -RedirectStandardOutput $AgentLog -RedirectStandardError $AgentErrLog
-    Write-Ok "Registered node and launched splitch-agent on 0.0.0.0:$AgentPort (log: $AgentLog)"
+    $VenvPyw = Join-Path $AppDir ".venv\Scripts\pythonw.exe"
+    $AgentExe = if (Test-Path $VenvPyw) { $VenvPyw } else { $VenvPython }
+    Start-Process -FilePath $AgentExe -ArgumentList $BaseAgentArgs -WindowStyle Hidden
+    Write-Ok "Registered node and launched headless splitch-agent on 0.0.0.0:$AgentPort (log: $AgentLog)"
 
-    # Warn about Windows Defender Firewall inbound rules for router -> worker polling
+    # Auto-create Windows Defender Firewall inbound rules when elevated; warn otherwise
+    $IsAdmin = $false
+    try {
+        $IsAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    } catch {}
     try {
         foreach ($Port in @($AgentPort, $EnginePort)) {
             $Rule = Get-NetFirewallPortFilter -Protocol TCP -ErrorAction SilentlyContinue | Where-Object { $_.LocalPort -eq "$Port" } | Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object { $_.Direction -eq "Inbound" -and $_.Enabled -eq "True" -and $_.Action -eq "Allow" }
             if (-not $Rule) {
-                Write-Warn "No inbound Windows Firewall Allow rule detected for TCP $Port. Run as Admin: New-NetFirewallRule -DisplayName 'Splitch TCP $Port' -Direction Inbound -Protocol TCP -LocalPort $Port -Action Allow"
+                if ($IsAdmin) {
+                    New-NetFirewallRule -DisplayName "Splitch TCP $Port" -Direction Inbound -Protocol TCP -LocalPort $Port -Action Allow -ErrorAction SilentlyContinue | Out-Null
+                    Write-Ok "Added Windows Firewall inbound Allow rule for TCP $Port"
+                } else {
+                    Write-Warn "No inbound Windows Firewall Allow rule detected for TCP $Port. Run as Admin: New-NetFirewallRule -DisplayName 'Splitch TCP $Port' -Direction Inbound -Protocol TCP -LocalPort $Port -Action Allow"
+                }
             }
         }
     } catch {}
@@ -1214,17 +1225,17 @@ if ($Join) {
     if ($InstallService) {
         try {
             $TaskName = "SplitchAgent"
-            $TaskCmd = "`"$VenvPython`" " + ($BaseAgentArgs -join " ")
+            $TaskCmd = "`"$AgentExe`" " + ($BaseAgentArgs -join " ")
             $null = schtasks /Create /TN $TaskName /TR $TaskCmd /SC ONLOGON /F 2>&1
             if ($LASTEXITCODE -eq 0) {
-                Write-Ok "Registered Windows logon Scheduled Task '$TaskName' for splitch-agent persistence"
+                Write-Ok "Registered headless Windows logon Scheduled Task '$TaskName' for splitch-agent persistence"
             } else {
                 # Non-admin fallback: user-level Startup folder shortcut (zero elevation required)
                 $StartupDir = [Environment]::GetFolderPath("Startup")
                 $LnkPath = Join-Path $StartupDir "$TaskName.lnk"
                 $Wsh = New-Object -ComObject WScript.Shell
                 $Sc = $Wsh.CreateShortcut($LnkPath)
-                $Sc.TargetPath = $VenvPython
+                $Sc.TargetPath = $AgentExe
                 $Sc.Arguments = ($BaseAgentArgs -join " ")
                 $Sc.WorkingDirectory = $AppDir
                 $Sc.WindowStyle = 7
@@ -1233,6 +1244,16 @@ if ($Join) {
             }
         } catch {
             Write-Warn "Could not register Scheduled Task or Startup shortcut for splitch-agent: $($_.Exception.Message)"
+        }
+        if ($Engine -ne "none") {
+            try {
+                & $VenvPython -m backend.cli engine install-service --host 0.0.0.0 --port "$EnginePort"
+                if ($LASTEXITCODE -eq 0) {
+                    Write-Ok "Registered & started headless llama-server service on 0.0.0.0:$EnginePort"
+                }
+            } catch {
+                Write-Warn "Could not install llama-server service: $($_.Exception.Message)"
+            }
         }
     }
 } else {

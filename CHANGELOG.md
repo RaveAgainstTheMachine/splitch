@@ -3,6 +3,17 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.83.1] - 2026-12-27
+
+### Headless Windows Services, Live File Logging, Elevated Auto-Firewall & Worker Engine Autostart
+- **WIN-1 — Headless Windows Scheduled Tasks & Live Log Routing (`backend/shared/engines.py`, `backend/cli.py`, `install.ps1`):**
+  - Updated `install_llama_service` on Windows to pass `--log-file <data_root>/logs/llama-server.log`, set `-Hidden`, and launch `llama-server.exe` via `conhost.exe --headless` (zero visible console windows).
+  - Updated `_win_register_task`, `_cmd_service`, `cluster_join.py`, and `install.ps1` to pass `-Hidden` and use `pythonw.exe` (zero console windows), and routed `sys.stdout`/`sys.stderr` under `pythonw.exe` in `_cmd_agent` to a rotating `<data_root>/logs/agent.log` so `splitch logs` and Live System Logs stay live.
+- **WIN-2 — Elevated Auto-Firewall & Worker Engine Service on Join (`install.ps1`, `install.sh`):**
+  - Auto-created Windows Defender Firewall inbound rules (`8090`/`8081`) when `install.ps1 -Join` runs elevated, and invoked `splitch engine install-service --host 0.0.0.0` during `-Join -InstallService` (`install.ps1`) / `--join --install-service` (`install.sh`) so newly joined workers immediately come online with `engine_healthy: true`.
+- **FIX-1 — Exact CLI Token Match in `_stop_standalone_runtime_processes` (`backend/shared/cluster_join.py`, `tests/test_seamless_lifecycle.py`):**
+  - Fixed `" up" in cmdline` substring check to exact token `"up" in raw_parts` so concurrent `backend.cli update` processes are never matched.
+
 ## [0.83.0] - 2026-12-27
 
 ### Seamless Zero-Touch Lifecycle: Unified `finalize_worker_join()`, `reconcile_os_services()`, Non-Admin Windows Persistence & Clear Join-Token Errors

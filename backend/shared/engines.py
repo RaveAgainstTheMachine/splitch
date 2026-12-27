@@ -1213,18 +1213,33 @@ def install_llama_service(
 
     if sys.platform == "win32":
         task_name = "SplitchLlama"
-        exec_cmd = " ".join(f'"{a}"' if " " in a else a for a in exec_args)
+        win_llama_log = log_dir / "llama-server.log"
+        win_args = [*exec_args, "--log-file", str(win_llama_log)]
+        # Resolve .cmd shim to concrete llama-server.exe so conhost --headless runs zero windows
+        win_exe = win_args[0]
+        if win_exe.lower().endswith(".cmd"):
+            cand_exe = data_root / "engines" / "llama.cpp" / "llama-server.exe"
+            if cand_exe.is_file():
+                win_exe = str(cand_exe)
+        conhost_exe = str(Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "conhost.exe")
+        if Path(conhost_exe).is_file() and win_exe.lower().endswith(".exe"):
+            task_exec = conhost_exe
+            task_args_list = ["--headless", win_exe, *win_args[1:]]
+        else:
+            task_exec = win_exe
+            task_args_list = win_args[1:]
+        exec_cmd = " ".join(f'"{a}"' if " " in a else a for a in [task_exec, *task_args_list])
         ps_bin = shutil.which("powershell") or shutil.which("pwsh")
         if ps_bin:
             def _ps_esc(s: str) -> str:
                 return s.replace("'", "''")
 
-            args_str = " ".join(f'"{a}"' if " " in a else a for a in exec_args[1:])
+            args_str = " ".join(f'"{a}"' if " " in a else a for a in task_args_list)
             ps_script = (
-                f"$action = New-ScheduledTaskAction -Execute '{_ps_esc(exec_args[0])}' "
+                f"$action = New-ScheduledTaskAction -Execute '{_ps_esc(task_exec)}' "
                 f"-Argument '{_ps_esc(args_str)}' -WorkingDirectory '{_ps_esc(str(default_data_root()))}'; "
                 "$trigger = New-ScheduledTaskTrigger -AtLogOn; "
-                "$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries "
+                "$settings = New-ScheduledTaskSettingsSet -Hidden -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries "
                 "-RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit (New-TimeSpan -Seconds 0) "
                 "-StartWhenAvailable; "
                 f"Register-ScheduledTask -TaskName '{task_name}' -Action $action -Trigger $trigger -Settings $settings -Force | Out-Null"
@@ -1234,7 +1249,7 @@ def install_llama_service(
                 timeout=15.0,
             )
             if rc_t == 0:
-                steps.append(f"Registered Windows Task Scheduler task '{task_name}' (ONLOGON + RestartCount=3)")
+                steps.append(f"Registered headless Windows Task Scheduler task '{task_name}' (ONLOGON + RestartCount=3)")
                 if start_now:
                     rc_s, _, err_s = _run_cmd(["schtasks", "/Run", "/TN", task_name], timeout=8.0)
                     if rc_s == 0:

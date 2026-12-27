@@ -897,6 +897,9 @@ EOF
     nohup "$SPLITCH_BIN_DIR/splitch" $AGENT_ARGS >"$LOG_FILE" 2>&1 </dev/null &
     ok "Started splitch-agent in background (log: $LOG_FILE)"
   fi
+  if [ "$SPLITCH_INSTALL_SERVICE" = "1" ] && [ "${SPLITCH_ENGINE:-auto}" != "none" ]; then
+    "$SPLITCH_BIN_DIR/splitch" engine install-service --host 0.0.0.0 --port "$SPLITCH_ENGINE_PORT_OPT" >/dev/null 2>&1 && ok "Installed & started llama-server service on 0.0.0.0:$SPLITCH_ENGINE_PORT_OPT" || true
+  fi
 else
   # Restart any already-active Splitch services & tray on manual/curl updates (no reboot needed)
   if [ -x "$SPLITCH_HOME/.venv/bin/python" ]; then

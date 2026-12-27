@@ -224,14 +224,15 @@ def _stop_standalone_runtime_processes(data_root: Path) -> list[str]:
             pid = proc.info.get("pid")
             if not pid or pid == my_pid:
                 continue
-            cmdline = " ".join(proc.info.get("cmdline") or []).lower()
-            is_local_up = "backend.cli" in cmdline and " up" in cmdline
+            raw_parts = [str(p).lower() for p in (proc.info.get("cmdline") or [])]
+            cmdline = " ".join(raw_parts)
+            is_local_up = "backend.cli" in raw_parts and "up" in raw_parts
             is_local_agent = (
-                "backend.agent.main:app" in cmdline and "--host 127.0.0.1" in cmdline
+                "backend.agent.main:app" in raw_parts and "--host 127.0.0.1" in cmdline
             )
             is_local_tray = (
-                "backend.cli" in cmdline
-                and " tray" in cmdline
+                "backend.cli" in raw_parts
+                and "tray" in raw_parts
                 and ("127.0.0.1" in cmdline or "localhost" in cmdline)
             )
             if not (is_local_up or is_local_agent or is_local_tray):
@@ -617,8 +618,8 @@ def convert_standalone_to_worker(
 
         cli_args = f"-m backend.cli agent --host 0.0.0.0 --port {agent_port} --role {role} --id {resolved_id}"
         py_exe = sys.executable
-        if Path(py_exe).name.lower() == "pythonw.exe":
-            sib = Path(py_exe).with_name("python.exe")
+        if Path(py_exe).name.lower() == "python.exe":
+            sib = Path(py_exe).with_name("pythonw.exe")
             if sib.is_file():
                 py_exe = str(sib)
         with contextlib.suppress(OSError, subprocess.TimeoutExpired):
