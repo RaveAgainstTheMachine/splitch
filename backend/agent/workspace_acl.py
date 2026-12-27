@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from pathlib import Path
 from typing import Literal
 
@@ -57,7 +58,10 @@ _TOOL_REQUIRED_LEVEL: dict[str, AclLevel] = {
 def _norm_subpath(raw: str) -> str:
     cleaned = (raw or "").replace("\\", "/").strip().strip("/")
     parts = [p for p in cleaned.split("/") if p and p != "."]
-    return "/".join(parts)
+    norm = "/".join(parts)
+    if sys.platform == "win32":
+        return norm.lower()
+    return norm
 
 
 def _norm_level(raw: object, fallback: AclLevel = "deny") -> AclLevel:

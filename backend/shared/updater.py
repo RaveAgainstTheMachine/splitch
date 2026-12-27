@@ -1183,13 +1183,10 @@ def _uv_sync_cmd(uv_bin: str, resolved: Path, meta: dict, *, frozen: bool = True
     return cmd
 
 
-def _restart_detached_agent() -> bool:
-    """Restart a detached/Windows `splitch agent` recorded in `agent.pid` + `agent_launch.json`."""
+def _restart_detached_process(pid_file: Path, launch_file: Path) -> bool:
+    """Restart a detached/Windows Splitch process recorded in `<name>.pid` + `<name>_launch.json`."""
     import signal as _signal
 
-    data_root = default_data_root()
-    pid_file = data_root / "agent.pid"
-    launch_file = data_root / "agent_launch.json"
     if not pid_file.is_file() or not launch_file.is_file():
         return False
     try:
@@ -1198,6 +1195,7 @@ def _restart_detached_agent() -> bool:
         launch_cfg = json.loads(launch_file.read_text(encoding="utf-8"))
         argv = launch_cfg.get("argv")
         cwd = str(launch_cfg.get("cwd") or "")
+        saved_env = launch_cfg.get("env")
         if not isinstance(argv, list) or not argv or not all(isinstance(a, str) for a in argv):
             return False
     except (OSError, ValueError, TypeError):
@@ -1213,6 +1211,12 @@ def _restart_detached_agent() -> bool:
         "stdin": subprocess.DEVNULL,
         "close_fds": True,
     }
+    if isinstance(saved_env, dict) and saved_env:
+        merged_env = os.environ.copy()
+        for k, v in saved_env.items():
+            if isinstance(k, str) and isinstance(v, str):
+                merged_env[k] = v
+        spawn_kwargs["env"] = merged_env
     if cwd and Path(cwd).is_dir():
         spawn_kwargs["cwd"] = cwd
     if os.name == "nt":
@@ -1262,6 +1266,15 @@ def _restart_detached_agent() -> bool:
         return True
     except OSError:
         return False
+
+
+def _restart_detached_agent() -> bool:
+    """Restart a detached/Windows `splitch agent` recorded in `agent.pid` + `agent_launch.json`."""
+    data_root = default_data_root()
+    return _restart_detached_process(
+        data_root / "agent.pid",
+        data_root / "agent_launch.json",
+    )
 
 
 def _touch_tray_restart_stamp() -> None:
@@ -1335,6 +1348,12 @@ def _restart_active_services() -> list[str]:
 
     if not agent_restarted and _restart_detached_agent():
         restarted.append("splitch-agent")
+
+    if not any("router" in r for r in restarted) and _restart_detached_process(
+        default_data_root() / "router.pid",
+        default_data_root() / "router_launch.json",
+    ):
+        restarted.append("splitch-router")
 
     # Also restart a running `splitch tray` process if not already managed/restarted via launchd
     if not tray_restarted and not os.getenv("PYTEST_CURRENT_TEST"):

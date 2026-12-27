@@ -359,11 +359,34 @@ def _ensure_workspace_acl(ws_root: Path, sid_str: str) -> None:
         raise OSError(
             f"icacls /grant failed (exit {grant_proc.returncode}) for '{ws_str}': {err}"
         )
-    git_dir = ws_root.resolve() / ".git"
+    # Explicitly deny sensitive credential/vault directories inside ws_root (e.g. when ws_root is %USERPROFILE%).
+    ws_resolved = ws_root.resolve()
+    sensitive_dirs: list[Path] = [
+        ws_resolved / ".ssh",
+        ws_resolved / ".aws",
+        ws_resolved / ".gnupg",
+        ws_resolved / "AppData" / "Local" / "splitch",
+        ws_resolved / "AppData" / "Roaming" / "splitch",
+    ]
+    for sdir in sensitive_dirs:
+        if sdir.exists() and sdir.is_dir():
+            with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                run_hidden(
+                    [icacls, str(sdir), "/deny", f"*{sid_str}:(OI)(CI)F", "/Q"],
+                    capture_output=True,
+                    text=True,
+                    timeout=10.0,
+                    check=False,
+                    creationflags=cflags,
+                )
+
+    git_dir = ws_resolved / ".git"
     if git_dir.exists():
+        # In git worktrees (Swarm), `.git` is a file — (OI)(CI) inheritance flags fail on files.
+        deny_spec = f"*{sid_str}:(OI)(CI)(W,D)" if git_dir.is_dir() else f"*{sid_str}:(W,D)"
         try:
             deny_proc = run_hidden(
-                [icacls, str(git_dir), "/deny", f"*{sid_str}:(OI)(CI)W", "/Q"],
+                [icacls, str(git_dir), "/deny", deny_spec, "/Q"],
                 capture_output=True,
                 text=True,
                 timeout=10.0,

@@ -93,6 +93,8 @@ def _run_git(ws_root: Path, args: list[str], timeout: float = 15.0) -> tuple[int
             env=git_env,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout,
             check=False,
         )
@@ -796,7 +798,7 @@ def _validate_checkpoint_rel_path(workspace_root: str, subpath: str, rel_path: s
         rel_parts = target.resolve().relative_to(ws_root.resolve()).parts
     except ValueError as exc:
         raise HTTPException(status_code=403, detail=f"Path traversal blocked: {rel_path}") from exc
-    if any(p == ".git" for p in rel_parts):
+    if any(p.lower() == ".git" for p in rel_parts):
         raise HTTPException(status_code=403, detail=f"Refusing to touch protected .git path: {rel_path}")
     return ws_root, target, "/".join(rel_parts)
 

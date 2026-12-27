@@ -835,6 +835,41 @@ def smoke_check_sd_binary(binary: Path) -> tuple[bool, str]:
     return True, ""
 
 
+def _stop_windows_managed_engine_procs(exe_names: tuple[str, ...], managed_dir: Path) -> None:
+    """Stop running managed Windows engine executables before swapping `managed_dir`.
+
+    Windows locks open `.exe`/`.dll` handles, causing `managed_dir.rename(backup)` to fail
+    with `WinError 5`/`32` if `llama-server.exe` or `sd-server.exe` is still running.
+    """
+    if sys.platform != "win32":
+        return
+    try:
+        import psutil
+    except ImportError:
+        return
+    names_lo = {n.lower() for n in exe_names}
+    dir_norm = os.path.normcase(str(managed_dir.resolve()))
+    targets: list[psutil.Process] = []
+    for proc in psutil.process_iter(["name", "exe"]):
+        try:
+            pname = (proc.info.get("name") or "").lower()
+            pexe = proc.info.get("exe") or ""
+            if pname in names_lo or (pexe and os.path.normcase(pexe).startswith(dir_norm)):
+                targets.append(proc)
+        except (psutil.Error, OSError):
+            continue
+    for proc in targets:
+        with contextlib.suppress(psutil.Error, OSError):
+            proc.terminate()
+    for proc in targets:
+        try:
+            proc.wait(timeout=4.0)
+        except (psutil.TimeoutExpired, psutil.Error, OSError):
+            with contextlib.suppress(psutil.Error, OSError):
+                proc.kill()
+                proc.wait(timeout=2.0)
+
+
 def _write_llama_shim(bin_dir: Path, binary_path: Path) -> Path:
     bin_dir.mkdir(parents=True, exist_ok=True)
     lib_dir = binary_path.parent
@@ -940,6 +975,8 @@ def install_llama_from_archives(
                 top_dir.rename(cur_dir)
                 rel_bin = Path("current").joinpath(*rel_bin.parts[1:])
         if managed_dir.exists():
+            if sys.platform == "win32":
+                _stop_windows_managed_engine_procs(("llama-server.exe",), managed_dir)
             backup = managed_dir.parent / f".llama-backup-{int(time.time())}"
             if backup.exists():
                 shutil.rmtree(backup, ignore_errors=True)
@@ -1387,6 +1424,8 @@ def install_sd_from_archives(
         rel_srv = srv_bin.relative_to(staging) if srv_bin else None
         rel_cli = cli_bin.relative_to(staging) if cli_bin else None
         if managed_dir.exists():
+            if sys.platform == "win32":
+                _stop_windows_managed_engine_procs(("sd-server.exe", "sd-cli.exe"), managed_dir)
             backup = managed_dir.parent / f".sd-backup-{int(time.time())}"
             if backup.exists():
                 shutil.rmtree(backup, ignore_errors=True)

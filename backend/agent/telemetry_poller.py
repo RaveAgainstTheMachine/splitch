@@ -196,7 +196,13 @@ async def _collect_engine_models(
     client: httpx.AsyncClient,
     *,
     engine_url: str,
+    open_ports: set[int] | None = None,
 ) -> tuple[bool, EngineKind, list[LoadedModel], int | None]:
+    from backend.shared.loopback import is_loopback_url_listening
+
+    if open_ports is not None and not is_loopback_url_listening(engine_url, open_ports):
+        return False, "unknown", [], None
+
     # 0. Splitch managed MLX-LM or Strata server (/health engine/server tag + /v1/models)
     try:
         h_resp = await client.get(f"{engine_url}/health")
@@ -301,9 +307,14 @@ async def _probe_strata_sidecar(
     *,
     strata_url: str,
     engine_url: str,
+    open_ports: set[int] | None = None,
 ) -> tuple[bool, str, list[LoadedModel]]:
     """Probe the managed Strata sidecar (`127.0.0.1:8085`) without blocking hot paths."""
+    from backend.shared.loopback import is_loopback_url_listening
+
     if strata_url == engine_url:
+        return False, "", []
+    if open_ports is not None and not is_loopback_url_listening(strata_url, open_ports):
         return False, "", []
     try:
         r = await client.get(f"{strata_url}/v1/models", timeout=1.0)
@@ -380,6 +391,7 @@ async def _probe_mlx_sidecar(
     engine_kind: EngineKind,
     storage_path: str,
     mlx_installed: bool,
+    open_ports: set[int] | None = None,
 ) -> tuple[bool, str, list[LoadedModel]]:
     """Probe the concurrent Apple Silicon `mlx-lm` sidecar without blocking hot paths.
 
@@ -387,10 +399,18 @@ async def _probe_mlx_sidecar(
     models as `status="unloaded"` so they remain visible in telemetry, Alias Editor, and
     Auto-Aliases and auto-launch on first request.
     """
+    import sys
+
+    from backend.shared.loopback import is_loopback_url_listening
+
     if mlx_url == engine_url or engine_kind == "mlx-lm":
+        return False, "", []
+    if sys.platform != "darwin" and not mlx_installed:
         return False, "", []
 
     on_disk = _scan_on_disk_mlx_loaded_models(storage_path) if mlx_installed else []
+    if open_ports is not None and not is_loopback_url_listening(mlx_url, open_ports):
+        return False, "", on_disk
     by_id: dict[str, LoadedModel] = {m.id: m for m in on_disk}
     by_id_norm: dict[str, LoadedModel] = {m.id.replace("/", "--"): m for m in on_disk}
 
@@ -503,7 +523,10 @@ async def _collect_media_engine(
     *,
     media_url: str,
     engine_url: str,
+    open_ports: set[int] | None = None,
 ) -> tuple[bool, MediaEngineKind, str, list[str]]:
+    import asyncio
+
     from backend.shared.loopback import is_loopback_url_listening, listening_loopback_ports
 
     candidates: list[str] = []
@@ -514,9 +537,13 @@ async def _collect_media_engine(
             if default_url != engine_url:
                 candidates.append(default_url)
 
-    open_ports = listening_loopback_ports()
+    resolved_ports = (
+        open_ports
+        if open_ports is not None
+        else await asyncio.to_thread(listening_loopback_ports)
+    )
     for base in candidates:
-        if not is_loopback_url_listening(base, open_ports):
+        if not is_loopback_url_listening(base, resolved_ports):
             continue
         ok, kind, models = await _probe_single_media_url(client, base)
         if ok:

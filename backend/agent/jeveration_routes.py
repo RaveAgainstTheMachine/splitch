@@ -40,6 +40,10 @@ JEVERATION_PROXY_ALLOWLIST = frozenset(
 
 
 def jeveration_engine_dir() -> Path:
+    if sys.platform == "win32":
+        from backend.router.config import default_data_root
+
+        return default_data_root() / "engines" / "jeveration"
     return Path.home() / ".local" / "share" / "splitch" / "engines" / "jeveration"
 
 
@@ -102,10 +106,18 @@ def build_jeveration_status_snapshot(m: Any) -> NodeJeverationStatus:
 
 
 async def probe_jeveration_health(
-    client: httpx.AsyncClient, port: int
+    client: httpx.AsyncClient,
+    port: int,
+    *,
+    open_ports: set[int] | None = None,
 ) -> tuple[bool, float]:
+    from backend.shared.loopback import is_loopback_url_listening
+
+    url = f"http://127.0.0.1:{port}"
+    if open_ports is not None and not is_loopback_url_listening(url, open_ports):
+        return False, 0.0
     try:
-        r = await client.get(f"http://127.0.0.1:{port}/health", timeout=1.5)
+        r = await client.get(f"{url}/health", timeout=1.5)
         if r.status_code == 200:
             body = r.json()
             if isinstance(body, dict) and body.get("ready"):
@@ -136,8 +148,11 @@ def build_jeveration_agent_router(main_getter: Callable[[], Any]) -> APIRouter:
         if st.jev_install_in_progress:
             return await asyncio.to_thread(build_jeveration_status_snapshot, m)
 
+        from backend.shared.subproc import win_async_subprocess_kwargs
+        from backend.shared.updater import _find_git_bin
+
         uv_bin = shutil.which("uv")
-        git_bin = shutil.which("git")
+        git_bin = _find_git_bin()
         if not uv_bin or not git_bin:
             raise HTTPException(
                 status_code=400,
@@ -165,6 +180,7 @@ def build_jeveration_agent_router(main_getter: Callable[[], Any]) -> APIRouter:
                         str(repo_dir),
                         stdout=asyncio.subprocess.PIPE,
                         stderr=asyncio.subprocess.PIPE,
+                        **win_async_subprocess_kwargs(),
                     )
                     _, err = await asyncio.wait_for(proc.communicate(), timeout=120.0)
                     if proc.returncode != 0:
@@ -183,6 +199,7 @@ def build_jeveration_agent_router(main_getter: Callable[[], Any]) -> APIRouter:
                         str(venv_dir),
                         stdout=asyncio.subprocess.PIPE,
                         stderr=asyncio.subprocess.PIPE,
+                        **win_async_subprocess_kwargs(),
                     )
                     _, err = await asyncio.wait_for(proc.communicate(), timeout=180.0)
                     if proc.returncode != 0:

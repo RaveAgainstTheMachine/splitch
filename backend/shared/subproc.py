@@ -55,6 +55,80 @@ def run_hidden(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess[Any]:
     return subprocess.run(*args, **merged)  # noqa: PLW1510
 
 
+def win_async_subprocess_kwargs() -> dict[str, Any]:
+    """Return kwargs for `asyncio.create_subprocess_exec` that hide console windows on Windows."""
+    if sys.platform != "win32":
+        return {}
+    return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)}
+
+
+def attach_to_kill_on_close_job(pids: list[int]) -> int | None:
+    """Bind child PIDs to a Win32 Job Object with `KILL_ON_JOB_CLOSE` on Windows.
+
+    Returns the open Job handle (caller must keep it alive until shutdown, or let OS close it
+    on process exit to auto-terminate bound children). Returns `None` on non-Windows or error.
+    """
+    if sys.platform != "win32" or not pids:
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        h_job = kernel32.CreateJobObjectW(None, None)
+        if not h_job:
+            return None
+
+        class _IO_COUNTERS(ctypes.Structure):
+            _fields_ = [(f, ctypes.c_uint64) for f in ("r", "w", "o", "rt", "wt", "ot")]
+
+        class _JOBOBJECT_BASIC_LIMIT_INFORMATION(ctypes.Structure):
+            _fields_ = [
+                ("PerProcessUserTimeLimit", ctypes.c_int64),
+                ("PerJobUserTimeLimit", ctypes.c_int64),
+                ("LimitFlags", wintypes.DWORD),
+                ("MinimumWorkingSetSize", ctypes.c_size_t),
+                ("MaximumWorkingSetSize", ctypes.c_size_t),
+                ("ActiveProcessLimit", wintypes.DWORD),
+                ("Affinity", ctypes.c_size_t),
+                ("PriorityClass", wintypes.DWORD),
+                ("SchedulingClass", wintypes.DWORD),
+            ]
+
+        class _JOBOBJECT_EXTENDED_LIMIT_INFORMATION(ctypes.Structure):
+            _fields_ = [
+                ("BasicLimitInformation", _JOBOBJECT_BASIC_LIMIT_INFORMATION),
+                ("IoInfo", _IO_COUNTERS),
+                ("ProcessMemoryLimit", ctypes.c_size_t),
+                ("JobMemoryLimit", ctypes.c_size_t),
+                ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                ("PeakJobMemoryUsed", ctypes.c_size_t),
+            ]
+
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
+        JobObjectExtendedLimitInformation = 9
+        info = _JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        kernel32.SetInformationJobObject(
+            h_job,
+            JobObjectExtendedLimitInformation,
+            ctypes.byref(info),
+            ctypes.sizeof(info),
+        )
+        PROCESS_SET_QUOTA = 0x0100
+        PROCESS_TERMINATE = 0x0001
+        for pid in pids:
+            h_proc = kernel32.OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, False, int(pid))
+            if h_proc:
+                try:
+                    kernel32.AssignProcessToJobObject(h_job, h_proc)
+                finally:
+                    kernel32.CloseHandle(h_proc)
+        return int(h_job)
+    except (OSError, AttributeError, ValueError, RuntimeError):
+        return None
+
+
 def popen_hidden(*args: Any, **kwargs: Any) -> subprocess.Popen[Any]:
     """Execute `subprocess.Popen` with hidden console flags on Windows."""
     return subprocess.Popen(

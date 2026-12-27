@@ -9,7 +9,11 @@ REPO_ROOT = Path(SPECPATH).resolve().parents[1]
 ICON_PATH = REPO_ROOT / "build" / "splitch.ico"
 ICON_ARG = str(ICON_PATH) if ICON_PATH.is_file() else None
 
-hiddenimports = collect_submodules("backend")
+hiddenimports = (
+    collect_submodules("backend")
+    + collect_submodules("uvicorn")
+    + collect_submodules("websockets")
+)
 datas = [
     (str(REPO_ROOT / "dashboard" / "dist"), "dashboard/dist"),
     (str(REPO_ROOT / "install.sh"), "."),
@@ -19,7 +23,7 @@ datas = [
 if ICON_PATH.is_file():
     datas.append((str(ICON_PATH), "."))
 
-for pkg in ("uvicorn", "fastapi", "starlette", "pystray"):
+for pkg in ("uvicorn", "fastapi", "starlette", "pystray", "tzdata"):
     datas.extend(collect_data_files(pkg))
 
 a = Analysis(

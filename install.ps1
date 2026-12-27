@@ -27,6 +27,7 @@ param(
     [string]$Branch = "",
     [string]$Python = "3.12",
     [string]$Engine = "",
+    [Alias("EngineBackend")]
     [string]$Backend = "",
     [switch]$WithMedia,
     [string]$Join = "",
@@ -34,12 +35,16 @@ param(
     [string]$NodeId = "",
     [string]$NodeName = "",
     [string]$Role = "",
+    [int]$AgentPort = 8090,
+    [int]$EnginePort = 8081,
+    [switch]$InstallService,
     [switch]$YieldOnGaming,
     [string]$YieldGpus = "",
     [switch]$EnableTools,
     [switch]$NoDesktop,
     [switch]$Yes,
-    [string]$ModelsDir = ""
+    [string]$ModelsDir = "",
+    [string]$BinDir = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -47,19 +52,34 @@ $env:PYTHONUTF8 = "1"
 $env:PYTHONIOENCODING = "utf-8"
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 
-$DataRoot = if ($env:SPLITCH_DATA_ROOT) { $env:SPLITCH_DATA_ROOT } else { Join-Path $env:LOCALAPPDATA "splitch" }
-$StoragePath = if ($ModelsDir) { $ModelsDir } elseif ($env:SPLITCH_STORAGE_PATH) { $env:SPLITCH_STORAGE_PATH } else { "" }
-$AppDir = if ($Dir) { $Dir } elseif ($env:SPLITCH_HOME) { $env:SPLITCH_HOME } else { Join-Path $DataRoot "app" }
-$BinDir = Join-Path $DataRoot "bin"
-$RepoUrl = if ($Repo) { $Repo } elseif ($env:SPLITCH_REPO) { $env:SPLITCH_REPO } else { "https://github.com/RaveAgainstTheMachine/splitch.git" }
-$TargetBranch = if ($Branch) { $Branch } elseif ($env:SPLITCH_BRANCH) { $env:SPLITCH_BRANCH } else { "main" }
+# Hydrate prior install breadcrumb (%APPDATA%\splitch\install.json) when flags/env are omitted (parity with install.sh)
+$BcBase = if ($env:APPDATA) { $env:APPDATA } else { Join-Path $HOME "AppData\Roaming" }
+$BcFile = Join-Path $BcBase "splitch\install.json"
+$Breadcrumb = @{}
+if (Test-Path $BcFile) {
+    try {
+        $BcObj = Get-Content -Path $BcFile -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($BcObj) {
+            foreach ($Prop in $BcObj.PSObject.Properties) { $Breadcrumb[$Prop.Name] = $Prop.Value }
+        }
+    } catch {}
+}
+
+$DataRoot = if ($env:SPLITCH_DATA_ROOT) { $env:SPLITCH_DATA_ROOT } elseif ($Breadcrumb["data_root"]) { [string]$Breadcrumb["data_root"] } else { Join-Path $env:LOCALAPPDATA "splitch" }
+$StoragePath = if ($ModelsDir) { $ModelsDir } elseif ($env:SPLITCH_STORAGE_PATH) { $env:SPLITCH_STORAGE_PATH } elseif ($Breadcrumb["storage_path"]) { [string]$Breadcrumb["storage_path"] } else { "" }
+$AppDir = if ($Dir) { $Dir } elseif ($env:SPLITCH_HOME) { $env:SPLITCH_HOME } elseif ($Breadcrumb["install_dir"]) { [string]$Breadcrumb["install_dir"] } else { Join-Path $DataRoot "app" }
+$BinDir = if ($BinDir) { $BinDir } elseif ($Breadcrumb["bin_dir"]) { [string]$Breadcrumb["bin_dir"] } else { Join-Path $DataRoot "bin" }
+$RepoUrl = if ($Repo) { $Repo } elseif ($env:SPLITCH_REPO) { $env:SPLITCH_REPO } elseif ($Breadcrumb["repo_url"]) { [string]$Breadcrumb["repo_url"] } else { "https://github.com/RaveAgainstTheMachine/splitch.git" }
+$TargetBranch = if ($Branch) { $Branch } elseif ($env:SPLITCH_BRANCH) { $env:SPLITCH_BRANCH } elseif ($Breadcrumb["branch"]) { [string]$Breadcrumb["branch"] } else { "main" }
 $TargetEngine = if ($Engine) { $Engine } elseif ($env:SPLITCH_ENGINE) { $env:SPLITCH_ENGINE } else { "auto" }
 $TargetBackend = if ($Backend) { $Backend } elseif ($env:SPLITCH_ENGINE_BACKEND) { $env:SPLITCH_ENGINE_BACKEND } else { "auto" }
 $UvVersion = if ($env:SPLITCH_UV_VERSION) { $env:SPLITCH_UV_VERSION } else { "0.13.5" }
 $NodeVersion = if ($env:SPLITCH_NODE_VERSION) { $env:SPLITCH_NODE_VERSION } else { "22.24.0" }
-if ($env:SPLITCH_AGENT_ONLY -eq "1") { $AgentOnly = $true }
+if ($env:SPLITCH_AGENT_ONLY -eq "1" -or ($Breadcrumb["agent_only"] -eq $true -and -not $PSBoundParameters.ContainsKey("AgentOnly"))) { $AgentOnly = $true }
 if ($env:SPLITCH_NO_UI_BUILD -eq "1") { $NoUiBuild = $true }
 if ($env:SPLITCH_WITH_MEDIA -eq "1") { $WithMedia = $true }
+if ($env:SPLITCH_NO_DESKTOP -eq "1") { $NoDesktop = $true }
+if ($env:SPLITCH_LOCAL -eq "1") { $Local = $true }
 if ($env:SPLITCH_YES -eq "1") { $Yes = $true }
 
 $UninstallRegPath = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Splitch"
@@ -209,7 +229,7 @@ function Stop-SplitchProcesses([string]$RootDir) {
     $NormPrefix = $RootDir.TrimEnd("\").ToLowerInvariant() + "\"
     try {
         Get-Process -ErrorAction SilentlyContinue | Where-Object {
-            $_.ProcessName -in @("splitch", "llama-server", "sd-server", "python", "pythonw", "uv")
+            $_.ProcessName -in @("splitch", "splitchw", "llama-server", "sd-server", "sd-cli", "python", "pythonw", "uv", "node")
         } | ForEach-Object {
             $PPath = ""
             try { $PPath = $_.Path } catch {}
@@ -987,7 +1007,11 @@ Write-Ok "Installed CLI shim: $ShimPath"
 
 $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
 if (-not $UserPath) { $UserPath = "" }
-if (-not ($UserPath.Split(";") -contains $BinDir)) {
+$NormBinDir = $BinDir.TrimEnd("\").ToLowerInvariant()
+$HasBinDir = @($UserPath.Split(";") | Where-Object {
+    $_ -and ($_.Trim().TrimEnd("\").ToLowerInvariant() -eq $NormBinDir)
+}).Count -gt 0
+if (-not $HasBinDir) {
     $NewPath = if ($UserPath) { "$BinDir;$UserPath" } else { $BinDir }
     [Environment]::SetEnvironmentVariable("Path", $NewPath, "User")
     $env:PATH = "$BinDir;$env:PATH"
@@ -1053,9 +1077,13 @@ if ($TargetEngine -eq "none") {
 
 $SdMetaPath = Join-Path $DataRoot "sd_engine_meta.json"
 if ($WithMedia -or (Test-Path $SdMetaPath)) {
-    Write-Step "Installing / updating managed media engine (sd.cpp, backend=$TargetBackend)..."
-    & $VenvPython -m backend.cli engine install sd.cpp --backend $TargetBackend --bin-dir $BinDir
-    Record-Component "sd_managed"
+    if ($SacEnabled) {
+        Write-Warn "Windows 11 Smart App Control is enabled - skipping unsigned upstream sd-server.exe download."
+    } else {
+        Write-Step "Installing / updating managed media engine (sd.cpp, backend=$TargetBackend)..."
+        & $VenvPython -m backend.cli engine install sd.cpp --backend $TargetBackend --bin-dir $BinDir
+        if ($LASTEXITCODE -eq 0) { Record-Component "sd_managed" } else { Write-Warn "sd.cpp install exited $LASTEXITCODE" }
+    }
 }
 
 Show-StepBar 8 $TotalSteps "Complete"
@@ -1129,17 +1157,43 @@ try {
 
 if ($Join) {
     Write-Step "Registering and starting splitch-agent -> $Join..."
-    $AgentArgs = @("-m", "backend.cli", "agent", "--join", $Join)
-    if ($JoinToken) { $AgentArgs += @("--join-token", $JoinToken) }
-    if ($NodeId) { $AgentArgs += @("--id", $NodeId) }
-    if ($NodeName) { $AgentArgs += @("--name", $NodeName) }
-    if ($Role) { $AgentArgs += @("--role", $Role) }
-    if ($YieldOnGaming) { $AgentArgs += "--yield-on-gaming" }
-    if ($YieldGpus) { $AgentArgs += @("--yield-gpus", $YieldGpus) }
-    if ($EnableTools) { $AgentArgs += "--enable-tools" }
-    & $VenvPython @($AgentArgs + "--join-only")
-    Start-Process -FilePath $VenvPython -ArgumentList ($AgentArgs | Where-Object { $_ -ne "--join-token" -and $_ -ne $JoinToken -and $_ -ne "--join" -and $_ -ne $Join }) -WindowStyle Hidden
-    Write-Ok "Registered node and launched splitch-agent in background"
+    $BaseAgentArgs = @("-m", "backend.cli", "agent", "--port", "$AgentPort", "--engine-url", "http://127.0.0.1:$EnginePort")
+    if ($NodeId) { $BaseAgentArgs += @("--id", $NodeId) }
+    if ($NodeName) { $BaseAgentArgs += @("--name", $NodeName) }
+    if ($Role) { $BaseAgentArgs += @("--role", $Role) }
+    if ($YieldOnGaming) { $BaseAgentArgs += "--yield-on-gaming" }
+    if ($YieldGpus) { $BaseAgentArgs += @("--yield-gpus", $YieldGpus) }
+    if ($EnableTools) { $BaseAgentArgs += "--enable-tools" }
+    if ($StoragePath) { $BaseAgentArgs += @("--storage-path", $StoragePath) }
+
+    $PrevJoinTok = $env:SPLITCH_JOIN_TOKEN
+    try {
+        if ($JoinToken) { $env:SPLITCH_JOIN_TOKEN = $JoinToken }
+        & $VenvPython @($BaseAgentArgs + @("--join", $Join, "--join-only"))
+        if ($LASTEXITCODE -ne 0) {
+            throw "splitch-agent registration against $Join failed (exit $LASTEXITCODE)"
+        }
+    } finally {
+        $env:SPLITCH_JOIN_TOKEN = $PrevJoinTok
+    }
+
+    $LogsDir = Join-Path $DataRoot "logs"
+    New-Item -ItemType Directory -Force -Path $LogsDir | Out-Null
+    $AgentLog = Join-Path $LogsDir "agent.log"
+    $AgentErrLog = Join-Path $LogsDir "agent.err.log"
+    Start-Process -FilePath $VenvPython -ArgumentList $BaseAgentArgs -WindowStyle Hidden -RedirectStandardOutput $AgentLog -RedirectStandardError $AgentErrLog
+    Write-Ok "Registered node and launched splitch-agent in background (log: $AgentLog)"
+
+    if ($InstallService) {
+        try {
+            $TaskName = "SplitchAgent"
+            $TaskCmd = "`"$VenvPython`" " + ($BaseAgentArgs -join " ")
+            schtasks /Create /TN $TaskName /TR $TaskCmd /SC ONLOGON /F | Out-Null
+            Write-Ok "Registered Windows logon Scheduled Task '$TaskName' for splitch-agent persistence"
+        } catch {
+            Write-Warn "Could not register Scheduled Task for splitch-agent: $($_.Exception.Message)"
+        }
+    }
 } else {
     try {
         $Restarted = (& $VenvPython -c "from backend.shared.updater import _restart_active_services; print(', '.join(_restart_active_services()))" 2>$null).Trim()

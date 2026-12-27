@@ -439,10 +439,30 @@ def _cmd_agent(args: argparse.Namespace) -> int:
     agent_launch_file = data_root / "agent_launch.json"
     with contextlib.suppress(OSError):
         agent_pid_file.write_text(str(os.getpid()), encoding="utf-8")
+        # Strip one-shot --join / --join-token flags so restarts never replay expired tokens.
+        sanitized_argv: list[str] = []
+        raw_argv = list(sys.argv[1:])
+        idx = 0
+        while idx < len(raw_argv):
+            tok = raw_argv[idx]
+            if tok in ("--join", "--join-token"):
+                idx += 2
+                continue
+            if tok.startswith(("--join=", "--join-token=")):
+                idx += 1
+                continue
+            sanitized_argv.append(tok)
+            idx += 1
+        persisted_env = {
+            k: v
+            for k, v in os.environ.items()
+            if k.startswith("SPLITCH_") and k != "SPLITCH_JOIN_TOKEN"
+        }
         launch_payload = json.dumps(
             {
-                "argv": [sys.executable, "-m", "backend.cli", *sys.argv[1:]],
+                "argv": [sys.executable, "-m", "backend.cli", *sanitized_argv],
                 "cwd": os.getcwd(),
+                "env": persisted_env,
             },
             indent=2,
         )
@@ -596,6 +616,25 @@ def _maybe_start_local_llama_server(
     logs_dir = data_root / "logs"
     for d in (storage_dir, kv_dir, logs_dir):
         d.mkdir(parents=True, exist_ok=True)
+
+    # Honor persisted engine_runtime.json overrides (parity with Linux systemd/launchd drop-in).
+    rt_cfg: dict[str, Any] = {}
+    rt_file = data_root / "engine_runtime.json"
+    if rt_file.is_file():
+        with contextlib.suppress(OSError, ValueError):
+            parsed_rt = json.loads(rt_file.read_text(encoding="utf-8"))
+            if isinstance(parsed_rt, dict):
+                rt_cfg = parsed_rt
+    ctx_size = str(rt_cfg.get("ctx_size") or 8192)
+    parallel = str(rt_cfg.get("parallel") or 1)
+    ctk = str(rt_cfg.get("cache_type_k") or "q8_0")
+    ctv = str(rt_cfg.get("cache_type_v") or "q8_0")
+    models_max = str(rt_cfg.get("models_max") or 1)
+    sleep_idle = str(rt_cfg.get("sleep_idle_seconds") or 600)
+    flash_attn = "on" if rt_cfg.get("flash_attn", True) else "off"
+    kv_enabled = bool(rt_cfg.get("kv_paging_enabled", True))
+    eff_kv_dir = str(rt_cfg.get("slot_save_path") or "").strip() or str(kv_dir)
+
     cmd = [
         str(llama_bin),
         "--host",
@@ -604,25 +643,26 @@ def _maybe_start_local_llama_server(
         str(port),
         "--models-dir",
         str(storage_dir),
-        "--slot-save-path",
-        str(kv_dir),
         "--models-max",
-        "1",
+        models_max,
         "--sleep-idle-seconds",
-        "600",
+        sleep_idle,
         "--ctx-size",
-        "8192",
+        ctx_size,
         "--parallel",
-        "1",
+        parallel,
         "--cache-type-k",
-        "q8_0",
+        ctk,
         "--cache-type-v",
-        "q8_0",
+        ctv,
         "--fit",
         "on",
         "--flash-attn",
-        "on",
+        flash_attn,
     ]
+    if kv_enabled:
+        Path(eff_kv_dir).mkdir(parents=True, exist_ok=True)
+        cmd.extend(["--slot-save-path", eff_kv_dir])
     llama_log_path = logs_dir / "llama-server.log"
     llama_log_fh = open(llama_log_path, "ab")  # noqa: SIM115
     try:
@@ -714,6 +754,32 @@ def _cmd_up(args: argparse.Namespace) -> int:
         stdout=agent_log_fh,
         stderr=agent_log_fh,
     )
+    from backend.shared.subproc import attach_to_kill_on_close_job
+
+    child_pids = [agent_proc.pid]
+    if llama_proc is not None and llama_proc.pid:
+        child_pids.append(llama_proc.pid)
+    _win_job_handle = attach_to_kill_on_close_job(child_pids)
+
+    router_pid_file = data_root / "router.pid"
+    router_launch_file = data_root / "router_launch.json"
+    with contextlib.suppress(OSError):
+        router_pid_file.write_text(str(os.getpid()), encoding="utf-8")
+        router_launch_file.write_text(
+            json.dumps(
+                {
+                    "argv": [sys.executable, "-m", "backend.cli", *sys.argv[1:]],
+                    "cwd": os.getcwd(),
+                    "env": {k: v for k, v in env.items() if k.startswith("SPLITCH_")},
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        if os.name != "nt":
+            os.chmod(router_pid_file, 0o600)
+            os.chmod(router_launch_file, 0o600)
+
     time.sleep(0.8)
     early_rc = agent_proc.poll()
     if early_rc is not None:
@@ -730,6 +796,9 @@ def _cmd_up(args: argparse.Namespace) -> int:
         os.environ.update(env)
         uvicorn.run("backend.router.app:app", host=args.host, port=args.port, **extra)
     finally:
+        with contextlib.suppress(OSError):
+            if router_pid_file.is_file() and router_pid_file.read_text(encoding="utf-8").strip() == str(os.getpid()):
+                router_pid_file.unlink(missing_ok=True)
         agent_proc.terminate()
         try:
             agent_proc.wait(timeout=3.0)
@@ -746,6 +815,11 @@ def _cmd_up(args: argparse.Namespace) -> int:
         if llama_log_fh is not None:
             with contextlib.suppress(OSError):
                 llama_log_fh.close()
+        if _win_job_handle is not None and sys.platform == "win32":
+            with contextlib.suppress(Exception):
+                import ctypes
+
+                ctypes.WinDLL("kernel32").CloseHandle(_win_job_handle)
         if ephemeral_dir is not None:
             ephemeral_dir.cleanup()
     return 0
@@ -787,14 +861,36 @@ def _cmd_tls(args: argparse.Namespace) -> int:
                 print(f"[splitch] Failed to initialize Cluster CA: {exc}", file=sys.stderr)
                 return 1
         if sys.platform == "win32":
+            if os.getenv("SSH_CONNECTION") or os.getenv("SSH_TTY"):
+                print(
+                    "[splitch] Detected headless SSH session on Windows: `certutil -user -addstore Root` "
+                    "requires an interactive desktop confirmation dialog.",
+                    file=sys.stderr,
+                )
+                print(
+                    f"  Run locally on the Windows desktop or from an elevated admin shell:\n"
+                    f"    certutil -addstore Root \"{ca_cert}\"",
+                    file=sys.stderr,
+                )
+                return 1
             certutil = shutil.which("certutil") or "certutil.exe"
-            proc = run_hidden(
-                [certutil, "-user", "-addstore", "Root", str(ca_cert)],
-                capture_output=True,
-                text=True,
-                timeout=15.0,
-                check=False,
-            )
+            try:
+                proc = run_hidden(
+                    [certutil, "-user", "-addstore", "Root", str(ca_cert)],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=15.0,
+                    check=False,
+                )
+            except subprocess.TimeoutExpired:
+                print(
+                    "[splitch] certutil timed out waiting for the Windows Security Warning dialog. "
+                    f"Run locally or from an elevated shell: certutil -addstore Root \"{ca_cert}\"",
+                    file=sys.stderr,
+                )
+                return 1
             if proc.returncode != 0:
                 print(f"[splitch] certutil failed: {proc.stderr or proc.stdout}", file=sys.stderr)
                 return 1

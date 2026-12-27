@@ -22,7 +22,9 @@ import json
 import os
 import re
 import secrets as py_secrets
+import shutil
 import stat
+import subprocess
 import sys
 import threading
 import time
@@ -86,8 +88,37 @@ _VERIFIED_CACHE_MAX = 64
 # ── Atomic Private File I/O ──────────────────────────────────────────────────
 
 
+def _harden_windows_private_path(path: Path) -> None:
+    """Restrict a secret file on Windows NTFS to current user + SYSTEM (equivalent to chmod 0600)."""
+    if sys.platform != "win32":
+        return
+    icacls = shutil.which("icacls") or "icacls.exe"
+    user = os.getenv("USERNAME", "").strip()
+    domain = os.getenv("USERDOMAIN", "").strip()
+    principal = f"{domain}\\{user}" if (domain and user) else user
+    if not principal:
+        return
+    from backend.shared.subproc import run_hidden
+
+    with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+        run_hidden(
+            [
+                icacls,
+                str(path),
+                "/inheritance:r",
+                "/grant:r",
+                f"{principal}:(F)",
+                "*S-1-5-18:(F)",
+                "/Q",
+            ],
+            capture_output=True,
+            timeout=5.0,
+            check=False,
+        )
+
+
 def write_private_bytes(path: Path, data: bytes) -> None:
-    """Atomically write `data` to `path` with strict owner-only permissions (0600 on POSIX)."""
+    """Atomically write `data` to `path` with strict owner-only permissions (0600 on POSIX, owner-only ACL on Windows)."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.parent / f".{path.name}.{py_secrets.token_hex(6)}.tmp"
     if sys.platform != "win32":
@@ -107,6 +138,8 @@ def write_private_bytes(path: Path, data: bytes) -> None:
     if sys.platform != "win32":
         with contextlib.suppress(OSError):
             path.chmod(0o600)
+    else:
+        _harden_windows_private_path(path)
 
 
 def write_private_text(path: Path, text: str) -> None:

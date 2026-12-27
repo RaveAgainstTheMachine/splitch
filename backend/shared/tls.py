@@ -64,6 +64,10 @@ def _chmod_private(path: Path) -> None:
     if sys.platform != "win32":
         with contextlib.suppress(OSError):
             path.chmod(0o600)
+    else:
+        from backend.shared.secrets import _harden_windows_private_path
+
+        _harden_windows_private_path(path)
 
 
 def _chmod_public(path: Path) -> None:

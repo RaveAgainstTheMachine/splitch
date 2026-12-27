@@ -50,6 +50,7 @@ LLM_PROCESS_TOKENS = (
     "jeveration",
     "jeveration_worker",
     "comfyui",
+    "colibri",
 )
 
 PCI_VENDOR_MAP: dict[str, GpuVendor] = {
@@ -454,11 +455,30 @@ def parse_xpu_smi_stats_json(raw_json: str) -> dict[str, float | None]:
     return out
 
 
+def _is_amd_igpu(name: str, dedicated_vram_mb: float) -> bool:
+    """Return True when an AMD GPU on Windows is an integrated APU (Radeon Graphics / 680M / 780M / 890M)."""
+    low = (name or "").lower()
+    if any(tok in low for tok in ("rx ", "radeon pro", "instinct", "firepro", "w7", "w6")):
+        return False
+    if any(tok in low for tok in ("radeon(tm) graphics", "amd radeon graphics", "vega", "680m", "780m", "880m", "890m", "8060s")):
+        return dedicated_vram_mb <= 4096.0
+    return 0.0 < dedicated_vram_mb <= 1024.0
+
+
+def _decode_reg_qword(raw: Any) -> int:
+    """Decode Windows registry `HardwareInformation.qwMemorySize` (int/float or REG_BINARY byte list)."""
+    if isinstance(raw, (int, float)) and raw > 0:
+        return int(raw)
+    if isinstance(raw, (list, tuple)) and raw and all(isinstance(b, int) and 0 <= b <= 255 for b in raw):
+        return int.from_bytes(bytes(raw), byteorder="little", signed=False)
+    return 0
+
+
 def parse_windows_cim_json(raw_json: str, reg_vram_json: str = "") -> list[GpuDevice]:
     """
     Parse Windows `Win32_VideoController` JSON combined with optional 64-bit registry
     `HardwareInformation.qwMemorySize` JSON (which fixes WMI's 4 GB uint32 AdapterRAM cap)
-    and WDDM 50% shared RAM budgeting for Intel integrated GPUs.
+    and WDDM 50% shared RAM budgeting for Intel and AMD integrated GPUs.
     """
     if not raw_json:
         return []
@@ -477,9 +497,10 @@ def parse_windows_cim_json(raw_json: str, reg_vram_json: str = "") -> list[GpuDe
                 if not isinstance(rit, dict):
                     continue
                 rname = str(rit.get("DriverDesc") or "").strip().lower()
-                qmem = rit.get("qwMemorySize")
-                if rname and isinstance(qmem, (int, float)) and qmem > 0:
-                    reg_vram_by_name[rname] = round(float(qmem) / (1024 * 1024), 1)
+                qmem = _decode_reg_qword(rit.get("qwMemorySize"))
+                if rname and qmem > 0:
+                    mb = round(float(qmem) / (1024 * 1024), 1)
+                    reg_vram_by_name[rname] = max(reg_vram_by_name.get(rname, 0.0), mb)
         except ValueError:
             pass
 
@@ -499,7 +520,9 @@ def parse_windows_cim_json(raw_json: str, reg_vram_json: str = "") -> list[GpuDe
         vram_used = 0.0
         vram_free = vram_mb
         is_unified = False
-        if vendor == "intel" and _is_intel_igpu(name, vram_mb):
+        if (vendor == "intel" and _is_intel_igpu(name, vram_mb)) or (
+            vendor == "amd" and _is_amd_igpu(name, vram_mb)
+        ):
             is_unified = True
             vram_mb, vram_used, vram_free = _shared_igpu_vram_budget_mb()
         gpus.append(
@@ -807,8 +830,10 @@ def recommend_backend_from_gpus(
     if not gpus:
         return "cpu"
 
-    # Separate discrete/compute GPUs from tiny iGPUs when deciding single vs mixed-vendor
-    meaningful = [g for g in gpus if not g.is_unified or g.vram_total_mb >= 2048.0] or gpus
+    # Prefer discrete GPUs when deciding single vs mixed-vendor so hybrid laptops
+    # (e.g. Intel/AMD iGPU + NVIDIA RTX dGPU) select `cuda` instead of `vulkan`.
+    discrete = [g for g in gpus if not g.is_unified]
+    meaningful = discrete or [g for g in gpus if g.vram_total_mb >= 2048.0] or gpus
     vendors = {g.vendor for g in meaningful}
 
     if len(vendors) > 1:
@@ -852,13 +877,17 @@ def summarize_gpus(gpus: list[GpuDevice]) -> dict[str, Any]:
         parts = [f"{cnt}× {name}" if cnt > 1 else name for name, cnt in counts.items()]
         label = " + ".join(parts)
 
+    # On hybrid hosts (discrete dGPU + integrated iGPU), report discrete VRAM capacity
+    # instead of inflating VRAM totals with the iGPU's 50% shared system RAM budget.
+    discrete = [g for g in gpus if not g.is_unified]
+    vram_scope = discrete if discrete else gpus
     temps = [g.temp_c for g in gpus if g.temp_c is not None]
     vendors = sorted({g.vendor for g in gpus})
     return {
         "gpu_name": label,
-        "vram_total_mb": round(sum(g.vram_total_mb for g in gpus), 1),
-        "vram_used_mb": round(sum(g.vram_used_mb for g in gpus), 1),
-        "vram_free_mb": round(sum(g.vram_free_mb for g in gpus), 1),
+        "vram_total_mb": round(sum(g.vram_total_mb for g in vram_scope), 1),
+        "vram_used_mb": round(sum(g.vram_used_mb for g in vram_scope), 1),
+        "vram_free_mb": round(sum(g.vram_free_mb for g in vram_scope), 1),
         "gpu_util_percent": round(max((g.util_percent for g in gpus), default=0.0), 1),
         "gpu_temp_c": max(temps) if temps else None,
         "non_llm_vram_mb": round(sum(g.non_llm_vram_mb for g in gpus), 1),
@@ -989,11 +1018,138 @@ async def _collect_vulkan_async() -> list[GpuDevice]:
 
 _WIN_CIM_PS_SCRIPT = (
     "$vc = @(Get-CimInstance Win32_VideoController | Select-Object Name,AdapterRAM,PNPDeviceID); "
-    "$reg = @(Get-ItemProperty -Path 'HKLM:\\SYSTEM\\ControlSet001\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}\\0*' "
+    "$reg = @(Get-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}\\0*' "
     "-Name 'DriverDesc','HardwareInformation.qwMemorySize' -ErrorAction SilentlyContinue | "
     "ForEach-Object { @{ DriverDesc = $_.DriverDesc; qwMemorySize = $_.'HardwareInformation.qwMemorySize' } }); "
     "@{ vc = $vc; reg = $reg } | ConvertTo-Json -Depth 4 -Compress"
 )
+
+
+def parse_windows_pdh_samples(samples: list[dict[str, Any]]) -> dict[str, float]:
+    """Aggregate Windows PDH GPU Engine/Memory counter samples into live telemetry.
+
+    Accepts a list of `{path, value}` dicts from `\\GPU Engine(*)\\Utilization Percentage`
+    and `\\GPU Adapter Memory(*)\\Dedicated Usage` / `Shared Usage`.
+    """
+    max_util = 0.0
+    ded_bytes = 0.0
+    shared_bytes = 0.0
+    for item in samples:
+        if not isinstance(item, dict):
+            continue
+        path = str(item.get("path") or "").lower()
+        val = item.get("value")
+        if not isinstance(val, (int, float)) or val < 0:
+            continue
+        if "gpu engine(" in path and "utilization percentage" in path:
+            max_util = max(max_util, min(100.0, float(val)))
+        elif "gpu adapter memory(" in path and "dedicated usage" in path:
+            ded_bytes += float(val)
+        elif "gpu adapter memory(" in path and "shared usage" in path:
+            shared_bytes += float(val)
+    return {
+        "util_percent": round(max_util, 1),
+        "dedicated_used_mb": round(ded_bytes / (1024 * 1024), 1),
+        "shared_used_mb": round(shared_bytes / (1024 * 1024), 1),
+    }
+
+
+_WIN_PDH_CACHE: tuple[float, dict[str, float]] | None = None
+_WIN_PDH_CACHE_TTL_S = 2.0
+
+
+def _collect_windows_pdh_stats_sync() -> dict[str, float]:
+    """Query live Windows 11 WDDM GPU utilization & memory via `pdh.dll` (zero subprocesses)."""
+    global _WIN_PDH_CACHE
+    if sys.platform != "win32":
+        return {}
+    now = time.monotonic()
+    if _WIN_PDH_CACHE is not None and (now - _WIN_PDH_CACHE[0]) < _WIN_PDH_CACHE_TTL_S:
+        return dict(_WIN_PDH_CACHE[1])
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        pdh = ctypes.WinDLL("pdh.dll")
+        h_query = wintypes.HANDLE()
+        if pdh.PdhOpenQueryW(None, 0, ctypes.byref(h_query)) != 0:
+            return {}
+        try:
+            counters = [
+                r"\GPU Engine(*)\Utilization Percentage",
+                r"\GPU Adapter Memory(*)\Dedicated Usage",
+                r"\GPU Adapter Memory(*)\Shared Usage",
+            ]
+            handles = []
+            for path in counters:
+                h_cnt = wintypes.HANDLE()
+                if pdh.PdhAddEnglishCounterW(h_query, path, 0, ctypes.byref(h_cnt)) == 0:
+                    handles.append((path, h_cnt))
+            if not handles:
+                return {}
+            # First sample primes rate counters (Utilization Percentage); second reads delta.
+            pdh.PdhCollectQueryData(h_query)
+            time.sleep(0.05)
+            if pdh.PdhCollectQueryData(h_query) != 0:
+                return {}
+
+            PDH_FMT_DOUBLE = 0x00000200
+            PDH_MORE_DATA = 0x800007D2
+
+            class _PDH_FMT_COUNTERVALUE(ctypes.Structure):
+                _fields_ = [("CStatus", wintypes.DWORD), ("doubleValue", ctypes.c_double)]
+
+            class _PDH_FMT_COUNTERVALUE_ITEM_W(ctypes.Structure):
+                _fields_ = [("szName", wintypes.LPWSTR), ("FmtValue", _PDH_FMT_COUNTERVALUE)]
+
+            samples: list[dict[str, Any]] = []
+            for path, h_cnt in handles:
+                buf_size = wintypes.DWORD(0)
+                item_count = wintypes.DWORD(0)
+                res = pdh.PdhGetFormattedCounterArrayW(
+                    h_cnt, PDH_FMT_DOUBLE, ctypes.byref(buf_size), ctypes.byref(item_count), None
+                )
+                if res != PDH_MORE_DATA or buf_size.value == 0:
+                    continue
+                buf = (ctypes.c_byte * buf_size.value)()
+                res = pdh.PdhGetFormattedCounterArrayW(
+                    h_cnt, PDH_FMT_DOUBLE, ctypes.byref(buf_size), ctypes.byref(item_count), buf
+                )
+                if res != 0:
+                    continue
+                items_arr = ctypes.cast(buf, ctypes.POINTER(_PDH_FMT_COUNTERVALUE_ITEM_W))
+                for i in range(item_count.value):
+                    it = items_arr[i]
+                    if it.FmtValue.CStatus == 0:
+                        samples.append({"path": path, "value": float(it.FmtValue.doubleValue)})
+            parsed = parse_windows_pdh_samples(samples)
+            _WIN_PDH_CACHE = (now, parsed)
+            return parsed
+        finally:
+            pdh.PdhCloseQuery(h_query)
+    except (OSError, AttributeError, ValueError, RuntimeError):
+        return {}
+
+
+def _apply_windows_pdh_stats(win_gpus: list[GpuDevice], pdh_stats: dict[str, float]) -> list[GpuDevice]:
+    """Overlay live PDH utilization & memory onto Windows CIM GPUs."""
+    if not win_gpus or not pdh_stats:
+        return win_gpus
+    util = float(pdh_stats.get("util_percent") or 0.0)
+    ded_used = float(pdh_stats.get("dedicated_used_mb") or 0.0)
+    shared_used = float(pdh_stats.get("shared_used_mb") or 0.0)
+    out: list[GpuDevice] = []
+    for g in win_gpus:
+        if g.is_unified:
+            used = max(g.vram_used_mb, round(ded_used + shared_used, 1)) if (ded_used or shared_used) else g.vram_used_mb
+            used = min(used, g.vram_total_mb) if g.vram_total_mb > 0 else used
+            free = round(max(0.0, g.vram_total_mb - used), 1)
+            out.append(g.model_copy(update={"util_percent": util, "vram_used_mb": used, "vram_free_mb": free}))
+        else:
+            used = min(ded_used, g.vram_total_mb) if (ded_used > 0 and g.vram_total_mb > 0) else g.vram_used_mb
+            free = round(max(0.0, g.vram_total_mb - used), 1) if g.vram_total_mb > 0 else g.vram_free_mb
+            out.append(g.model_copy(update={"util_percent": util, "vram_used_mb": used, "vram_free_mb": free}))
+    return out
 
 
 def _parse_win_combined_json(out: str) -> list[GpuDevice]:
@@ -1121,10 +1277,14 @@ async def collect_all_gpus(
     if _STATIC_XPU_CACHE is None:
         _STATIC_XPU_CACHE = await _collect_intel_xpu_async()
     if _STATIC_WIN_CACHE is None:
-        _STATIC_WIN_CACHE = await _collect_windows_cim_async()
-
+        win_found = await _collect_windows_cim_async()
+        if win_found:
+            _STATIC_WIN_CACHE = win_found
     live_xpu = await _poll_intel_xpu_stats_async(_STATIC_XPU_CACHE) if _STATIC_XPU_CACHE else []
     live_win = _refresh_windows_unified_vram(_STATIC_WIN_CACHE) if _STATIC_WIN_CACHE else []
+    if live_win and sys.platform == "win32" and not nv_gpus and not rocm_gpus:
+        pdh_stats = await asyncio.to_thread(_collect_windows_pdh_stats_sync)
+        live_win = _apply_windows_pdh_stats(live_win, pdh_stats)
 
     base_merged = merge_gpu_lists(
         nv_gpus, rocm_gpus, live_xpu, drm_gpus, live_win

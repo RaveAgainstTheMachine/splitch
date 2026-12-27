@@ -3,6 +3,28 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.77.0] - 2026-12-27
+
+### Windows 11 Full Linux-Parity Release: Live PDH GPU Telemetry, Managed Engine Config, Win32 Job Objects, NTFS Secret ACLs & `install.ps1` Parity
+- **WP-1 — Live Windows 11 GPU Telemetry & Loopback Stall Elimination (`backend/shared/gpu_probe.py`, `backend/agent/telemetry_poller.py`, `backend/agent/jeveration_routes.py`, `backend/agent/main.py`, `tests/test_windows_parity_v2.py`):**
+  - Added zero-subprocess Win32 `pdh.dll` GPU telemetry (`_collect_windows_pdh_stats_sync`, `parse_windows_pdh_samples`) so Intel UHD/Arc and AMD Adrenalin GPUs on Windows 11 report live GPU utilization % and dedicated/shared VRAM usage.
+  - Eliminated the 10–12s Windows loopback stall in `AgentState.poll_once()` by passing a single `listening_loopback_ports()` snapshot into `_collect_engine_models`, `_probe_strata_sidecar`, `_probe_mlx_sidecar` (skipped on non-Darwin when uninstalled), `_collect_media_engine`, and `probe_jeveration_health`.
+  - Fixed hybrid laptop backend detection (`recommend_backend_from_gpus` keeps `cuda` on NVIDIA dGPU + iGPU laptops instead of switching to `vulkan`), stopped `summarize_gpus()` from inflating discrete VRAM with iGPU shared RAM, decoded `REG_BINARY` `qwMemorySize`, switched CIM registry lookup to `CurrentControlSet`, added AMD APU detection (`_is_amd_igpu`), avoided caching empty CIM timeouts, and added `"colibri"` to `LLM_PROCESS_TOKENS`.
+- **WP-2 — Managed Engine Runtime Config, Clean Swaps & Win32 Process Lifecycle (`backend/agent/engine_config_routes.py`, `backend/shared/subproc.py`, `backend/shared/engines.py`, `backend/shared/updater.py`, `backend/cli.py`, `backend/agent/main.py`, `backend/agent/media_routes.py`, `backend/agent/strata_routes.py`, `backend/shared/strata_manager.py`, `backend/agent/jeveration_routes.py`, `tests/test_windows_parity_v2.py`):**
+  - Enabled `GET/POST /engine/runtime-config` on Windows (`kind="managed_process"`, applying `engine_runtime.json` in both `splitch up` and `_restart_managed_llama_process_sync`).
+  - Added Win32 `KILL_ON_JOB_CLOSE` Job Object (`attach_to_kill_on_close_job`) in `splitch up` to prevent orphan `agent`/`llama-server` processes, stopped running `llama-server.exe`/`sd-server.exe` before Windows archive swaps (`_stop_windows_managed_engine_procs`), and handled mmap `PermissionError` during Windows GGUF deletion.
+  - Preserved sanitized `env` (stripping one-shot `--join-token`) in `agent_launch.json` + added `router.pid`/`router_launch.json` restart parity in `_restart_active_services()`.
+  - Fixed Windows `PATH`, `CREATE_NO_WINDOW` (`win_async_subprocess_kwargs`), `.cmd` shim resolution, and `default_data_root()` paths across `media_routes.py`, `strata_routes.py`, `strata_manager.py`, and `jeveration_routes.py`.
+- **WP-3 — System Tray, Shortcuts, Notifications & Packaging (`backend/desktop/tray.py`, `backend/desktop/shortcuts.py`, `infra/windows/splitch.spec`, `tests/test_windows_parity_v2.py`):**
+  - Eliminated ghost Windows tray icons on `_reexec_tray`, added Per-Monitor-V2 DPI awareness, thread-safe `pystray` update locking, and multi-line tooltips.
+  - Fixed `resolve_splitch_gui_cmd()` to upgrade `.cmd`/console shims to `splitchw.exe`/`pythonw.exe` (preventing `Startup\Splitch Tray.lnk` console flashes), wired OneDrive Desktop support (`_windows_desktop_dirs`), set shortcut `WorkingDirectory`, used PowerShell's registered AUMID for Windows 11 Toast notifications, wired `agent.pid` stop/restart in remote mode, and bundled `tzdata` + `uvicorn`/`websockets` submodules in `infra/windows/splitch.spec`.
+- **WP-4 — Windows Security, NTFS Owner-Only ACLs, Workspace Tools & Sandbox (`backend/shared/secrets.py`, `backend/shared/tls.py`, `backend/agent/tools.py`, `backend/agent/workspace_acl.py`, `backend/agent/win_sandbox.py`, `backend/agent/workspace_git.py`, `backend/cli.py`, `tests/test_windows_parity_v2.py`):**
+  - Added `_harden_windows_private_path()` (NTFS owner-only + SYSTEM `icacls`) to `write_private_bytes()` and TLS `_chmod_private()`.
+  - Hardened `win_sandbox.py` to deny `.ssh`/`.aws`/`.gnupg`/`AppData\Local\splitch` inside `%USERPROFILE%` workspaces and handle `.git` files in Swarm worktrees without invalid `(OI)(CI)` flags.
+  - Blocked UNC `\\server\share` paths in `resolve_workspace_path()`, case-folded `.git` and `workspace_acl` checks on Windows, hardened `grep_search()` against symlink escape and sensitive files, guarded `list_dir()` against NTFS junction `OSError`, upgraded `kill_proc_tree()` on `nt` to kill recursive child trees, fixed `.sh` post-edit verification on Windows, set UTF-8 decoding in `_run_git()`, and prevented `splitch tls trust` from hanging over headless SSH.
+- **WP-5 — `install.ps1` Parity with `install.sh` (`install.ps1`, `tests/test_windows_parity_v2.py`):**
+  - Added `[Alias("EngineBackend")]`, `-AgentPort`, `-EnginePort`, `-InstallService` (Windows logon Scheduled Task), and `-BinDir`, hydrated `%APPDATA%\splitch\install.json` breadcrumbs on re-runs, passed `SPLITCH_JOIN_TOKEN` via env var (not CLI args) with `agent.log` redirection, normalized User `PATH` deduplication, guarded `-WithMedia` under Smart App Control, and stopped `splitchw`/`sd-cli`/`node` during upgrades.
+
 ## [0.76.0] - 2026-12-26
 
 ### Universal Engine Backend Detection, Auto-Upgrade on Update/Install, Doctor `--fix`, UI Switcher & Real Cross-Platform CI

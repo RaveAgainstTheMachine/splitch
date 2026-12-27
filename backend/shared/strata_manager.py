@@ -559,7 +559,9 @@ def install_or_update_strata(
     expected_sha = str(entry["sha256"])
     archive_url = f"{base_url}/{archive_name}"
     existing_bin = resolve_strata_bin()
-    resolved_bin_dir = bin_dir or (Path.home() / ".local" / "bin")
+    resolved_bin_dir = bin_dir or (
+        default_data_root() / "bin" if sys.platform == "win32" else Path.home() / ".local" / "bin"
+    )
 
     if prev_ver == target_ver and existing_bin and existing_bin.is_file() and not force:
         return EngineActionResult(

@@ -43,6 +43,11 @@ def resolve_llama_service_target() -> tuple[str, str, Path | None]:
             plist_file = agents_dir / f"{label}.plist"
             if plist_file.is_file():
                 return "launchd", label, plist_file
+    elif sys.platform == "win32":
+        data_root = default_data_root()
+        managed_exe = data_root / "engines" / "llama.cpp" / "llama-server.exe"
+        if managed_exe.is_file() or shutil.which("llama-server") or engine_runtime_state_file().is_file():
+            return "managed_process", "llama-server.exe", engine_runtime_state_file()
     return "none", "", None
 
 
@@ -230,6 +235,10 @@ def apply_engine_runtime_config(
                         timeout=10.0,
                         check=False,
                     )
+    elif kind == "managed_process" and cfg.apply_restart:
+        from backend.agent.main import _restart_managed_llama_process_sync
+
+        _restart_managed_llama_process_sync(override_flags=managed_flags)
 
     return EngineRuntimeConfig.model_validate(saved)
 

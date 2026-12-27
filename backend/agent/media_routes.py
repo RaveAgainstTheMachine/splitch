@@ -190,6 +190,8 @@ def _media_lib_env(binary: Path) -> dict[str, str]:
         env["DYLD_LIBRARY_PATH"] = f"{lib_dir}:{env.get('DYLD_LIBRARY_PATH', '')}"
     elif sys.platform.startswith("linux"):
         env["LD_LIBRARY_PATH"] = f"{lib_dir}:{env.get('LD_LIBRARY_PATH', '')}"
+    elif sys.platform == "win32":
+        env["PATH"] = f"{lib_dir};{env.get('PATH', '')}"
     return env
 
 
@@ -317,11 +319,14 @@ def build_media_agent_router(main_getter: Callable[[], Any]) -> APIRouter:
         st.sd_last_error = None
         st.sd_running_model = req.model_file
         try:
+            from backend.shared.subproc import win_async_subprocess_kwargs
+
             proc = await asyncio.create_subprocess_exec(
                 *cmd,
                 stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.PIPE,
                 env=_media_lib_env(sd_bin),
+                **win_async_subprocess_kwargs(),
             )
             st.sd_proc = proc
         except OSError as exc:

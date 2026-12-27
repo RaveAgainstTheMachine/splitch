@@ -365,15 +365,21 @@ from backend.agent.telemetry_poller import (
 
 async def _collect_engine_models(
     client: httpx.AsyncClient,
+    *,
+    open_ports: set[int] | None = None,
 ) -> tuple[bool, EngineKind, list[LoadedModel], int | None]:
-    return await _collect_engine_models_impl(client, engine_url=ENGINE_URL)
+    return await _collect_engine_models_impl(
+        client, engine_url=ENGINE_URL, open_ports=open_ports
+    )
 
 
 async def _probe_strata_sidecar(
     client: httpx.AsyncClient,
+    *,
+    open_ports: set[int] | None = None,
 ) -> tuple[bool, str, list[LoadedModel]]:
     return await _probe_strata_sidecar_impl(
-        client, strata_url=STRATA_URL, engine_url=ENGINE_URL
+        client, strata_url=STRATA_URL, engine_url=ENGINE_URL, open_ports=open_ports
     )
 
 
@@ -382,6 +388,7 @@ async def _probe_mlx_sidecar(
     *,
     engine_kind: EngineKind,
     mlx_installed: bool,
+    open_ports: set[int] | None = None,
 ) -> tuple[bool, str, list[LoadedModel]]:
     return await _probe_mlx_sidecar_impl(
         client,
@@ -390,14 +397,17 @@ async def _probe_mlx_sidecar(
         engine_kind=engine_kind,
         storage_path=STORAGE_PATH,
         mlx_installed=mlx_installed,
+        open_ports=open_ports,
     )
 
 
 async def _collect_media_engine(
     client: httpx.AsyncClient,
+    *,
+    open_ports: set[int] | None = None,
 ) -> tuple[bool, MediaEngineKind, str, list[str]]:
     return await _collect_media_engine_impl(
-        client, media_url=MEDIA_URL, engine_url=ENGINE_URL
+        client, media_url=MEDIA_URL, engine_url=ENGINE_URL, open_ports=open_ports
     )
 
 
@@ -496,8 +506,12 @@ class AgentState:
         elif not gpus and _RAW_ROLE == "":
             effective_role = "cpu"
 
+        from backend.shared.loopback import listening_loopback_ports
+
+        open_ports = await asyncio.to_thread(listening_loopback_ports)
+
         engine_healthy, engine_kind, models, context_length = await _collect_engine_models(
-            self.client
+            self.client, open_ports=open_ports
         )
         now_ts = time.time()
         try:
@@ -615,19 +629,26 @@ class AgentState:
                     enriched.append(m)
             models = enriched
         media_healthy, media_engine, media_url, media_models = await _collect_media_engine(
-            self.client
+            self.client, open_ports=open_ports
         )
         strata_installed = await asyncio.to_thread(lambda: resolve_strata_bin() is not None)
         strata_healthy, strata_active_model, strata_models = await _probe_strata_sidecar(
-            self.client
+            self.client, open_ports=open_ports
         )
-        mlx_installed = await asyncio.to_thread(lambda: resolve_mlx_python() is not None)
+        mlx_installed = (
+            await asyncio.to_thread(lambda: resolve_mlx_python() is not None)
+            if sys.platform == "darwin"
+            else False
+        )
         mlx_healthy, mlx_active_model, mlx_models = await _probe_mlx_sidecar(
             self.client,
             engine_kind=engine_kind,
             mlx_installed=mlx_installed,
+            open_ports=open_ports,
         )
-        jev_healthy, jev_vram_mb = await probe_jeveration_health(self.client, self.jev_port)
+        jev_healthy, jev_vram_mb = await probe_jeveration_health(
+            self.client, self.jev_port, open_ports=open_ports
+        )
         self.jev_healthy = jev_healthy
         self.jev_vram_mb = jev_vram_mb
 
@@ -869,35 +890,46 @@ async def list_model_downloads() -> list[DownloadJob]:
     return list(state.downloads.values())
 
 
-def _restart_managed_llama_process_sync() -> bool:
+def _restart_managed_llama_process_sync(override_flags: list[str] | None = None) -> bool:
     """Universally restart a standalone/Windows managed `llama-server --models-dir` process."""
+    from backend.agent.engine_config_routes import strip_llama_managed_flags
     from backend.router.config import default_data_root
     from backend.shared.subproc import popen_hidden
 
-    target_proc: psutil.Process | None = None
+    matching_procs: list[psutil.Process] = []
     target_cmd: list[str] | None = None
     for proc in psutil.process_iter(["name", "cmdline"]):
         try:
             name = (proc.info.get("name") or "").lower()
             cmdline = proc.info.get("cmdline") or []
             if "llama-server" in name and "--models-dir" in cmdline:
-                target_proc = proc
-                target_cmd = list(cmdline)
-                break
+                matching_procs.append(proc)
+                if target_cmd is None:
+                    target_cmd = list(cmdline)
         except (psutil.Error, OSError):
             continue
-    if target_proc is None or not target_cmd:
+    if not matching_procs or not target_cmd:
         return False
-    try:
-        target_proc.terminate()
+    for proc in matching_procs:
+        with contextlib.suppress(psutil.Error, OSError):
+            proc.terminate()
+    for proc in matching_procs:
         try:
-            target_proc.wait(timeout=3.0)
-        except psutil.TimeoutExpired:
-            target_proc.kill()
-            with contextlib.suppress(psutil.Error):
-                target_proc.wait(timeout=2.0)
-    except (psutil.Error, OSError):
-        pass
+            proc.wait(timeout=3.0)
+        except (psutil.TimeoutExpired, psutil.Error, OSError):
+            with contextlib.suppress(psutil.Error, OSError):
+                proc.kill()
+                proc.wait(timeout=2.0)
+
+    # Avoid WinError 193 if cmdline[0] was a .cmd/.bat shim on Windows.
+    if sys.platform == "win32" and target_cmd[0].lower().endswith((".cmd", ".bat")):
+        managed_exe = default_data_root() / "engines" / "llama.cpp" / "llama-server.exe"
+        if managed_exe.is_file():
+            target_cmd[0] = str(managed_exe)
+
+    if override_flags is not None:
+        target_cmd = strip_llama_managed_flags(target_cmd) + list(override_flags)
+
     logs_dir = default_data_root() / "logs"
     logs_dir.mkdir(parents=True, exist_ok=True)
     log_path = logs_dir / "llama-server.log"
@@ -1186,7 +1218,21 @@ async def _delete_single_model_file(filename: str, *, refresh_index: bool = True
             return {"ok": True, "deleted": filename, "deleted_shards": deleted_names}
         if not target.exists():
             raise HTTPException(status_code=404, detail="Model file not found")
-        await asyncio.to_thread(target.unlink)
+        try:
+            await asyncio.to_thread(target.unlink)
+        except PermissionError:
+            if sys.platform != "win32":
+                raise
+            # On Windows, llama-server.exe memory-maps active GGUFs; stop it briefly and retry unlink.
+            from backend.router.config import default_data_root
+            from backend.shared.engines import _stop_windows_managed_engine_procs
+
+            await asyncio.to_thread(
+                _stop_windows_managed_engine_procs,
+                ("llama-server.exe",),
+                default_data_root() / "engines" / "llama.cpp",
+            )
+            await asyncio.to_thread(target.unlink)
         if search_dir != root:
             remaining_weights = [
                 p for p in search_dir.glob("*.gguf")

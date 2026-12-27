@@ -129,11 +129,19 @@ async def run_strata_cli_job(
         started_at=time.time(),
     )
     try:
+        import sys
+
+        from backend.shared.subproc import win_async_subprocess_kwargs
+
+        exec_cmd = list(cmd)
+        if sys.platform == "win32" and exec_cmd and exec_cmd[0].lower().endswith((".cmd", ".bat")):
+            exec_cmd = ["cmd.exe", "/c", *exec_cmd]
         proc = await asyncio.create_subprocess_exec(
-            *cmd,
+            *exec_cmd,
             env=m.strata_env(storage_root),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
+            **win_async_subprocess_kwargs(),
         )
         st.strata_proc = proc
 
@@ -243,11 +251,15 @@ def build_strata_agent_router(main_getter: Callable[[], Any]) -> APIRouter:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         def _run_plan() -> dict:
-            proc = m.subprocess.run(
+            from backend.shared.subproc import run_hidden
+
+            proc = run_hidden(
                 cmd,
                 env=m.strata_env(m.STORAGE_PATH),
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=15.0,
                 check=False,
             )

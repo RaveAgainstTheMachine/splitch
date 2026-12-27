@@ -112,10 +112,16 @@ def resolve_workspace_path(
     workspace_root: str, subpath: str, rel: str = "."
 ) -> tuple[Path, Path]:
     base_root = Path(workspace_root).resolve()
-    ws_root = (base_root / subpath.lstrip("/")).resolve() if subpath.strip() else base_root
+    raw_sub = (subpath or "").strip()
+    if raw_sub.startswith(("\\\\", "//")):
+        raise HTTPException(status_code=403, detail="UNC/network workspace subpath blocked")
+    ws_root = (base_root / raw_sub.lstrip("/\\")).resolve() if raw_sub else base_root
     if not ws_root.is_relative_to(base_root):
         raise HTTPException(status_code=403, detail="Workspace subpath outside allowed root")
-    target = (ws_root / rel.lstrip("/")).resolve() if rel and rel != "." else ws_root
+    raw_rel = (rel or "").strip()
+    if raw_rel.startswith(("\\\\", "//")):
+        raise HTTPException(status_code=403, detail="UNC/network path blocked")
+    target = (ws_root / raw_rel.lstrip("/\\")).resolve() if raw_rel and raw_rel != "." else ws_root
     if not target.is_relative_to(ws_root):
         raise HTTPException(status_code=403, detail="Path traversal blocked")
     return ws_root, target
@@ -166,13 +172,22 @@ def run_post_edit_verification(target: Path, ws_root: Path) -> dict[str, str | b
         }
 
     if ext in (".sh", ".bash"):
-        shell_bin = "bash" if ext == ".bash" and shutil.which("bash") else "sh"
+        bash_path = shutil.which("bash")
+        sh_path = shutil.which("sh")
+        # On Windows, System32\bash.exe is WSL and rejects Windows C:\... paths.
+        if sys.platform == "win32" and bash_path and "system32" in bash_path.lower():
+            bash_path = None
+        shell_bin = bash_path if (ext == ".bash" and bash_path) else (sh_path or bash_path)
+        if not shell_bin:
+            return {"checked": False, "ok": True, "checker": "none", "output": ""}
         try:
             proc = run_hidden(
                 [shell_bin, "-n", str(target)],
                 cwd=str(ws_root),
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=3.0,
                 check=False,
             )
@@ -180,17 +195,17 @@ def run_post_edit_verification(target: Path, ws_root: Path) -> dict[str, str | b
                 return {
                     "checked": True,
                     "ok": False,
-                    "checker": f"{shell_bin} -n",
+                    "checker": f"{Path(shell_bin).name} -n",
                     "output": (proc.stderr or proc.stdout).strip()[:600],
                 }
             return {
                 "checked": True,
                 "ok": True,
-                "checker": f"{shell_bin} -n",
+                "checker": f"{Path(shell_bin).name} -n",
                 "output": f"{rel_str} shell syntax valid",
             }
         except (OSError, subprocess.TimeoutExpired) as exc:
-            return {"checked": True, "ok": False, "checker": shell_bin, "output": str(exc)[:300]}
+            return {"checked": True, "ok": False, "checker": Path(shell_bin).name, "output": str(exc)[:300]}
 
     if ext == ".json":
         try:
@@ -254,7 +269,7 @@ def _is_protected_git_path(target: Path, ws_root: Path) -> bool:
         rel_parts = target.resolve().relative_to(ws_root.resolve()).parts
     except ValueError:
         return False
-    return ".git" in rel_parts
+    return any(p.lower() == ".git" for p in rel_parts)
 
 
 def _is_sensitive_read_path(target: Path, ws_root: Path) -> bool:
@@ -528,10 +543,20 @@ def exec_fs_tool(req: ToolExecRequest, workspace_root: str) -> ToolExecResponse:
         if not target.exists() or not target.is_dir():
             return ToolExecResponse(ok=False, output=f"Directory not found: {target}")
         entries = []
-        for item in sorted(target.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower())):
+        def _safe_sort_key(p: Path) -> tuple[bool, str]:
+            try:
+                is_d = p.is_dir()
+            except OSError:
+                is_d = False
+            return (not is_d, p.name.lower())
+
+        for item in sorted(target.iterdir(), key=_safe_sort_key):
             if item.name in IGNORED_DIRS:
                 continue
-            suffix = "/" if item.is_dir() else f" ({item.stat().st_size} B)"
+            try:
+                suffix = "/" if item.is_dir() else f" ({item.stat().st_size} B)"
+            except OSError:
+                continue
             entries.append(f"{item.name}{suffix}")
             if len(entries) >= 150:
                 entries.append("... (truncated)")
@@ -672,13 +697,18 @@ def exec_fs_tool(req: ToolExecRequest, workspace_root: str) -> ToolExecResponse:
             for fname in files:
                 fpath = Path(root_dir) / fname
                 try:
-                    if fpath.stat().st_size > 512_000:
+                    resolved_f = fpath.resolve()
+                    if not resolved_f.is_relative_to(ws_root):
+                        continue
+                    if _is_sensitive_read_path(resolved_f, ws_root):
+                        continue
+                    if resolved_f.stat().st_size > 512_000:
                         continue
                     for idx, line in enumerate(
-                        fpath.read_text(encoding="utf-8", errors="ignore").splitlines(), 1
+                        resolved_f.read_text(encoding="utf-8", errors="ignore").splitlines(), 1
                     ):
                         if pattern.search(line):
-                            rel_p = fpath.relative_to(ws_root)
+                            rel_p = resolved_f.relative_to(ws_root).as_posix()
                             matches.append(f"{rel_p}:{idx}: {line.strip()[:160]}")
                             if len(matches) >= 40:
                                 return ToolExecResponse(
@@ -1070,6 +1100,14 @@ def kill_proc_tree(proc: asyncio.subprocess.Process) -> None:
         with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
             os.killpg(proc.pid, signal.SIGKILL)
             return
+    else:
+        with contextlib.suppress(Exception):
+            import psutil as _psutil
+
+            parent = _psutil.Process(proc.pid)
+            for child in parent.children(recursive=True):
+                with contextlib.suppress(_psutil.Error):
+                    child.kill()
     with contextlib.suppress(ProcessLookupError, OSError):
         proc.kill()
 

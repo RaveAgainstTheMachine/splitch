@@ -836,7 +836,22 @@ def _check_tray_restart_needed(started_at: float, data_root: Path) -> bool:
         return False
 
 
-def _reexec_tray(router_url: str | None = None) -> None:
+def _enable_windows_dpi_awareness() -> None:
+    """Enable Per-Monitor-V2 DPI awareness on Windows 10/11 for crisp HiDPI tray menus."""
+    if sys.platform != "win32":
+        return
+    with contextlib.suppress(Exception):
+        import ctypes
+
+        # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
+        ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+
+
+def _reexec_tray(
+    router_url: str | None = None,
+    *,
+    stop_icon: Callable[[], None] | None = None,
+) -> None:
     """Reload the tray process inside the user's own GUI session across Linux/macOS/Windows."""
     import shutil
     import subprocess
@@ -847,6 +862,9 @@ def _reexec_tray(router_url: str | None = None) -> None:
     with contextlib.suppress(OSError):
         pid_file.unlink(missing_ok=True)
     if sys.platform == "win32":
+        if stop_icon is not None:
+            with contextlib.suppress(Exception):
+                stop_icon()
         start_tray_detached(router_url=router_url)
         os._exit(0)
     if sys.platform == "darwin":
@@ -980,7 +998,9 @@ def _run_pystray_tray(ctrl: TrayController) -> None:
     import pystray
     from PIL import Image
 
+    _enable_windows_dpi_awareness()
     img_cache: dict[tuple[StatusBadge, str], Any] = {}
+    ui_lock = threading.Lock()
 
     def _get_image() -> Any:
         b = ctrl.status_badge()
@@ -1001,11 +1021,13 @@ def _run_pystray_tray(ctrl: TrayController) -> None:
     dispatch = _darwin_main_thread_dispatch()
 
     def _apply_sync() -> None:
-        title, _ = ctrl.tooltip_summary()
-        icon.icon = _get_image()
-        icon.title = title[:127]
-        # Setting `icon.menu` invokes `pystray` `_update_menu()` once on the current thread.
-        icon.menu = _build_menu()
+        with ui_lock:
+            title, lines = ctrl.tooltip_summary()
+            full_tip = "\n".join([title, *lines[:2]]) if lines else title
+            icon.icon = _get_image()
+            icon.title = full_tip[:127]
+            # Setting `icon.menu` invokes `pystray` `_update_menu()` once on the current thread.
+            icon.menu = _build_menu()
 
     def _stop_icon() -> None:
         if dispatch is not None:

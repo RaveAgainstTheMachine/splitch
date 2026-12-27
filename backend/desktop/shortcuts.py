@@ -257,9 +257,12 @@ def resolve_splitch_gui_cmd(splitch_bin: str | None = None) -> tuple[str, list[s
     On Windows, prefers `splitchw.exe` (PyInstaller `--noconsole`) or `pythonw.exe -m backend.cli`
     so Start Menu / Desktop / Startup shortcuts and tray spawns never flash a terminal window.
     """
-    if splitch_bin:
-        return splitch_bin, []
     if sys.platform == "win32":
+        # If caller explicitly passed a windowless executable (splitchw.exe / pythonw.exe), honor it;
+        # otherwise upgrade console shims (`splitch.cmd`, `splitch.exe`) to a windowless launcher.
+        if splitch_bin and Path(splitch_bin).name.lower() in ("splitchw.exe", "pythonw.exe"):
+            prefix = ["-m", "backend.cli"] if Path(splitch_bin).name.lower() == "pythonw.exe" else []
+            return splitch_bin, prefix
         if getattr(sys, "frozen", False):
             sibling_w = Path(sys.executable).parent / "splitchw.exe"
             if sibling_w.is_file():
@@ -274,6 +277,10 @@ def resolve_splitch_gui_cmd(splitch_bin: str | None = None) -> tuple[str, list[s
         cur_pyw = Path(sys.executable).parent / "pythonw.exe"
         if cur_pyw.is_file():
             return str(cur_pyw), ["-m", "backend.cli"]
+        if splitch_bin:
+            return splitch_bin, []
+    elif splitch_bin:
+        return splitch_bin, []
     return resolve_splitch_bin(), []
 
 
@@ -973,11 +980,13 @@ def _create_windows_shortcut(
 
     def esc(s: str) -> str:
         return s.replace("'", "''")
+    work_dir = str(default_data_root())
     script = (
         "$ws = New-Object -ComObject WScript.Shell; "
         f"$sc = $ws.CreateShortcut('{esc(str(lnk_path))}'); "
         f"$sc.TargetPath = '{esc(target)}'; "
         f"$sc.Arguments = '{esc(arguments)}'; "
+        f"$sc.WorkingDirectory = '{esc(work_dir)}'; "
         f"$sc.IconLocation = '{esc(str(icon_path))},0'; "
         f"$sc.Description = '{esc(description)}'; "
         "$sc.WindowStyle = 7; "
@@ -1111,7 +1120,9 @@ def install_desktop_integration(
             installed_paths.append(str(sm_lnk))
             created_lnks.append(sm_lnk)
         if desktop_icon:
-            desk_lnk = Path.home() / "Desktop" / "Splitch.lnk"
+            win_desks = _windows_desktop_dirs()
+            desk_dir = win_desks[0] if win_desks else (Path.home() / "Desktop")
+            desk_lnk = desk_dir / "Splitch.lnk"
             _create_windows_shortcut(desk_lnk, gui_exe, launch_args, ico, "Splitch Local AI Control Plane")
             installed_paths.append(str(desk_lnk))
             created_lnks.append(desk_lnk)
@@ -1152,6 +1163,9 @@ def uninstall_desktop_integration() -> dict:
                 Path(appdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup" / "Splitch Tray.lnk"
             )
         candidates.append(Path.home() / "Desktop" / "Splitch.lnk")
+        for d in _windows_desktop_dirs():
+            candidates.append(d / "Splitch.lnk")
+            candidates.append(d / "Splitch AI Orchestrator.lnk")
 
     for p in candidates:
         if p.is_file():
@@ -1183,7 +1197,12 @@ def desktop_integration_status() -> dict:
         )
     else:
         app_menu = False
-    desktop_shortcut = (_xdg_desktop_dir() / ("Splitch.lnk" if sys.platform == "win32" else "splitch.desktop")).is_file()
+    if sys.platform == "win32":
+        desktop_shortcut = any(
+            (d / "Splitch.lnk").is_file() for d in (_windows_desktop_dirs() or [Path.home() / "Desktop"])
+        )
+    else:
+        desktop_shortcut = (_xdg_desktop_dir() / "splitch.desktop").is_file()
     return {
         "desktop_applicable": is_desktop_applicable(),
         "platform": sys.platform,
@@ -1253,13 +1272,16 @@ def send_desktop_notification(title: str, body: str) -> None:
 
             safe_t = _sax.escape(title).replace("'", "''")
             safe_b = _sax.escape(body).replace("'", "''")
+            # Use Windows PowerShell's built-in registered AppUserModelID so Windows 10/11
+            # displays the toast notification instead of silently dropping an unregistered AUMID.
+            ps_aumid = r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe"
             script = (
                 "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null; "
                 "[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] > $null; "
-                f"$xml = New-Object Windows.Data.Xml.Dom.XmlDocument; "
+                "$xml = New-Object Windows.Data.Xml.Dom.XmlDocument; "
                 f"$xml.LoadXml('<toast><visual><binding template=\"ToastGeneric\"><text>{safe_t}</text><text>{safe_b}</text></binding></visual></toast>'); "
                 "$toast = [Windows.UI.Notifications.ToastNotification]::new($xml); "
-                "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Splitch').Show($toast)"
+                f"[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{ps_aumid}').Show($toast)"
             )
             with contextlib.suppress(OSError, subprocess.TimeoutExpired):
                 popen_hidden(
@@ -1656,6 +1678,12 @@ def restart_splitch_service() -> tuple[bool, str]:
                 send_desktop_notification("Splitch", f"Restarted {cfg.local_service}")
                 return True, f"Restarted {cfg.local_service}"
             return False, res.stderr.strip() or f"Failed to restart {cfg.local_service}"
+        if sys.platform == "win32":
+            from backend.shared.updater import _restart_detached_agent
+
+            if _restart_detached_agent():
+                send_desktop_notification("Splitch", "Restarted local Splitch agent")
+                return True, "Restarted local Splitch agent"
         return True, "Remote mode: no local service configured"
 
     stop_splitch_graceful(stop_tray=False)
@@ -1688,6 +1716,23 @@ def stop_splitch_graceful(*, stop_tray: bool = True) -> list[str]:
             pass
         with contextlib.suppress(OSError):
             router_pid_file.unlink()
+
+    # 1b. Stop standalone detached `splitch agent` (Windows / non-systemd workers)
+    agent_pid_file = default_data_root() / "agent.pid"
+    apid = read_live_pid(agent_pid_file)
+    if apid is not None and apid != os.getpid():
+        try:
+            proc = psutil.Process(apid)
+            proc.terminate()
+            try:
+                proc.wait(timeout=4.0)
+            except psutil.TimeoutExpired:
+                proc.kill()
+            stopped.append(f"managed agent (PID {apid})")
+        except psutil.Error:
+            pass
+        with contextlib.suppress(OSError):
+            agent_pid_file.unlink()
 
     # 2. Stop user systemd services if active
     if sys.platform.startswith("linux") and shutil.which("systemctl"):
