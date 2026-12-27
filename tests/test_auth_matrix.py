@@ -30,6 +30,7 @@ _PUBLIC_HTTP_ALLOWLIST = {
 _PUBLIC_INSTALLER_GET_ONLY = {
     "/install.sh",
     "/install.ps1",
+    "/ca.crt",
 }
 
 _PATH_PARAM_RE = re.compile(r"\{[^}]+\}")

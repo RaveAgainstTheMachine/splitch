@@ -15,13 +15,16 @@ working identically across Linux, macOS, and Windows:
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import datetime
+import hashlib
 import ipaddress
 import os
 import re
 import shutil
 import socket
+import ssl
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -758,3 +761,82 @@ def ensure_tls_cert(
     if rotate_ca:
         ensure_cluster_ca(force=True)
     return ensure_router_cert(force=force or rotate_ca)
+
+
+_HEX_SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+
+
+def get_cluster_ca_path_and_sha256(
+    certs_dir: Path | None = None,
+) -> tuple[Path, str] | None:
+    """Return `(ca_path, sha256_hex)` for the active public Cluster CA cert, or `None`."""
+    d = (certs_dir or default_certs_dir()).expanduser()
+    for name in ("cluster-ca.pem", "ca.crt", "splitch-selfsigned.crt"):
+        candidate = d / name
+        if not candidate.is_file():
+            continue
+        try:
+            pem = candidate.read_bytes()
+            if b"PRIVATE KEY" in pem:
+                continue
+            cert = x509.load_pem_x509_certificate(pem)
+            digest = cert.fingerprint(hashes.SHA256()).hex().lower()
+            return candidate, digest
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def get_server_cert_spki_pin_b64(cert_path: Path) -> str:
+    """Return base64-encoded SHA-256 of SubjectPublicKeyInfo DER (for `curl --pinnedpubkey`)."""
+    pem = cert_path.read_bytes()
+    cert = x509.load_pem_x509_certificate(pem)
+    spki = cert.public_key().public_bytes(
+        encoding=serialization.Encoding.DER,
+        format=serialization.PublicFormat.SubjectPublicKeyInfo,
+    )
+    return base64.b64encode(hashlib.sha256(spki).digest()).decode("ascii")
+
+
+def fetch_and_verify_cluster_ca(
+    router_url: str,
+    expected_sha256: str,
+    dest_path: Path,
+    *,
+    timeout: float = 10.0,
+) -> Path:
+    """Download `<router_url>/ca.crt`, verify exact DER SHA-256 digest (fail closed), and write atomically."""
+    import httpx
+
+    clean_sha = (expected_sha256 or "").strip().lower()
+    if not _HEX_SHA256_RE.fullmatch(clean_sha):
+        raise ValueError("expected_sha256 must be a 64-character hexadecimal SHA-256 digest")
+
+    url = f"{router_url.rstrip('/')}/ca.crt"
+    # Bootstrapping a private CA requires fetching /ca.crt before trusting it;
+    # security is enforced by exact DER SHA-256 match immediately below (fail closed).
+    verify_ctx: bool | ssl.SSLContext = False
+    if url.startswith("https://"):
+        verify_ctx = False
+    resp = httpx.get(url, verify=verify_ctx, timeout=timeout)
+    if resp.status_code != 200:
+        raise ValueError(f"Failed to download CA cert from {url} (HTTP {resp.status_code})")
+
+    pem = resp.content
+    if b"PRIVATE KEY" in pem:
+        raise ValueError("Refusing CA payload containing private key material")
+    cert = x509.load_pem_x509_certificate(pem)
+    actual_sha = cert.fingerprint(hashes.SHA256()).hex().lower()
+    if not hashlib.sha256(actual_sha.encode()).digest() == hashlib.sha256(clean_sha.encode()).digest():
+        raise ValueError(
+            f"Cluster CA SHA-256 mismatch (expected {clean_sha}, got {actual_sha})"
+        )
+
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = dest_path.with_suffix(dest_path.suffix + ".tmp")
+    tmp_path.write_bytes(pem)
+    if sys.platform != "win32":
+        with contextlib.suppress(OSError):
+            tmp_path.chmod(0o644)
+    os.replace(tmp_path, dest_path)
+    return dest_path

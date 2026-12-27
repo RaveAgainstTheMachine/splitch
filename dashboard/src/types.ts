@@ -89,6 +89,7 @@ export interface NodeTelemetry {
   engine: EngineKind;
   engine_healthy: boolean;
   engine_url: string;
+  engine_error?: string;
   media_engine?: MediaEngineKind;
   media_healthy?: boolean;
   media_url?: string;

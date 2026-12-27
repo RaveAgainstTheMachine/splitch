@@ -32,6 +32,7 @@ param(
     [switch]$WithMedia,
     [string]$Join = "",
     [string]$JoinToken = "",
+    [string]$CaSha256 = "",
     [string]$NodeId = "",
     [string]$NodeName = "",
     [string]$Role = "",
@@ -1157,7 +1158,7 @@ try {
 
 if ($Join) {
     Write-Step "Registering and starting splitch-agent -> $Join..."
-    $BaseAgentArgs = @("-m", "backend.cli", "agent", "--port", "$AgentPort", "--engine-url", "http://127.0.0.1:$EnginePort")
+    $BaseAgentArgs = @("-m", "backend.cli", "agent", "--host", "0.0.0.0", "--port", "$AgentPort", "--engine-url", "http://127.0.0.1:$EnginePort")
     if ($NodeId) { $BaseAgentArgs += @("--id", $NodeId) }
     if ($NodeName) { $BaseAgentArgs += @("--name", $NodeName) }
     if ($Role) { $BaseAgentArgs += @("--role", $Role) }
@@ -1167,14 +1168,30 @@ if ($Join) {
     if ($StoragePath) { $BaseAgentArgs += @("--storage-path", $StoragePath) }
 
     $PrevJoinTok = $env:SPLITCH_JOIN_TOKEN
+    $PrevCaSha = $env:SPLITCH_CA_SHA256
+    $EffCaSha = if ($CaSha256) { $CaSha256 } else { $env:SPLITCH_CA_SHA256 }
     try {
         if ($JoinToken) { $env:SPLITCH_JOIN_TOKEN = $JoinToken }
+        if ($EffCaSha) { $env:SPLITCH_CA_SHA256 = $EffCaSha }
         & $VenvPython @($BaseAgentArgs + @("--join", $Join, "--join-only"))
         if ($LASTEXITCODE -ne 0) {
             throw "splitch-agent registration against $Join failed (exit $LASTEXITCODE)"
         }
     } finally {
         $env:SPLITCH_JOIN_TOKEN = $PrevJoinTok
+        $env:SPLITCH_CA_SHA256 = $PrevCaSha
+    }
+
+    # Stop stale agent PID before starting fresh worker
+    $OldAgentPidFile = Join-Path $DataRoot "agent.pid"
+    if (Test-Path $OldAgentPidFile) {
+        try {
+            $OldPid = [int]((Get-Content $OldAgentPidFile -Raw).Trim())
+            if ($OldPid -gt 0 -and (Get-Process -Id $OldPid -ErrorAction SilentlyContinue)) {
+                Stop-Process -Id $OldPid -Force -ErrorAction SilentlyContinue
+                Start-Sleep -Milliseconds 400
+            }
+        } catch {}
     }
 
     $LogsDir = Join-Path $DataRoot "logs"
@@ -1182,7 +1199,17 @@ if ($Join) {
     $AgentLog = Join-Path $LogsDir "agent.log"
     $AgentErrLog = Join-Path $LogsDir "agent.err.log"
     Start-Process -FilePath $VenvPython -ArgumentList $BaseAgentArgs -WindowStyle Hidden -RedirectStandardOutput $AgentLog -RedirectStandardError $AgentErrLog
-    Write-Ok "Registered node and launched splitch-agent in background (log: $AgentLog)"
+    Write-Ok "Registered node and launched splitch-agent on 0.0.0.0:$AgentPort (log: $AgentLog)"
+
+    # Warn about Windows Defender Firewall inbound rules for router -> worker polling
+    try {
+        foreach ($Port in @($AgentPort, $EnginePort)) {
+            $Rule = Get-NetFirewallPortFilter -Protocol TCP -ErrorAction SilentlyContinue | Where-Object { $_.LocalPort -eq "$Port" } | Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object { $_.Direction -eq "Inbound" -and $_.Enabled -eq "True" -and $_.Action -eq "Allow" }
+            if (-not $Rule) {
+                Write-Warn "No inbound Windows Firewall Allow rule detected for TCP $Port. Run as Admin: New-NetFirewallRule -DisplayName 'Splitch TCP $Port' -Direction Inbound -Protocol TCP -LocalPort $Port -Action Allow"
+            }
+        }
+    } catch {}
 
     if ($InstallService) {
         try {

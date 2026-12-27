@@ -326,6 +326,11 @@ except (OSError, PermissionError, ValueError):
     AGENT_TOKEN = ""
 ROUTER_PUBLIC_KEY = None
 _RAW_ROUTER_PUB = os.getenv("SPLITCH_ROUTER_PUBLIC_KEY", "").strip()
+if not _RAW_ROUTER_PUB:
+    with contextlib.suppress(OSError, ValueError, ImportError):
+        from backend.shared.cluster_join import resolve_router_public_key
+
+        _RAW_ROUTER_PUB = resolve_router_public_key()
 if _RAW_ROUTER_PUB:
     with contextlib.suppress(OSError, ValueError, TypeError):
         ROUTER_PUBLIC_KEY = load_ed25519_public_key(_RAW_ROUTER_PUB)
@@ -361,6 +366,9 @@ from backend.agent.telemetry_poller import (
 from backend.agent.telemetry_poller import (
     _probe_strata_sidecar as _probe_strata_sidecar_impl,
 )
+from backend.agent.telemetry_poller import (
+    collect_engine_models_with_error as _collect_engine_models_with_error_impl,
+)
 
 
 async def _collect_engine_models(
@@ -369,6 +377,16 @@ async def _collect_engine_models(
     open_ports: set[int] | None = None,
 ) -> tuple[bool, EngineKind, list[LoadedModel], int | None]:
     return await _collect_engine_models_impl(
+        client, engine_url=ENGINE_URL, open_ports=open_ports
+    )
+
+
+async def _collect_engine_models_with_error(
+    client: httpx.AsyncClient,
+    *,
+    open_ports: set[int] | None = None,
+) -> tuple[bool, EngineKind, list[LoadedModel], int | None, str]:
+    return await _collect_engine_models_with_error_impl(
         client, engine_url=ENGINE_URL, open_ports=open_ports
     )
 
@@ -519,9 +537,13 @@ class AgentState:
 
         open_ports = await asyncio.to_thread(listening_loopback_ports)
 
-        engine_healthy, engine_kind, models, context_length = await _collect_engine_models(
-            self.client, open_ports=open_ports
-        )
+        (
+            engine_healthy,
+            engine_kind,
+            models,
+            context_length,
+            engine_error,
+        ) = await _collect_engine_models_with_error(self.client, open_ports=open_ports)
         now_ts = time.time()
         try:
             stale_timeout_s = max(
@@ -707,6 +729,7 @@ class AgentState:
             engine=engine_kind,
             engine_healthy=engine_healthy,
             engine_url=ENGINE_URL,
+            engine_error=engine_error,
             media_engine=media_engine,
             media_healthy=media_healthy,
             media_url=media_url,
@@ -818,7 +841,7 @@ async def _agent_auth_middleware(request: Request, call_next):
 
 @app.get("/health")
 async def health() -> dict[str, str | bool]:
-    return {
+    payload: dict[str, str | bool] = {
         "status": "ok",
         "version": VERSION,
         "node_id": NODE_ID,
@@ -826,6 +849,9 @@ async def health() -> dict[str, str | bool]:
         "engine_healthy": state.snapshot.engine_healthy,
         "tools_enabled": ENABLE_TOOLS,
     }
+    if state.snapshot.engine_error:
+        payload["engine_error"] = state.snapshot.engine_error
+    return payload
 
 
 @app.get("/metrics", response_model=NodeTelemetry)

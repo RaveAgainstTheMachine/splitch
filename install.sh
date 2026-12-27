@@ -29,6 +29,7 @@ SPLITCH_NO_UI_BUILD="${SPLITCH_NO_UI_BUILD:-0}"
 SPLITCH_LOCAL="${SPLITCH_LOCAL:-0}"
 SPLITCH_JOIN_URL="${SPLITCH_JOIN_URL:-}"
 SPLITCH_JOIN_TOKEN="${SPLITCH_JOIN_TOKEN:-}"
+SPLITCH_CA_SHA256="${SPLITCH_CA_SHA256:-}"
 SPLITCH_NODE_ID_OPT="${SPLITCH_NODE_ID_OPT:-}"
 SPLITCH_NODE_NAME_OPT="${SPLITCH_NODE_NAME_OPT:-}"
 SPLITCH_NODE_ROLE_OPT="${SPLITCH_NODE_ROLE_OPT:-}"
@@ -186,6 +187,7 @@ while [ "$#" -gt 0 ]; do
     --python) [ "$#" -ge 2 ] || die "--python requires a version"; SPLITCH_PYTHON="$2"; shift 2 ;;
     --join) [ "$#" -ge 2 ] || die "--join requires a router URL"; SPLITCH_JOIN_URL="$2"; shift 2 ;;
     --join-token) [ "$#" -ge 2 ] || die "--join-token requires a token"; SPLITCH_JOIN_TOKEN="$2"; shift 2 ;;
+    --ca-sha256) [ "$#" -ge 2 ] || die "--ca-sha256 requires a 64-char SHA-256 hex digest"; SPLITCH_CA_SHA256="$2"; shift 2 ;;
     --node-id) [ "$#" -ge 2 ] || die "--node-id requires a slug"; SPLITCH_NODE_ID_OPT="$2"; shift 2 ;;
     --node-name) [ "$#" -ge 2 ] || die "--node-name requires a name"; SPLITCH_NODE_NAME_OPT="$2"; shift 2 ;;
     --role) [ "$#" -ge 2 ] || die "--role requires gpu|unified|cpu"; SPLITCH_NODE_ROLE_OPT="$2"; shift 2 ;;
@@ -814,19 +816,19 @@ fi
 
 if [ -n "$SPLITCH_JOIN_URL" ]; then
   log "Registering and starting splitch-agent -> $SPLITCH_JOIN_URL..."
-  AGENT_ARGS="agent --port $SPLITCH_AGENT_PORT_OPT --engine-url http://127.0.0.1:$SPLITCH_ENGINE_PORT_OPT"
+  AGENT_ARGS="agent --host 0.0.0.0 --port $SPLITCH_AGENT_PORT_OPT --engine-url http://127.0.0.1:$SPLITCH_ENGINE_PORT_OPT"
   [ -n "$SPLITCH_NODE_ID_OPT" ] && AGENT_ARGS="$AGENT_ARGS --id $SPLITCH_NODE_ID_OPT"
   [ -n "$SPLITCH_NODE_ROLE_OPT" ] && AGENT_ARGS="$AGENT_ARGS --role $SPLITCH_NODE_ROLE_OPT"
   [ "$SPLITCH_YIELD_GAMING" = "1" ] && AGENT_ARGS="$AGENT_ARGS --yield-on-gaming"
   [ -n "$SPLITCH_YIELD_GPUS" ] && AGENT_ARGS="$AGENT_ARGS --yield-gpus $SPLITCH_YIELD_GPUS"
   [ "$SPLITCH_ENABLE_TOOLS_OPT" = "1" ] && AGENT_ARGS="$AGENT_ARGS --enable-tools"
 
-  # 1. One-shot join using single-use token (never written into persistent service units)
+  # 1. One-shot join using single-use token (never written into persistent service units; fail closed)
   # shellcheck disable=SC2086
   if [ -n "$SPLITCH_NODE_NAME_OPT" ]; then
-    SPLITCH_JOIN_TOKEN="$SPLITCH_JOIN_TOKEN" "$SPLITCH_BIN_DIR/splitch" $AGENT_ARGS --name "$SPLITCH_NODE_NAME_OPT" --join "$SPLITCH_JOIN_URL" --join-only || warn "Initial router registration failed (will retry when agent starts)"
+    SPLITCH_JOIN_TOKEN="$SPLITCH_JOIN_TOKEN" SPLITCH_CA_SHA256="$SPLITCH_CA_SHA256" "$SPLITCH_BIN_DIR/splitch" $AGENT_ARGS --name "$SPLITCH_NODE_NAME_OPT" --join "$SPLITCH_JOIN_URL" --join-only || die "Router registration against $SPLITCH_JOIN_URL failed"
   else
-    SPLITCH_JOIN_TOKEN="$SPLITCH_JOIN_TOKEN" "$SPLITCH_BIN_DIR/splitch" $AGENT_ARGS --join "$SPLITCH_JOIN_URL" --join-only || warn "Initial router registration failed (will retry when agent starts)"
+    SPLITCH_JOIN_TOKEN="$SPLITCH_JOIN_TOKEN" SPLITCH_CA_SHA256="$SPLITCH_CA_SHA256" "$SPLITCH_BIN_DIR/splitch" $AGENT_ARGS --join "$SPLITCH_JOIN_URL" --join-only || die "Router registration against $SPLITCH_JOIN_URL failed"
   fi
 
   # 2. Start splitch-agent as user service (systemd/launchd) or detached process

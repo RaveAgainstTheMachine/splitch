@@ -3,6 +3,22 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.82.0] - 2026-12-27
+
+### Cross-Platform Cluster Join Hardening, Pinned CA-SHA256 Bootstrap & Mac Mini TCC `engine_error` Diagnostics
+- **JOIN-1 — Cryptographically Pinned Cluster CA Bootstrap (`backend/shared/tls.py`, `backend/router/provision_api.py`, `tests/test_join_hardening.py`):**
+  - Added `get_cluster_ca_path_and_sha256()`, `get_server_cert_spki_pin_b64()`, and fail-closed `fetch_and_verify_cluster_ca()` (exact DER SHA-256 match, rejects private keys & malformed PEM).
+  - Added auth-exempt `GET /ca.crt` serving only the public Cluster CA PEM.
+  - Updated `POST /api/provision/join-token` to emit `-InstallService` on Windows, `--ca-sha256` / `-CaSha256`, `--pinnedpubkey sha256//...` (Linux/macOS), and PowerShell 5.1/7-compatible exact SHA-256 cert pinning callback (Windows).
+- **JOIN-2 — Unified `router_public_key` Persistence & `cluster_join.py` Fixes (`backend/shared/cluster_join.py`, `backend/cli.py`, `backend/agent/main.py`):**
+  - Added `resolve_router_public_key()` (env var → `install_meta.json["router_public_key"]`) used by both `backend/agent/main.py` and `_enforce_auth_on_exposed_bind()` so services authenticate cleanly with Ed25519 while still failing closed if unauthenticated.
+  - Added Windows Task Scheduler (`SplitchRouter`) stop/delete in `_stop_and_disable_local_router()`, real `/health` + TLS + auth probing in `dry_run=True`, create-if-missing `agent_launch.json` with `--host 0.0.0.0`, and `--ca-sha256` / `--install-service` on `splitch join` & `splitch agent --join`.
+- **JOIN-3 — Installer Join Parity (`install.ps1`, `install.sh`):**
+  - Fixed remote join binds to `--host 0.0.0.0`, added `-CaSha256` / `--ca-sha256`, stopped stale agent PID before relaunch, warned on missing Windows Defender Firewall inbound rules (`8090`/`8081`), and made `install.sh` fail closed on registration errors.
+- **DIAG-1 — `engine_error` Diagnostics, macOS `LLAMA_CACHE` Check & Zero-Warning `updater.py` (`backend/shared/models/telemetry.py`, `backend/agent/telemetry_poller.py`, `backend/agent/main.py`, `backend/shared/updater.py`, `dashboard/src/types.ts`, `dashboard/src/App.tsx`, `dashboard/src/styles/base.css`):**
+  - Surfaced `llama-server` HTTP 500 errors (such as macOS TCC `Operation not permitted` on `/Volumes/*` or `~/.cache/huggingface`) via `NodeTelemetry.engine_error`, `/health`, and the Overview Node Card instead of silent `engine: unknown`.
+  - Added `splitch doctor` check for missing `LLAMA_CACHE` in `com.splitch.llama.plist` and converted `updater.py:914` `httpx.get(verify=...)` to `ssl.SSLContext` (**0 pytest warnings**).
+
 ## [0.81.0] - 2026-12-27
 
 ### Chat Empty-State Quick Actions, Remaining Table Colgroups, `SSLContext` TLS Verification & Chromium `1280px` Overflow E2E

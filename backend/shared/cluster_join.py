@@ -21,8 +21,25 @@ from backend.router.config import default_data_root
 from backend.shared.models.platform import JoinClusterResult
 from backend.shared.models.telemetry import NodeRole
 from backend.shared.subproc import run_hidden
-from backend.shared.tls import generate_agent_csr
+from backend.shared.tls import fetch_and_verify_cluster_ca, generate_agent_csr
 from backend.shared.updater import read_install_meta, write_install_meta
+
+
+def resolve_router_public_key(data_root: Path | None = None) -> str:
+    """Resolve router Ed25519 public key from env var first, else `install_meta.json`."""
+    env_val = os.getenv("SPLITCH_ROUTER_PUBLIC_KEY", "").strip()
+    if env_val:
+        return env_val
+    root = data_root or default_data_root()
+    meta_file = root / "install_meta.json"
+    if meta_file.is_file():
+        with contextlib.suppress(OSError, ValueError, TypeError):
+            raw = json.loads(meta_file.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                val = str(raw.get("router_public_key") or "").strip()
+                if val:
+                    return val
+    return ""
 
 _ROUTER_STATE_PATTERNS: tuple[str, ...] = (
     "chats.db",
@@ -88,6 +105,30 @@ def _stop_and_disable_local_router(data_root: Path) -> list[str]:
                     check=False,
                 )
                 stopped.append(label)
+
+    elif sys.platform == "win32" and shutil.which("schtasks"):
+        task_name = "SplitchRouter"
+        with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+            q = run_hidden(
+                ["schtasks", "/Query", "/TN", task_name],
+                capture_output=True,
+                timeout=6.0,
+                check=False,
+            )
+            if q.returncode == 0:
+                run_hidden(
+                    ["schtasks", "/End", "/TN", task_name],
+                    capture_output=True,
+                    timeout=8.0,
+                    check=False,
+                )
+                run_hidden(
+                    ["schtasks", "/Delete", "/TN", task_name, "/F"],
+                    capture_output=True,
+                    timeout=8.0,
+                    check=False,
+                )
+                stopped.append(task_name)
 
     # Stop managed router PID if running (never kill current process here — API route schedules exit).
     router_pid_file = data_root / "router.pid"
@@ -168,25 +209,50 @@ def _update_desktop_config(data_root: Path, router_url: str) -> None:
         desk_file.write_text(json.dumps(raw, indent=2), encoding="utf-8")
 
 
-def _update_agent_launch_env(data_root: Path, pub_key: str) -> None:
-    if not pub_key:
-        return
+def _update_agent_launch_env(
+    data_root: Path,
+    pub_key: str,
+    *,
+    agent_port: int = 8090,
+    node_id: str = "",
+    role: NodeRole = "gpu",
+) -> None:
     launch_file = data_root / "agent_launch.json"
-    if not launch_file.is_file():
-        return
-    try:
-        raw = json.loads(launch_file.read_text(encoding="utf-8"))
-        if not isinstance(raw, dict):
-            return
-    except (OSError, ValueError):
-        return
+    raw: dict[str, Any] = {}
+    if launch_file.is_file():
+        with contextlib.suppress(OSError, ValueError):
+            loaded = json.loads(launch_file.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                raw = loaded
+    if not raw.get("argv"):
+        argv = [
+            sys.executable,
+            "-m",
+            "backend.cli",
+            "agent",
+            "--host",
+            "0.0.0.0",
+            "--port",
+            str(agent_port),
+            "--role",
+            role,
+        ]
+        if node_id:
+            argv.extend(["--id", node_id])
+        raw["argv"] = argv
+    if not raw.get("cwd"):
+        raw["cwd"] = str(Path.cwd())
     env_map = raw.get("env")
     if not isinstance(env_map, dict):
         env_map = {}
-    env_map["SPLITCH_ROUTER_PUBLIC_KEY"] = pub_key
+    if pub_key:
+        env_map["SPLITCH_ROUTER_PUBLIC_KEY"] = pub_key
     raw["env"] = env_map
+    data_root.mkdir(parents=True, exist_ok=True)
     with contextlib.suppress(OSError):
         launch_file.write_text(json.dumps(raw, indent=2), encoding="utf-8")
+        if sys.platform != "win32":
+            launch_file.chmod(0o600)
 
 
 def convert_standalone_to_worker(
@@ -204,6 +270,9 @@ def convert_standalone_to_worker(
     purge_router_data: bool = False,
     dry_run: bool = False,
     ca_bundle: str = "",
+    ca_sha256: str = "",
+    install_service: bool = False,
+    start_agent: bool = False,
     data_root: Path | None = None,
 ) -> JoinClusterResult:
     """Register with an existing cluster router and cleanly convert local standalone install."""
@@ -254,11 +323,89 @@ def convert_standalone_to_worker(
         headers["Authorization"] = f"Bearer {api_key.strip()}"
 
     verify_opt: bool | ssl.SSLContext = True
+    ca_path_resolved = ""
     if ca_bundle.strip():
-        verify_opt = ssl.create_default_context(cafile=ca_bundle.strip())
+        ca_path_resolved = ca_bundle.strip()
+        verify_opt = ssl.create_default_context(cafile=ca_path_resolved)
+    elif ca_sha256.strip():
+        try:
+            dest_ca = root / "certs" / "cluster-ca.pem"
+            if dry_run:
+                import tempfile
 
-    # 1. Fail-fast remote registration before touching ANY local state.
+                with tempfile.TemporaryDirectory() as td:
+                    tmp_ca = Path(td) / "cluster-ca.pem"
+                    fetch_and_verify_cluster_ca(clean_router, ca_sha256.strip(), tmp_ca)
+                    verify_opt = ssl.create_default_context(cafile=str(tmp_ca))
+                    # Keep the context loaded before temp dir cleanup
+                    probe_resp = httpx.get(f"{clean_router}/health", verify=verify_opt, timeout=10.0)
+                    if probe_resp.status_code >= 400:
+                        return JoinClusterResult(
+                            ok=False,
+                            router_url=clean_router,
+                            node_id=resolved_id,
+                            error=f"Router /health rejected probe (HTTP {probe_resp.status_code})",
+                        )
+                    return JoinClusterResult(
+                        ok=True,
+                        router_url=clean_router,
+                        node_id=resolved_id,
+                        dry_run=True,
+                    )
+            else:
+                fetch_and_verify_cluster_ca(clean_router, ca_sha256.strip(), dest_ca)
+                ca_path_resolved = str(dest_ca)
+                verify_opt = ssl.create_default_context(cafile=ca_path_resolved)
+        except (ValueError, OSError, ssl.SSLError, httpx.HTTPError) as exc:
+            return JoinClusterResult(
+                ok=False,
+                router_url=clean_router,
+                node_id=resolved_id,
+                error=f"Cluster CA verification failed: {exc}",
+            )
+    else:
+        default_ca = root / "certs" / "cluster-ca.pem"
+        if default_ca.is_file():
+            with contextlib.suppress(OSError, ssl.SSLError):
+                ca_path_resolved = str(default_ca)
+                verify_opt = ssl.create_default_context(cafile=ca_path_resolved)
+
+    # 1. Fail-fast remote probe/registration before touching ANY local state.
     if dry_run:
+        try:
+            probe_resp = httpx.get(
+                f"{clean_router}/health",
+                verify=verify_opt,
+                timeout=10.0,
+            )
+            if probe_resp.status_code >= 400:
+                return JoinClusterResult(
+                    ok=False,
+                    router_url=clean_router,
+                    node_id=resolved_id,
+                    error=f"Router /health returned HTTP {probe_resp.status_code}",
+                )
+            if api_key.strip():
+                auth_resp = httpx.get(
+                    f"{clean_router}/api/status",
+                    headers={"Authorization": f"Bearer {api_key.strip()}"},
+                    verify=verify_opt,
+                    timeout=10.0,
+                )
+                if auth_resp.status_code in (401, 403):
+                    return JoinClusterResult(
+                        ok=False,
+                        router_url=clean_router,
+                        node_id=resolved_id,
+                        error=f"API key rejected by router (HTTP {auth_resp.status_code})",
+                    )
+        except httpx.HTTPError as exc:
+            return JoinClusterResult(
+                ok=False,
+                router_url=clean_router,
+                node_id=resolved_id,
+                error=f"Failed to contact target router: {exc}",
+            )
         return JoinClusterResult(
             ok=True,
             router_url=clean_router,
@@ -328,8 +475,32 @@ def convert_standalone_to_worker(
         root, purge=purge_router_data
     )
 
-    # 6. Pin target router Ed25519 public key into agent_launch.json.
-    _update_agent_launch_env(root, router_pub_key)
+    # 6. Pin target router Ed25519 public key into agent_launch.json (create if absent).
+    _update_agent_launch_env(
+        root,
+        router_pub_key,
+        agent_port=agent_port,
+        node_id=resolved_id,
+        role=role,
+    )
+
+    if install_service and sys.platform == "win32":
+        from backend.cli import _win_register_task
+
+        cli_args = f"-m backend.cli agent --host 0.0.0.0 --port {agent_port} --role {role} --id {resolved_id}"
+        py_exe = sys.executable
+        if Path(py_exe).name.lower() == "pythonw.exe":
+            sib = Path(py_exe).with_name("python.exe")
+            if sib.is_file():
+                py_exe = str(sib)
+        with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+            _win_register_task("SplitchAgent", py_exe, cli_args, str(root))
+
+    if start_agent:
+        from backend.shared.updater import _restart_active_services
+
+        with contextlib.suppress(OSError, RuntimeError, subprocess.TimeoutExpired):
+            _restart_active_services()
 
     return JoinClusterResult(
         ok=True,

@@ -41,6 +41,11 @@ from backend.shared.models import (
     NodeSshTestResponse,
 )
 from backend.shared.secrets import hash_secret_sha256, verify_secret_hash
+from backend.shared.tls import (
+    default_certs_dir,
+    get_cluster_ca_path_and_sha256,
+    get_server_cert_spki_pin_b64,
+)
 
 SSH_TARGET_RE = re.compile(r"^[A-Za-z0-9._-]+@[A-Za-z0-9._:\[\]-]+$")
 NODE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_\-]{0,31}$")
@@ -228,8 +233,33 @@ def _build_bootstrap_commands(
     if install_service:
         sh_flags.append("--install-service")
 
+    ca_info = get_cluster_ca_path_and_sha256()
+    ca_sha256 = ca_info[1] if ca_info else ""
+    leaf_spki_pin = ""
+    leaf_sha256 = ""
+    if router_url.startswith("https://") and ca_info:
+        with contextlib.suppress(OSError, ValueError):
+            cdir = default_certs_dir()
+            leaf = next(
+                (cdir / n for n in ("router.crt", "splitch-selfsigned.crt", "cluster-ca.pem") if (cdir / n).is_file()),
+                ca_info[0],
+            )
+            leaf_spki_pin = get_server_cert_spki_pin_b64(leaf)
+            from cryptography import x509 as _x509
+            from cryptography.hazmat.primitives import hashes as _hashes
+
+            leaf_sha256 = _x509.load_pem_x509_certificate(leaf.read_bytes()).fingerprint(_hashes.SHA256()).hex().lower()
+        if ca_sha256:
+            sh_flags.extend(["--ca-sha256", ca_sha256])
+
     quoted_sh = " ".join(shlex.quote(f) for f in sh_flags)
-    linux_macos_cmd = f"curl -fsSL {shlex.quote(router_url + '/install.sh')} | sh -s -- {quoted_sh}"
+    if leaf_spki_pin:
+        linux_macos_cmd = (
+            f"curl -fsSL -k --pinnedpubkey {shlex.quote('sha256//' + leaf_spki_pin)} "
+            f"{shlex.quote(router_url + '/install.sh')} | sh -s -- {quoted_sh}"
+        )
+    else:
+        linux_macos_cmd = f"curl -fsSL {shlex.quote(router_url + '/install.sh')} | sh -s -- {quoted_sh}"
 
     ps_parts = [
         "-AgentOnly",
@@ -247,11 +277,28 @@ def _build_bootstrap_commands(
         ps_parts.append("-WithMedia")
     if enable_tools:
         ps_parts.append("-EnableTools")
+    if install_service:
+        ps_parts.append("-InstallService")
+    if ca_sha256:
+        ps_parts.append(f"-CaSha256 '{ca_sha256}'")
     ps_args = " ".join(ps_parts)
-    windows_ps_cmd = (
-        f"$s = irm '{router_url}/install.ps1'; "
-        f"& ([scriptblock]::Create($s)) {ps_args}"
-    )
+    if leaf_sha256 and ca_sha256:
+        windows_ps_cmd = (
+            f"$pin = '{leaf_sha256}'; "
+            f"$wc = New-Object System.Net.WebClient; "
+            f"[System.Net.ServicePointManager]::ServerCertificateValidationCallback = "
+            f"{{ param($s,$c,$ch,$e) "
+            f"$h = [BitConverter]::ToString([System.Security.Cryptography.SHA256]::Create().ComputeHash($c.GetRawCertData())).Replace('-','').ToLower(); "
+            f"$h -eq $pin }}; "
+            f"try {{ $s = $wc.DownloadString('{router_url}/install.ps1') }} "
+            f"finally {{ [System.Net.ServicePointManager]::ServerCertificateValidationCallback = $null }}; "
+            f"& ([scriptblock]::Create($s)) {ps_args}"
+        )
+    else:
+        windows_ps_cmd = (
+            f"$s = irm '{router_url}/install.ps1'; "
+            f"& ([scriptblock]::Create($s)) {ps_args}"
+        )
     return linux_macos_cmd, windows_ps_cmd
 
 
@@ -298,6 +345,17 @@ def build_provision_router(
         if not script.is_file():
             raise HTTPException(status_code=404, detail="install.ps1 not found")
         return FileResponse(str(script), media_type="text/plain; charset=utf-8")
+
+    @router.get("/ca.crt", include_in_schema=False)
+    async def serve_cluster_ca_crt():
+        ca_info = await asyncio.to_thread(get_cluster_ca_path_and_sha256)
+        if not ca_info:
+            raise HTTPException(status_code=404, detail="Cluster CA certificate not found")
+        ca_path, _ = ca_info
+        raw = await asyncio.to_thread(ca_path.read_bytes)
+        if b"PRIVATE KEY" in raw:
+            raise HTTPException(status_code=500, detail="Refusing to serve private key material")
+        return FileResponse(str(ca_path), media_type="application/x-pem-file")
 
     # ── Join Token Bootstrap API ─────────────────────────────────────────────
 

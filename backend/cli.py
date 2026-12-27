@@ -246,10 +246,16 @@ def _enforce_auth_on_exposed_bind(
             file=sys.stderr,
         )
 
-    if require_agent_token and not (
-        os.getenv("SPLITCH_AGENT_TOKEN", "").strip()
-        or os.getenv("SPLITCH_ROUTER_PUBLIC_KEY", "").strip()
-    ):
+    if require_agent_token:
+        from backend.shared.cluster_join import resolve_router_public_key
+
+        has_auth = bool(
+            os.getenv("SPLITCH_AGENT_TOKEN", "").strip()
+            or resolve_router_public_key()
+        )
+    else:
+        has_auth = True
+    if require_agent_token and not has_auth:
         if not override:
             print(
                 f"[splitch] REFUSED: {component} cannot bind non-loopback address '{host}' "
@@ -399,19 +405,63 @@ def _cmd_agent(args: argparse.Namespace) -> int:
         elif api_key:
             headers["Authorization"] = f"Bearer {api_key}"
         ca_bundle = os.getenv("SPLITCH_CA_BUNDLE", "").strip()
+        ca_sha256 = (
+            (getattr(args, "ca_sha256", None) or "").strip()
+            or os.getenv("SPLITCH_CA_SHA256", "").strip()
+        )
+        cdir = default_certs_dir()
+        verify_opt: bool | object = True
+        if ca_bundle:
+            import ssl as _ssl
+
+            verify_opt = _ssl.create_default_context(cafile=ca_bundle)
+        elif ca_sha256:
+            from backend.shared.tls import fetch_and_verify_cluster_ca
+
+            try:
+                ca_dest = fetch_and_verify_cluster_ca(
+                    args.join, ca_sha256, cdir / "cluster-ca.pem"
+                )
+                import ssl as _ssl
+
+                verify_opt = _ssl.create_default_context(cafile=str(ca_dest))
+            except (ValueError, OSError, httpx.HTTPError) as exc:
+                print(f"[splitch] Error: Cluster CA verification failed: {exc}", file=sys.stderr)
+                return 1
+        elif (cdir / "cluster-ca.pem").is_file():
+            import ssl as _ssl
+
+            with contextlib.suppress(OSError, _ssl.SSLError):
+                verify_opt = _ssl.create_default_context(cafile=str(cdir / "cluster-ca.pem"))
         try:
             r = httpx.post(
                 f"{args.join.rstrip('/')}/api/nodes",
                 json=reg_payload,
                 headers=headers,
-                verify=ca_bundle or True,
+                verify=verify_opt,
                 timeout=8.0,
             )
             r.raise_for_status()
+            router_pub_key = r.headers.get("x-splitch-router-public-key", "").strip()
+            if router_pub_key:
+                from backend.shared.cluster_join import _update_agent_launch_env
+                from backend.shared.updater import read_install_meta, write_install_meta
+
+                meta = read_install_meta()
+                meta["router_public_key"] = router_pub_key
+                meta["joined_router_url"] = args.join.rstrip("/")
+                meta["node_id"] = node_id
+                write_install_meta(meta)
+                _update_agent_launch_env(
+                    default_data_root(),
+                    router_pub_key,
+                    agent_port=args.port,
+                    node_id=node_id,
+                    role=role,
+                )
             with contextlib.suppress(ValueError, OSError):
                 body = r.json()
                 if isinstance(body, dict):
-                    cdir = default_certs_dir()
                     cdir.mkdir(parents=True, exist_ok=True)
                     signed_cert = str(body.get("agent_cert_pem") or "").strip()
                     signed_ca = str(body.get("ca_bundle_pem") or "").strip()
@@ -1303,6 +1353,9 @@ def _cmd_join(args: argparse.Namespace) -> int:
         purge_router_data=bool(args.purge_router_data),
         dry_run=bool(args.dry_run),
         ca_bundle=os.getenv("SPLITCH_CA_BUNDLE", ""),
+        ca_sha256=(getattr(args, "ca_sha256", "") or os.getenv("SPLITCH_CA_SHA256", "")),
+        install_service=bool(getattr(args, "install_service", False)),
+        start_agent=bool(getattr(args, "start_agent", True)),
     )
     if not res.ok:
         print(f"[splitch] Join failed: {res.error}", file=sys.stderr)
@@ -1909,6 +1962,7 @@ def main() -> None:
     p_agent.add_argument("--enable-tools", action="store_true", help="Opt-in to sandboxed workspace tools")
     p_agent.add_argument("--join", default=None, help="Router URL to auto-register with (e.g. http://192.168.1.10:8080)")
     p_agent.add_argument("--join-token", default=None, help="Single-use join token minted by the router")
+    p_agent.add_argument("--ca-sha256", default=None, help="Expected SHA-256 hex digest of target router's Cluster CA cert")
     p_agent.add_argument("--join-only", action="store_true", help="Register with router and exit (used by installers)")
     _add_tls_flags(p_agent, include_proxy=False)
     p_agent.set_defaults(func=_cmd_agent)
@@ -2217,6 +2271,9 @@ def main() -> None:
         action="store_true",
         help="Delete unused standalone router DBs instead of archiving (models/ is always preserved)",
     )
+    p_join.add_argument("--ca-sha256", default="", help="Expected SHA-256 hex digest of target router's Cluster CA cert")
+    p_join.add_argument("--install-service", action="store_true", help="Register OS persistent agent service/task after joining")
+    p_join.add_argument("--no-start", dest="start_agent", action="store_false", help="Do not start/restart splitch-agent after joining")
     p_join.add_argument("--dry-run", action="store_true", help="Validate without modifying local state")
     p_join.set_defaults(func=_cmd_join)
 

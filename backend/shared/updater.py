@@ -509,6 +509,25 @@ def _check_engine_services() -> list[DoctorCheck]:
                 DoctorCheck(name="engine_service", status="ok", summary=", ".join(good))
             )
 
+        # Check com.splitch.llama.plist for LLAMA_CACHE parity
+        llama_plist = agents_dir / "com.splitch.llama.plist"
+        if llama_plist.is_file():
+            with contextlib.suppress(OSError, ValueError):
+                import plistlib
+
+                pdata = plistlib.loads(llama_plist.read_bytes())
+                penv = pdata.get("EnvironmentVariables") or {}
+                if not penv.get("LLAMA_CACHE"):
+                    checks.append(
+                        DoctorCheck(
+                            name="macos_llama_cache",
+                            status="warn",
+                            summary="com.splitch.llama.plist is missing LLAMA_CACHE",
+                            detail=str(llama_plist),
+                            fix="Add LLAMA_CACHE=<data_root>/cache to com.splitch.llama.plist to avoid external HF cache TCC blocks",
+                        )
+                    )
+
     if kind != "none" and cfg_path is not None and exec_args:
         slot_path = _extract_slot_save_path_from_args(exec_args)
         if slot_path:
@@ -911,7 +930,12 @@ def run_doctor(
                 tls_untrusted = False
                 if rurl.startswith("https://"):
                     try:
-                        httpx.get(f"{rurl}/health", timeout=1.5, verify=_resolve_ca_bundle())
+                        ca_path = _resolve_ca_bundle()
+                        verify_ctx: bool | ssl.SSLContext = True
+                        if isinstance(ca_path, str) and ca_path:
+                            with contextlib.suppress(OSError, ssl.SSLError):
+                                verify_ctx = ssl.create_default_context(cafile=ca_path)
+                        httpx.get(f"{rurl}/health", timeout=1.5, verify=verify_ctx)
                     except httpx.HTTPError as exc:
                         if "CERTIFICATE_VERIFY_FAILED" in str(exc) or isinstance(
                             getattr(exc, "__cause__", None), ssl.SSLCertVerificationError

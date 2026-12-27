@@ -192,16 +192,18 @@ def _normalize_ollama_models(
     return models
 
 
-async def _collect_engine_models(
+async def collect_engine_models_with_error(
     client: httpx.AsyncClient,
     *,
     engine_url: str,
     open_ports: set[int] | None = None,
-) -> tuple[bool, EngineKind, list[LoadedModel], int | None]:
+) -> tuple[bool, EngineKind, list[LoadedModel], int | None, str]:
     from backend.shared.loopback import is_loopback_url_listening
 
     if open_ports is not None and not is_loopback_url_listening(engine_url, open_ports):
-        return False, "unknown", [], None
+        return False, "unknown", [], None, ""
+
+    detected_llama_err = ""
 
     # 0. Splitch managed MLX-LM or Strata server (/health engine/server tag + /v1/models)
     try:
@@ -221,7 +223,7 @@ async def _collect_engine_models(
                     if m_resp.status_code == 200:
                         m_body = m_resp.json()
                         if isinstance(m_body, dict) and isinstance(m_body.get("data"), list):
-                            return True, detected_kind, _normalize_models(m_body), None
+                            return True, detected_kind, _normalize_models(m_body), None, ""
     except (httpx.HTTPError, ValueError) as exc:
         logger.debug("mlx-lm / strata /health probe skipped: %s", exc)
 
@@ -238,7 +240,9 @@ async def _collect_engine_models(
                         dgs = pr.json().get("default_generation_settings") or {}
                         if isinstance(dgs.get("n_ctx"), int) and dgs["n_ctx"] > 0:
                             ctx_len = dgs["n_ctx"]
-                return True, "llama-server", _normalize_models(body), ctx_len
+                return True, "llama-server", _normalize_models(body), ctx_len, ""
+        elif resp.status_code >= 500:
+            detected_llama_err = resp.text.strip()[:300]
     except (httpx.HTTPError, ValueError) as exc:
         logger.debug("llama-server /models probe skipped: %s", exc)
 
@@ -270,7 +274,7 @@ async def _collect_engine_models(
                                         if isinstance(raw_caps, list)
                                         else []
                                     )
-                return True, "ollama", _normalize_ollama_models(tags_json, ps_json, _OLLAMA_SHOW_CAP_CACHE), None
+                return True, "ollama", _normalize_ollama_models(tags_json, ps_json, _OLLAMA_SHOW_CAP_CACHE), None, ""
     except (httpx.HTTPError, ValueError) as exc:
         logger.debug("ollama /api/tags probe skipped: %s", exc)
 
@@ -295,11 +299,37 @@ async def _collect_engine_models(
                     for m in data_list
                 )
                 kind: EngineKind = "mlx-lm" if is_mlx else ("strata" if is_strata else "openai")
-                return True, kind, _normalize_models(body), None
+                return True, kind, _normalize_models(body), None, ""
+        elif resp.status_code >= 500 and not detected_llama_err:
+            detected_llama_err = resp.text.strip()[:300]
     except (httpx.HTTPError, ValueError) as exc:
         logger.debug("openai /v1/models probe skipped: %s", exc)
 
-    return False, "unknown", [], None
+    # Check if llama-server is alive (/props 200) even when /models returned 500 (e.g. macOS TCC EPERM)
+    if detected_llama_err:
+        with contextlib.suppress(httpx.HTTPError, ValueError):
+            pr = await client.get(f"{engine_url}/props")
+            if pr.status_code == 200:
+                msg = detected_llama_err
+                if "Operation not permitted" in msg and (
+                    "/Volumes/" in msg or ".cache/huggingface" in msg
+                ):
+                    msg = f"{msg} (Grant Full Disk Access to llama-server in macOS Privacy & Security)"
+                return False, "llama-server", [], None, msg
+
+    return False, "unknown", [], None, detected_llama_err
+
+
+async def _collect_engine_models(
+    client: httpx.AsyncClient,
+    *,
+    engine_url: str,
+    open_ports: set[int] | None = None,
+) -> tuple[bool, EngineKind, list[LoadedModel], int | None]:
+    healthy, kind, models, ctx_len, _err = await collect_engine_models_with_error(
+        client, engine_url=engine_url, open_ports=open_ports
+    )
+    return healthy, kind, models, ctx_len
 
 
 async def _probe_strata_sidecar(

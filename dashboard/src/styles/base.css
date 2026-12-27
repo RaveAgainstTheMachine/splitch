@@ -1111,6 +1111,17 @@ progress:not(.progress-ring)::-moz-progress-bar {
   gap: 0.9rem;
 }
 
+.node-engine-error {
+  padding: 0.45rem 0.65rem;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--err) 45%, var(--border));
+  background: color-mix(in srgb, var(--err) 10%, transparent);
+  color: var(--err);
+  font-size: 0.78rem;
+  line-height: 1.35;
+  word-break: break-word;
+}
+
 .metrics-grid {
   display: grid;
   gap: 0.45rem;

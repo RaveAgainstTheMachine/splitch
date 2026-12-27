@@ -91,6 +91,7 @@ class NodeTelemetry(BaseModel):
     engine: EngineKind = "unknown"
     engine_healthy: bool = False
     engine_url: str = ""
+    engine_error: str = ""
     media_engine: MediaEngineKind = "none"
     media_healthy: bool = False
     media_url: str = ""

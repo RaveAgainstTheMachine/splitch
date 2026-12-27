@@ -1317,6 +1317,11 @@ function NodeCard({
       </header>
 
       <div className="node-card__body">
+        {t?.engine_error && (
+          <div className="node-engine-error" role="alert" data-testid={`node-engine-error-${node.node_id}`}>
+            {t.engine_error}
+          </div>
+        )}
         <div className="metrics-grid">
           <div className="meter">
             <span className="meter__label">
