@@ -29,7 +29,7 @@ from typing import Literal
 import httpx
 import psutil
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from backend.agent.colibri_routes import build_colibri_agent_router, colibri_manager
@@ -823,6 +823,9 @@ async def _agent_auth_middleware(request: Request, call_next):
                 nonce_header=request.headers.get("x-splitch-auth-nonce", ""),
                 body=req_body,
                 body_sha256_header=body_sha_hdr,
+                expected_node_id=NODE_ID,
+                query=request.url.query,
+                node_header=request.headers.get("x-splitch-auth-node", ""),
                 replay_cache=DEFAULT_AGENT_NONCE_CACHE,
             )
         if not (ok_bearer or ok_ed25519):
@@ -1784,6 +1787,72 @@ async def agent_sync_desktop_theme(theme: UiThemeConfig) -> dict:
         }
 
     return await asyncio.to_thread(_do_sync)
+
+
+ENGINE_PROXY_ALLOWLIST: frozenset[str] = frozenset(
+    {
+        "v1/chat/completions",
+        "v1/completions",
+        "v1/embeddings",
+        "v1/responses",
+        "v1/messages",
+        "v1/models",
+        "infill",
+        "tokenize",
+        "detokenize",
+    }
+)
+
+
+@app.api_route("/engine/proxy/{path:path}", methods=["GET", "POST"], include_in_schema=False)
+async def proxy_local_engine(path: str, request: Request) -> Response:
+    """Streaming SSE/JSON proxy from router to loopback-bound local inference engine."""
+    clean_path = path.lstrip("/")
+    if clean_path not in ENGINE_PROXY_ALLOWLIST:
+        raise HTTPException(
+            status_code=403,
+            detail=f"Engine proxy path not allowlisted: {clean_path}",
+        )
+
+    base = ENGINE_URL.rstrip("/")
+    target = f"{base}/{clean_path}"
+    if request.url.query:
+        target = f"{target}?{request.url.query}"
+
+    fwd_headers: dict[str, str] = {}
+    for hname in ("content-type", "accept"):
+        val = request.headers.get(hname)
+        if val:
+            fwd_headers[hname] = val
+
+    body = await request.body()
+    client = httpx.AsyncClient(timeout=httpx.Timeout(600.0, connect=5.0))
+    try:
+        req_obj = client.build_request(
+            request.method,
+            target,
+            content=body or None,
+            headers=fwd_headers,
+        )
+        upstream = await client.send(req_obj, stream=True)
+    except httpx.HTTPError as exc:
+        await client.aclose()
+        raise HTTPException(
+            status_code=502,
+            detail=f"Local inference engine unreachable: {exc}",
+        ) from exc
+
+    async def _stream():
+        try:
+            async for chunk in upstream.aiter_bytes():
+                if chunk:
+                    yield chunk
+        finally:
+            await upstream.aclose()
+            await client.aclose()
+
+    ct = upstream.headers.get("content-type") or "application/json"
+    return StreamingResponse(_stream(), status_code=upstream.status_code, media_type=ct)
 
 
 @app.post("/system/rollback", response_model=UpdateResult)

@@ -461,7 +461,7 @@ def convert_standalone_to_worker(
         "yield_on_gaming": (role == "gpu"),
         "yield_gpu_indices": [],
         "agent_url": f"{agent_scheme}://{lan_ip}:{agent_port}",
-        "engine_url": f"http://{lan_ip}:{engine_port}",
+        "engine_url": f"http://127.0.0.1:{engine_port}",
         "media_url": "",
         "storage_path": models_dir,
         "csr_pem": csr_pem,

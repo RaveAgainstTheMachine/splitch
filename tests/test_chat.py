@@ -306,7 +306,7 @@ def _run_chat_send_against_loopback(
             node_id="gpu-1",
             display_name="GPU 1",
             role="gpu",
-            agent_url=engine_url,
+            agent_url="",
             engine_url=engine_url,
             online=True,
             telemetry=NodeTelemetry(
@@ -507,7 +507,7 @@ def _run_agent_loop_against_loopback(
             node_id="gpu-1",
             display_name="GPU 1",
             role="gpu",
-            agent_url=engine_url,
+            agent_url="",
             engine_url=engine_url,
             online=True,
             telemetry=NodeTelemetry(
@@ -712,7 +712,7 @@ def _run_compaction_against_loopback(
             node_id="gpu-1",
             display_name="GPU 1",
             role="gpu",
-            agent_url=gpu_url,
+            agent_url="",
             engine_url=gpu_url,
             online=True,
             yield_on_gaming=True,
@@ -732,7 +732,7 @@ def _run_compaction_against_loopback(
             node_id="mac-1",
             display_name="Mac 1",
             role="unified",
-            agent_url=mac_url,
+            agent_url="",
             engine_url=mac_url,
             online=True,
             yield_on_gaming=False,
@@ -954,7 +954,7 @@ def test_mcp_awareness_system_prompt_and_suggest_mcp_tool(
             node_id="gpu-1",
             display_name="GPU 1",
             role="gpu",
-            agent_url=engine_url,
+            agent_url="",
             engine_url=engine_url,
             online=True,
             telemetry=NodeTelemetry(
@@ -1085,7 +1085,7 @@ def test_mcp_awareness_omits_suggest_mcp_when_tools_disabled(tmp_path: Path) -> 
             node_id="gpu-1",
             display_name="GPU 1",
             role="gpu",
-            agent_url=engine_url,
+            agent_url="",
             engine_url=engine_url,
             online=True,
             telemetry=NodeTelemetry(
@@ -1228,7 +1228,7 @@ def test_skill_awareness_system_prompt_and_suggest_skill_tool(
             node_id="gpu-1",
             display_name="GPU 1",
             role="gpu",
-            agent_url=engine_url,
+            agent_url="",
             engine_url=engine_url,
             online=True,
             telemetry=NodeTelemetry(
@@ -1349,7 +1349,7 @@ def test_skill_awareness_omits_suggest_skill_when_tools_disabled(tmp_path: Path)
             node_id="gpu-1",
             display_name="GPU 1",
             role="gpu",
-            agent_url=engine_url,
+            agent_url="",
             engine_url=engine_url,
             online=True,
             telemetry=NodeTelemetry(
@@ -1690,6 +1690,7 @@ def test_tool_loop_circuit_breaker_stops_repeated_calls(
                 models=[LoadedModel(id="qwen3.8", status="loaded")],
             ),
         )
+        monkeypatch.setattr(agent_main, "ENGINE_URL", f"http://{host}:{port}")
         cluster.aliases["heavy"] = AliasConfig(
             alias="heavy", primary_node="pc", primary_model="qwen3.8"
         )
@@ -1713,6 +1714,15 @@ def test_tool_loop_circuit_breaker_stops_repeated_calls(
                     return await self._agent_client.post(path, *args, **kwargs)
                 return await super().post(url, *args, **kwargs)
 
+            def stream(self, method: str, url: Any, *args: Any, **kwargs: Any):
+                s = str(url)
+                if s.startswith("http://127.0.0.1:8090/engine/proxy/"):
+                    s = f"http://{host}:{port}/" + s.removeprefix(
+                        "http://127.0.0.1:8090/engine/proxy/"
+                    )
+                return super().stream(method, s, *args, **kwargs)
+
+        cluster._proxy_client = _RoutingClient()
         monkeypatch.setattr(httpx, "AsyncClient", _RoutingClient)
 
         with TestClient(app) as tc:
@@ -1773,7 +1783,7 @@ def test_sticky_auto_routing_preserves_heavy_on_short_followup(tmp_path: Path) -
             node_id="pc",
             display_name="PC",
             role="gpu",
-            agent_url="http://127.0.0.1:8090",
+            agent_url="",
             engine_url=f"http://{pc_srv.server_address[0]}:{pc_srv.server_address[1]}",
             online=True,
             telemetry=NodeTelemetry(
@@ -1790,7 +1800,7 @@ def test_sticky_auto_routing_preserves_heavy_on_short_followup(tmp_path: Path) -
             node_id="mac",
             display_name="Mac",
             role="unified",
-            agent_url="http://127.0.0.1:8091",
+            agent_url="",
             engine_url=f"http://{mac_srv.server_address[0]}:{mac_srv.server_address[1]}",
             online=True,
             telemetry=NodeTelemetry(
@@ -2547,6 +2557,7 @@ def test_alternating_loop_guard_trips_and_strips_tool_call_xml(
                 models=[LoadedModel(id="qwen3.8", status="loaded")],
             ),
         )
+        monkeypatch.setattr(agent_main, "ENGINE_URL", f"http://{host}:{port}")
         cluster.aliases["heavy"] = AliasConfig(
             alias="heavy", primary_node="pc", primary_model="qwen3.8"
         )
@@ -2569,6 +2580,15 @@ def test_alternating_loop_guard_trips_and_strips_tool_call_xml(
                     return await self._agent_client.post(path, *args, **kwargs)
                 return await super().post(url, *args, **kwargs)
 
+            def stream(self, method: str, url: Any, *args: Any, **kwargs: Any):
+                s = str(url)
+                if s.startswith("http://127.0.0.1:8090/engine/proxy/"):
+                    s = f"http://{host}:{port}/" + s.removeprefix(
+                        "http://127.0.0.1:8090/engine/proxy/"
+                    )
+                return super().stream(method, s, *args, **kwargs)
+
+        cluster._proxy_client = _RoutingClient()
         monkeypatch.setattr(httpx, "AsyncClient", _RoutingClient)
 
         with TestClient(app) as tc:

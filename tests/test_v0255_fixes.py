@@ -116,7 +116,7 @@ def test_agent_ed25519_auth_post_body_tamper_and_replay(
             captured_headers.append(dict(req.headers))
             yield req
 
-    agent_auth = cluster.agent_auth()
+    agent_auth = cluster.agent_auth(agent_main.NODE_ID)
     assert isinstance(agent_auth, AgentEd25519Auth)
     assert agent_auth.requires_request_body is True
 
@@ -687,6 +687,8 @@ def test_resolve_upstream_target_strata_proxy_across_callers(tmp_path: Path) -> 
                 nonce_header=hdrs.get("x-splitch-auth-nonce", ""),
                 body=raw,
                 body_sha256_header=hdrs.get("x-splitch-auth-body-sha256", ""),
+                expected_node_id="strata-node",
+                node_header=hdrs.get("x-splitch-auth-node", ""),
             )
             if not ok:
                 self.send_response(401)
@@ -767,8 +769,8 @@ def test_resolve_upstream_target_strata_proxy_across_callers(tmp_path: Path) -> 
             node=node, target_model="m", requested_model="m", use_strata_proxy=False
         )
         u_plain, auth_plain = cluster.resolve_upstream_target(d_plain, "/v1/chat/completions")
-        assert u_plain == "http://127.0.0.1:9/v1/chat/completions"
-        assert auth_plain is None
+        assert u_plain == f"{agent_url}/engine/proxy/v1/chat/completions"
+        assert isinstance(auth_plain, AgentEd25519Auth)
 
         @asynccontextmanager
         async def _lifespan(_app: FastAPI):

@@ -3,6 +3,24 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.84.0] - 2026-12-29
+
+### Security & Release-Gate Hardening (All 6 `v0.83.6` Audit Findings)
+- **SEC-1 — Loopback `llama-server` & Signed Agent `/engine/proxy/*` (`backend/agent/main.py`, `backend/router/telemetry.py`, `backend/cli.py`, `backend/shared/engines.py`, `backend/shared/cluster_join.py`, `backend/shared/updater.py`, `install.sh`, `install.ps1`, `tests/test_security_v084.py`):**
+  - Added allowlisted, Ed25519-authenticated streaming SSE/JSON proxy `/engine/proxy/{path:path}` on `splitch-agent` (explicitly blocking `/slots/*`, `/props`, and admin routes).
+  - Updated `ClusterState.resolve_upstream_target()` to route all `agent_url`-backed nodes through signed `/engine/proxy/*` (keeping direct `engine_url` fallback only for standalone external engines without an agent).
+  - Changed `engine install-service`, `install.sh`, `install.ps1`, and `cluster_join.py` defaults from `0.0.0.0` to `127.0.0.1`, restricted `install.ps1` Windows Firewall rules to `-Profile Private` on `$AgentPort` only, and migrated existing `0.0.0.0` services via `reconcile_os_services()`.
+- **SEC-2 — Join-Token Node Binding & CSR Anti-Spoofing (`backend/router/provision_api.py`, `backend/router/app.py`, `tests/test_security_v084.py`):**
+  - Added `JoinTokenManager.consume_token()` returning token metadata (`node_hint`), enforced `node_hint` matching (`403`), refused existing node overwrites via join token (`409`; admin auth required), and blocked `agent_url` collisions with router-owned addresses (`403`) or enrolled peers (`409`) *before* `sign_agent_csr()`.
+- **SEC-3 — Ed25519 `req3:` Node & Query Binding + Legacy `req:` Removal (`backend/shared/secrets.py`, `backend/router/telemetry.py`, `backend/agent/main.py`, `tests/test_security_v084.py`, `tests/test_secrets.py`):**
+  - Upgraded router→agent Ed25519 request signing to `req3:{ts}:{nonce}:{node_id}:{METHOD}:{path?query}:{body_sha256}` with `X-Splitch-Auth-Node` verification against agent `NODE_ID`, auto-generated nonces, and removed the replay-less legacy `req:` branch.
+- **SEC-4 — Fast `sha256$` Auto-Generated Keys, Off-Loop `scrypt$`, & Bearer Rate Limiting (`backend/router/auth.py`, `backend/router/app.py`, `tests/test_security_v084.py`, `tests/test_auth_matrix.py`):**
+  - Switched auto-generated 256-bit `sp_*` router keys in `rotate_router_api_key()` to salted `sha256$`, added `resolve_auth_method_async()` offloading legacy `scrypt$` verification via `asyncio.to_thread`, and applied per-IP sliding-window `429` rate limiting (`Retry-After`) to failed bearer/`X-API-Key` attempts.
+- **SEC-5 — Removed WebSocket `?token=` Query Auth (`backend/router/app.py`, `tests/test_auth_matrix.py`, `tests/test_security_v084.py`):**
+  - Removed query-string `?token=` acceptance in `_is_ws_authenticated()` (enforcing Security Invariant 9; clients use single-use `?ticket=` from `POST /api/auth/ws-ticket`, headers, or session cookie).
+- **SEC-6 — Hardened `check-release-gate.sh` (`scripts/check-release-gate.sh`, `tests/test_security_v084.py`):**
+  - Expanded sensitive path coverage to include `auth.py`, `policy.py`, `provision_api.py`, `mcp_api.py`, `settings_api.py`, `system_ops_api.py`, `review_api.py`, `security_audit.py`, `tools.py`, `win_sandbox.py`, `kv_routes.py`, `tls.py`, `cluster_join.py`, `engines.py`, `archive.py`, `runtime_manifest.py`, `scripts/check-release-gate.sh`, and `.github/workflows/*`, and required `Reviewed-By:` on or after the latest sensitive commit SHA.
+
 ## [0.83.6] - 2026-12-27
 
 ### Zero Flashing PowerShell / Console Windows on Windows Async Subprocesses

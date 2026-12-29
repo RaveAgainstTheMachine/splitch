@@ -354,16 +354,18 @@ def test_websocket_auth_matrix(
                 data = ws.receive_json()
                 assert isinstance(data, dict)
 
-            # 7. Valid query ?token= (legacy fallback) + same-origin Origin -> accepted
-            with client.websocket_connect(
-                f"{ws_path}?token={secret}",
-                headers={
-                    "Host": "127.0.0.1:8080",
-                    "Origin": "http://127.0.0.1:8080",
-                },
-            ) as ws:
-                data = ws.receive_json()
-                assert isinstance(data, dict)
+            # 7. Query ?token= must be rejected (Invariant 9: no API keys in URLs)
+            with (
+                pytest.raises(WebSocketDisconnect),
+                client.websocket_connect(
+                    f"{ws_path}?token={secret}",
+                    headers={
+                        "Host": "127.0.0.1:8080",
+                        "Origin": "http://127.0.0.1:8080",
+                    },
+                ) as ws,
+            ):
+                ws.receive_json()
     finally:
         router_mod._SESSION_TOKENS.pop(session_tok, None)
 
@@ -463,7 +465,7 @@ def test_auto_key_generation_and_live_rotation_endpoints(
     raw1, hash1, created1 = ensure_router_api_key(tmp_path)
     assert created1 is True
     assert raw1 and raw1.startswith("sp_")
-    assert hash1.startswith("scrypt$")
+    assert hash1.startswith("sha256$")
     assert read_stored_router_api_key(tmp_path) == raw1
 
     raw2, hash2, created2 = ensure_router_api_key(tmp_path)

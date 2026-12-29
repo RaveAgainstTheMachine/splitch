@@ -182,13 +182,18 @@ def _start_llm_stub_server(
 
 @contextmanager
 def _start_agent_uvicorn(
-    workspace_root: Path, monkeypatch: pytest.MonkeyPatch
+    workspace_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    llm_port: int | None = None,
 ) -> Iterator[str]:
     """Run the real `backend.agent.main:app` on a loopback uvicorn port."""
     monkeypatch.setattr(agent_main, "WORKSPACE_ROOT", str(workspace_root))
     monkeypatch.setattr(agent_main, "AGENT_TOKEN", AGENT_TOK)
     monkeypatch.setattr(agent_main, "ENABLE_TOOLS", True)
     monkeypatch.setattr(agent_main, "NODE_ID", "hr-node")
+    if llm_port is not None:
+        monkeypatch.setattr(agent_main, "ENGINE_URL", f"http://127.0.0.1:{llm_port}")
 
     port = _free_port()
     cfg = uvicorn.Config(
@@ -235,6 +240,7 @@ def _build_router_client(
     llm_port: int,
     agent_url: str = "http://127.0.0.1:9",
 ) -> Iterator[tuple[TestClient, ChatStore, ClusterState]]:
+    agent_main.ENGINE_URL = f"http://127.0.0.1:{llm_port}"
     cfg = SplitchConfig(
         aliases=[
             AliasConfig(

@@ -307,7 +307,7 @@ def test_structured_compaction_preserves_failed_approaches(tmp_path: Path) -> No
             node_id="pc",
             display_name="PC",
             role="gpu",
-            agent_url="http://127.0.0.1:8090",
+            agent_url="",
             engine_url=f"http://{srv.server_address[0]}:{srv.server_address[1]}",
             online=True,
             telemetry=NodeTelemetry(
@@ -587,7 +587,7 @@ def test_hybrid_vector_recall_and_dedupe_via_loopback_embed(tmp_path: Path) -> N
             node_id="mac",
             display_name="Mac",
             role="unified",
-            agent_url="http://127.0.0.1:8091",
+            agent_url="",
             engine_url=f"http://{srv.server_address[0]}:{srv.server_address[1]}",
             online=True,
             telemetry=NodeTelemetry(
@@ -891,7 +891,7 @@ def test_patch_memory_refreshes_embedding_via_loopback_embed(tmp_path: Path) -> 
             node_id="mac",
             display_name="Mac",
             role="unified",
-            agent_url="http://127.0.0.1:8091",
+            agent_url="",
             engine_url=f"http://{srv.server_address[0]}:{srv.server_address[1]}",
             online=True,
             telemetry=NodeTelemetry(
@@ -1070,7 +1070,7 @@ def test_distill_conversation_filters_redacts_and_supersedes_via_loopback(tmp_pa
             node_id="mac",
             display_name="Mac",
             role="unified",
-            agent_url="http://127.0.0.1:8091",
+            agent_url="",
             engine_url=f"http://{srv.server_address[0]}:{srv.server_address[1]}",
             online=True,
             telemetry=NodeTelemetry(
@@ -1200,7 +1200,7 @@ def test_memory_distill_scheduler_debounce_threshold_and_shutdown(tmp_path: Path
             node_id="mac",
             display_name="Mac",
             role="unified",
-            agent_url="http://127.0.0.1:8091",
+            agent_url="",
             engine_url=f"http://{srv.server_address[0]}:{srv.server_address[1]}",
             online=True,
             telemetry=NodeTelemetry(
@@ -1350,7 +1350,7 @@ def test_run_compaction_triggers_pre_compact_distillation(tmp_path: Path) -> Non
             node_id="pc",
             display_name="PC",
             role="gpu",
-            agent_url="http://127.0.0.1:8090",
+            agent_url="",
             engine_url=f"http://{srv.server_address[0]}:{srv.server_address[1]}",
             online=True,
             telemetry=NodeTelemetry(
@@ -1532,7 +1532,20 @@ def test_search_by_file_ref_and_e2e_read_file_dedupe_via_loopback(tmp_path: Path
     class _AgentToolHandler(BaseHTTPRequestHandler):
         def do_POST(self) -> None:
             length = int(self.headers.get("Content-Length") or 0)
-            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            raw = self.rfile.read(length)
+            if self.path.startswith("/engine/proxy/"):
+                llm_path = self.path.removeprefix("/engine/proxy")
+                fwd = httpx.post(
+                    f"http://{llm_srv.server_address[0]}:{llm_srv.server_address[1]}{llm_path}",
+                    content=raw,
+                    headers={"Content-Type": self.headers.get("Content-Type", "application/json")},
+                )
+                self.send_response(fwd.status_code)
+                self.send_header("Content-Type", fwd.headers.get("content-type", "text/event-stream"))
+                self.end_headers()
+                self.wfile.write(fwd.content)
+                return
+            body = json.loads(raw.decode("utf-8"))
             agent_calls.append(body)
             self.send_response(200)
             self.send_header("Content-Type", "application/json")

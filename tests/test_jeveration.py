@@ -112,7 +112,7 @@ def test_agent_jeveration_status_proxy_allowlist_and_ed25519_auth(
     pub_key = load_ed25519_public_key(compact_pub)
     cluster = ClusterState(SplitchConfig(), data_dir=tmp_path)
     cluster.agent_token = ""
-    agent_auth = cluster.agent_auth()
+    agent_auth = cluster.agent_auth(agent_main.NODE_ID)
     assert isinstance(agent_auth, AgentEd25519Auth)
 
     monkeypatch.setattr(agent_main, "STORAGE_PATH", str(tmp_path))

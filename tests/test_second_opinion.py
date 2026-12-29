@@ -237,6 +237,7 @@ def test_second_opinion_n_family_verify_outranks_consensus_and_trace_provenance(
         "Gemma-3-12B": "Wait, check edge case.\nVERDICT: caution",
     }
     base_url, srv, _calls = _start_review_loopback(replies)
+    monkeypatch.setattr(agent_main, "ENGINE_URL", base_url)
     try:
         cluster = ClusterState(SplitchConfig(), data_dir=tmp_path)
         cluster.agent_token = "rev-tok-1"
@@ -587,6 +588,7 @@ def test_verification_probe_exit_zero_overrides_unanimous_block_consensus(
         "Llama-3.3-8B": "Likely unsafe.\nVERDICT: block",
     }
     base_url, srv, calls = _start_review_loopback(replies)
+    monkeypatch.setattr(agent_main, "ENGINE_URL", base_url)
     try:
         cluster = ClusterState(SplitchConfig(), data_dir=tmp_path)
         cluster.agent_token = "rev-tok-2"

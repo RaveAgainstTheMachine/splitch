@@ -73,6 +73,9 @@ from backend.router.auth import (
     resolve_auth_method as _resolve_auth_method_impl,
 )
 from backend.router.auth import (
+    resolve_auth_method_async as _resolve_auth_method_async_impl,
+)
+from backend.router.auth import (
     revoke_session_token as _revoke_session_token,
 )
 from backend.router.auth import (
@@ -446,6 +449,88 @@ def _auth_method(request: Request) -> Literal["open", "header", "cookie", "none"
     return _resolve_auth_method_impl(request, api_key=API_KEY, api_key_hash=API_KEY_HASH)
 
 
+async def _auth_method_async(request: Request) -> Literal["open", "header", "cookie", "none"]:
+    return await _resolve_auth_method_async_impl(
+        request, api_key=API_KEY, api_key_hash=API_KEY_HASH
+    )
+
+
+def _request_header_api_key(request: Request) -> str:
+    auth = request.headers.get("authorization", "")
+    if auth.lower().startswith("bearer "):
+        return auth[7:].strip()
+    return request.headers.get("x-api-key", "").strip()
+
+
+def _prune_auth_bucket(ip: str, now: float, window: float) -> deque[float]:
+    if ip not in _LOGIN_FAILURES and len(_LOGIN_FAILURES) >= _MAX_LOGIN_TRACKED_IPS:
+        stale_ips = [
+            k for k, dq in _LOGIN_FAILURES.items() if not dq or (now - dq[-1]) > window
+        ]
+        for k in stale_ips:
+            _LOGIN_FAILURES.pop(k, None)
+        while len(_LOGIN_FAILURES) >= _MAX_LOGIN_TRACKED_IPS:
+            oldest_ip = min(
+                _LOGIN_FAILURES.items(), key=lambda kv: kv[1][-1] if kv[1] else 0.0
+            )[0]
+            _LOGIN_FAILURES.pop(oldest_ip, None)
+    bucket = _LOGIN_FAILURES.setdefault(ip, deque())
+    while bucket and (now - bucket[0]) > window:
+        bucket.popleft()
+    return bucket
+
+
+def _auth_retry_after(ip: str) -> int | None:
+    now = time.monotonic()
+    window = max(5.0, config.security.login_window_s)
+    max_attempts = max(1, config.security.login_max_attempts)
+    bucket = _prune_auth_bucket(ip, now, window)
+    if len(bucket) >= max_attempts:
+        return max(1, int(window - (now - bucket[0])))
+    return None
+
+
+def _record_auth_failure(ip: str) -> None:
+    now = time.monotonic()
+    window = max(5.0, config.security.login_window_s)
+    bucket = _prune_auth_bucket(ip, now, window)
+    bucket.append(now)
+
+
+def _clear_auth_failures(ip: str) -> None:
+    _LOGIN_FAILURES.pop(ip, None)
+
+
+def _router_owned_hosts() -> set[str]:
+    """Return lowercase hostnames/IPs belonging to this router (self-registration guard)."""
+    owned = {"127.0.0.1", "localhost", "::1", "0.0.0.0"}
+    pub = (config.router.public_url or "").strip()
+    if pub:
+        ph = (urlparse(pub).hostname or "").strip().lower()
+        if ph:
+            owned.add(ph)
+    return owned
+
+
+async def _resolve_host_ips(host: str) -> set[str]:
+    cleaned = (host or "").strip().lower()
+    if not cleaned:
+        return set()
+    try:
+        ipaddress.ip_address(cleaned)
+        return {cleaned}
+    except ValueError:
+        pass
+    out = {cleaned}
+    with contextlib.suppress(OSError):
+        infos = await asyncio.to_thread(socket.getaddrinfo, cleaned, None, type=socket.SOCK_STREAM)
+        for info in infos:
+            addr = info[4][0].split("%", 1)[0].strip().lower()
+            if addr:
+                out.add(addr)
+    return out
+
+
 def _is_request_authenticated(request: Request) -> bool:
     return _auth_method(request) != "none"
 
@@ -505,22 +590,42 @@ async def _security_and_auth_middleware(request: Request, call_next):
         return JSONResponse(status_code=421, content={"detail": "Invalid Host header"})
 
     path = request.url.path
-    auth_kind = _auth_method(request)
-    has_join_token = (
-        path == "/api/nodes"
-        and request.method == "POST"
-        and join_tokens.is_valid_unconsumed(request.headers.get("x-splitch-join-token", ""))
-    )
-    if (
+    requires_auth = (
         _auth_enabled()
         and path not in _AUTH_EXEMPT_PATHS
         and (
             path.startswith(("/v1/", "/api/", "/docs", "/redoc"))
             or path in ("/infill", "/metrics", "/openapi.json")
         )
-        and auth_kind == "none"
-        and not has_join_token
-    ):
+    )
+    header_tok = _request_header_api_key(request)
+    client_ip = _client_ip(request)
+    if requires_auth and header_tok:
+        retry_after = _auth_retry_after(client_ip)
+        if retry_after is not None:
+            resp_429 = JSONResponse(
+                status_code=429,
+                content={"detail": "Too many failed authentication attempts. Try again later."},
+                headers={"Retry-After": str(retry_after)},
+            )
+            resp_429.headers.setdefault("X-Content-Type-Options", "nosniff")
+            resp_429.headers.setdefault("X-Frame-Options", "DENY")
+            resp_429.headers.setdefault("Referrer-Policy", "no-referrer")
+            return resp_429
+
+    auth_kind = await _auth_method_async(request)
+    if requires_auth and header_tok:
+        if auth_kind == "header":
+            _clear_auth_failures(client_ip)
+        elif auth_kind == "none":
+            _record_auth_failure(client_ip)
+
+    has_join_token = (
+        path == "/api/nodes"
+        and request.method == "POST"
+        and join_tokens.is_valid_unconsumed(request.headers.get("x-splitch-join-token", ""))
+    )
+    if requires_auth and auth_kind == "none" and not has_join_token:
         raw_jtok = request.headers.get("x-splitch-join-token", "").strip()
         detail = (
             "Invalid or expired join token (mint a fresh single-use token on the router)"
@@ -726,25 +831,8 @@ async def login_session(
     if not _auth_enabled():
         return AuthStatusResponse(auth_required=False, authenticated=True)
     ip = _client_ip(request)
-    now = time.monotonic()
-    window = max(5.0, config.security.login_window_s)
-    max_attempts = max(1, config.security.login_max_attempts)
-    if ip not in _LOGIN_FAILURES and len(_LOGIN_FAILURES) >= _MAX_LOGIN_TRACKED_IPS:
-        stale_ips = [
-            k for k, dq in _LOGIN_FAILURES.items() if not dq or (now - dq[-1]) > window
-        ]
-        for k in stale_ips:
-            _LOGIN_FAILURES.pop(k, None)
-        while len(_LOGIN_FAILURES) >= _MAX_LOGIN_TRACKED_IPS:
-            oldest_ip = min(
-                _LOGIN_FAILURES.items(), key=lambda kv: kv[1][-1] if kv[1] else 0.0
-            )[0]
-            _LOGIN_FAILURES.pop(oldest_ip, None)
-    bucket = _LOGIN_FAILURES.setdefault(ip, deque())
-    while bucket and (now - bucket[0]) > window:
-        bucket.popleft()
-    if len(bucket) >= max_attempts:
-        retry_after = max(1, int(window - (now - bucket[0])))
+    retry_after = _auth_retry_after(ip)
+    if retry_after is not None:
         raise HTTPException(
             status_code=429,
             detail="Too many failed login attempts. Try again later.",
@@ -752,11 +840,11 @@ async def login_session(
         )
 
     candidate = req.api_key.strip()
-    if not _verify_api_key(candidate):
-        bucket.append(now)
+    if not await asyncio.to_thread(_verify_api_key, candidate):
+        _record_auth_failure(ip)
         raise HTTPException(status_code=401, detail="Invalid SPLITCH_API_KEY")
 
-    _LOGIN_FAILURES.pop(ip, None)
+    _clear_auth_failures(ip)
     response.set_cookie(
         key=SESSION_COOKIE_NAME,
         value=_issue_session_token(),
@@ -1382,24 +1470,68 @@ async def join_existing_cluster(
 async def register_node(
     req: NodeRegisterRequest, request: Request, response: Response
 ) -> NodeRegisterResponse:
-    if _auth_enabled() and not _is_request_authenticated(request):
-        jtok = request.headers.get("x-splitch-join-token", "")
-        if not join_tokens.validate_and_consume(jtok):
-            raise HTTPException(status_code=401, detail="Invalid or expired join token")
-    else:
-        # Consume optional join token even on open routers so single-use semantics stay consistent
-        jtok = request.headers.get("x-splitch-join-token", "")
-        if jtok:
-            join_tokens.validate_and_consume(jtok)
     slug = req.id.strip().lower()
     if not NODE_SLUG_RE.fullmatch(slug):
         raise HTTPException(
             status_code=400, detail="Node id must be lowercase alphanumeric/hyphen/underscore"
         )
     req.id = slug
+    is_admin = _is_request_authenticated(request)
+    used_join_token = False
+    consumed_hint = ""
+    if _auth_enabled() and not is_admin:
+        jtok = request.headers.get("x-splitch-join-token", "")
+        tok = join_tokens.consume_token(jtok)
+        if tok is None:
+            raise HTTPException(status_code=401, detail="Invalid or expired join token")
+        used_join_token = True
+        consumed_hint = (tok.node_hint or "").strip().lower()
+    else:
+        # Consume optional join token even on open routers so single-use semantics stay consistent
+        jtok = request.headers.get("x-splitch-join-token", "")
+        if jtok:
+            tok = join_tokens.consume_token(jtok)
+            if tok is not None:
+                used_join_token = True
+                consumed_hint = (tok.node_hint or "").strip().lower()
+
+    if used_join_token:
+        if consumed_hint and slug != consumed_hint:
+            raise HTTPException(
+                status_code=403,
+                detail=f"Join token is bound to node_id '{consumed_hint}', not '{slug}'",
+            )
+        if slug in cluster.nodes:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"Node '{slug}' is already registered; "
+                    "admin authentication is required to overwrite an existing node"
+                ),
+            )
+
     req.agent_url = await _validate_node_url(req.agent_url, "agent_url")
     req.engine_url = await _validate_node_url(req.engine_url, "engine_url")
     req.media_url = await _validate_node_url(req.media_url, "media_url", allow_empty=True)
+
+    if used_join_token:
+        agent_host = (urlparse(req.agent_url).hostname or "").strip().lower()
+        agent_addrs = await _resolve_host_ips(agent_host)
+        router_hosts = _router_owned_hosts()
+        if agent_addrs & router_hosts:
+            raise HTTPException(
+                status_code=403,
+                detail=f"agent_url host '{agent_host}' collides with the router's own address",
+            )
+        for existing_id, existing in cluster.nodes.items():
+            if existing_id == slug:
+                continue
+            ex_host = (urlparse(existing.agent_url).hostname or "").strip().lower()
+            if ex_host and (ex_host == agent_host or (await _resolve_host_ips(ex_host)) & agent_addrs):
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"agent_url host '{agent_host}' collides with existing node '{existing_id}'",
+                )
 
     agent_cert_pem: str | None = None
     ca_bundle_pem: str | None = None
@@ -1449,7 +1581,7 @@ async def get_node_engine_config(node_id: str) -> EngineRuntimeConfig:
     try:
         async with httpx.AsyncClient(
             timeout=10.0,
-            auth=cluster.agent_auth(),
+            auth=cluster.agent_auth(node_id),
             verify=cluster.httpx_verify,
         ) as client:
             r = await client.get(f"{node.agent_url}/engine/runtime-config")
@@ -1472,7 +1604,7 @@ async def set_node_engine_config(
     try:
         async with httpx.AsyncClient(
             timeout=25.0,
-            auth=cluster.agent_auth(),
+            auth=cluster.agent_auth(node_id),
             verify=cluster.httpx_verify,
         ) as client:
             r = await client.post(
@@ -1496,7 +1628,7 @@ async def get_node_storage_usage(node_id: str) -> StorageUsageResponse:
     try:
         async with httpx.AsyncClient(
             timeout=10.0,
-            auth=cluster.agent_auth(),
+            auth=cluster.agent_auth(node_id),
             verify=cluster.httpx_verify,
         ) as client:
             r = await client.get(f"{node.agent_url}/files/storage/usage")
@@ -1517,7 +1649,7 @@ async def clean_node_storage_cache(node_id: str) -> StorageCleanResponse:
     try:
         async with httpx.AsyncClient(
             timeout=25.0,
-            auth=cluster.agent_auth(),
+            auth=cluster.agent_auth(node_id),
             verify=cluster.httpx_verify,
         ) as client:
             r = await client.post(f"{node.agent_url}/files/storage/clean-cache", json={})
@@ -1585,10 +1717,7 @@ def _is_ws_authenticated(websocket: WebSocket) -> bool:
     if cookie_tok and _verify_session_token(cookie_tok):
         return True
     ticket = websocket.query_params.get("ticket", "").strip()
-    if ticket and _consume_ws_ticket(ticket):
-        return True
-    query_tok = websocket.query_params.get("token", "").strip()
-    return bool(query_tok and _verify_api_key(query_tok))
+    return bool(ticket and _consume_ws_ticket(ticket))
 
 
 @app.websocket("/ws/status")

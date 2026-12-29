@@ -63,23 +63,29 @@ from backend.version import __version__ as VERSION
 
 
 class AgentEd25519Auth(httpx.Auth):
-    """Per-request httpx Auth that signs the actual method, path, nonce, and body bytes."""
+    """Per-request httpx Auth that signs the actual method, path, query, target node, nonce, and body bytes."""
 
     requires_request_body = True
 
-    def __init__(self, cluster: ClusterState) -> None:
+    def __init__(self, cluster: ClusterState, *, node_id: str | None = None) -> None:
         self.cluster = cluster
+        self.node_id = (node_id or "").strip()
 
     def auth_flow(self, request: httpx.Request):
         if self.cluster.agent_token:
             request.headers["Authorization"] = f"Bearer {self.cluster.agent_token}"
         if self.cluster.router_private_key is not None:
+            raw_query = request.url.query
+            query_str = raw_query.decode("ascii") if isinstance(raw_query, bytes) else str(raw_query or "")
+            target_node = self.node_id or self.cluster.node_id_for_agent_url(str(request.url))
             sig_headers = sign_agent_request_ed25519(
                 self.cluster.router_private_key,
                 request.method,
                 request.url.path,
                 nonce=secrets.token_hex(8),
                 body=request.content,
+                target_node_id=target_node,
+                query=query_str,
             )
             for k, v in sig_headers.items():
                 request.headers[k] = v
@@ -239,21 +245,49 @@ class ClusterState:
         finally:
             lease.release()
 
-    def agent_auth(self) -> httpx.Auth:
-        return AgentEd25519Auth(self)
+    def node_id_for_agent_url(self, url: str) -> str:
+        """Return the enrolled `node_id` matching an outbound agent URL prefix, or ''."""
+        raw = (url or "").strip().rstrip("/")
+        if not raw:
+            return ""
+        for node in self.nodes.values():
+            base = (node.agent_url or "").strip().rstrip("/")
+            if base and (raw == base or raw.startswith((f"{base}/", f"{base}?"))):
+                return node.node_id
+        return ""
+
+    def agent_auth(self, node_id: str | None = None) -> httpx.Auth:
+        return AgentEd25519Auth(self, node_id=node_id)
 
     def resolve_upstream_target(
         self, decision: RouteDecision, endpoint: str
     ) -> tuple[str, httpx.Auth | None]:
-        """Return `(target_url, auth)` honoring Strata proxy routing when active."""
+        """Return `(target_url, auth)` routing agent-backed nodes through signed agent proxies."""
         if decision.use_strata_proxy:
-            return f"{decision.node.agent_url}/strata/proxy{endpoint}", self.agent_auth()
+            return (
+                f"{decision.node.agent_url}/strata/proxy{endpoint}",
+                self.agent_auth(decision.node.node_id),
+            )
         if decision.use_mlx_proxy:
-            return f"{decision.node.agent_url}/mlx/proxy{endpoint}", self.agent_auth()
+            return (
+                f"{decision.node.agent_url}/mlx/proxy{endpoint}",
+                self.agent_auth(decision.node.node_id),
+            )
+        if (decision.node.agent_url or "").strip():
+            return (
+                f"{decision.node.agent_url.rstrip('/')}/engine/proxy{endpoint}",
+                self.agent_auth(decision.node.node_id),
+            )
         return f"{decision.node.engine_url}{endpoint}", None
 
     def agent_headers(
-        self, method: str = "ANY", path: str = "*", *, body: bytes = b""
+        self,
+        method: str = "ANY",
+        path: str = "*",
+        *,
+        body: bytes = b"",
+        target_node_id: str = "",
+        query: str = "",
     ) -> dict[str, str]:
         headers: dict[str, str] = {}
         if self.agent_token:
@@ -266,6 +300,8 @@ class ClusterState:
                     path,
                     nonce=secrets.token_hex(8),
                     body=body,
+                    target_node_id=target_node_id,
+                    query=query,
                 )
             )
         return headers

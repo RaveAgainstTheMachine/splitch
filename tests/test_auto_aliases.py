@@ -556,7 +556,7 @@ def test_policy_and_sticky_routing_image_part_types(tmp_path: Path) -> None:
             node_id="pc",
             display_name="PC",
             role="gpu",
-            agent_url="http://127.0.0.1:18090",
+            agent_url="",
             engine_url=f"http://{pc_srv.server_address[0]}:{pc_srv.server_address[1]}",
             online=True,
             telemetry=NodeTelemetry(
@@ -573,7 +573,7 @@ def test_policy_and_sticky_routing_image_part_types(tmp_path: Path) -> None:
             node_id="mac",
             display_name="Mac",
             role="unified",
-            agent_url="http://127.0.0.1:18091",
+            agent_url="",
             engine_url=f"http://{mac_srv.server_address[0]}:{mac_srv.server_address[1]}",
             online=True,
             telemetry=NodeTelemetry(

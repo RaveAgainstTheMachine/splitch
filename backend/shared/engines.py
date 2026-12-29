@@ -1056,7 +1056,7 @@ def install_llama_from_archives(
 def install_llama_service(
     *,
     storage_path: str = "",
-    host: str = "0.0.0.0",
+    host: str = "127.0.0.1",
     port: int = 8081,
     ctx_size: int = 32768,
     flash_attn: bool = True,

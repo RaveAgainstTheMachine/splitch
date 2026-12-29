@@ -454,6 +454,7 @@ def test_readonly_worker_strips_and_blocks_mutating_tools(
     th.start()
     try:
         url = f"http://{srv.server_address[0]}:{srv.server_address[1]}"
+        monkeypatch.setattr(agent_main, "ENGINE_URL", url)
         cluster = ClusterState(SplitchConfig(), data_dir=tmp_path)
         cluster.agent_token = "swarm-ro-tok"
         node = _make_node("pc", url, "pc-model", tools_enabled=True)
@@ -1109,7 +1110,10 @@ def test_swarm_websocket_auth_snapshot_and_live_frames(
             assert exc_bad.value.code == 1008
 
             # Authenticated WS receives initial snapshot + live board_post + live agent_state
-            with tc.websocket_connect(f"/ws/swarm/{run_id}?token=swarm-ws-secret") as ws:
+            with tc.websocket_connect(
+            f"/ws/swarm/{run_id}",
+            headers={"Authorization": "Bearer swarm-ws-secret"},
+        ) as ws:
                 snap = ws.receive_json()
                 assert snap["event"] == "snapshot"
                 assert snap["run_id"] == run_id
@@ -1256,6 +1260,7 @@ def test_swarm_shared_file_write_lock_conflict_and_auto_release(
     th.start()
     try:
         url = f"http://{srv.server_address[0]}:{srv.server_address[1]}"
+        monkeypatch.setattr(agent_main, "ENGINE_URL", url)
         cluster = ClusterState(SplitchConfig(), data_dir=tmp_path)
         cluster.agent_token = "swarm-lock-tok"
         cluster.router_private_key = None
@@ -1390,6 +1395,7 @@ def test_swarm_worktree_aggregation_merge_and_discard_routes(
     th.start()
     try:
         url = f"http://{srv.server_address[0]}:{srv.server_address[1]}"
+        monkeypatch.setattr(agent_main, "ENGINE_URL", url)
         cluster = ClusterState(SplitchConfig(), data_dir=tmp_path)
         cluster.agent_token = "swarm-wt-tok"
         node = _make_node("pc", url, "pc-model")

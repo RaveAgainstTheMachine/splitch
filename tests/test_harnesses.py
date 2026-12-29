@@ -329,7 +329,7 @@ async def test_harness_2_and_3_live_router_anthropic_and_bench() -> None:
             node_id="gpu-rig",
             display_name="GPU Workstation",
             role="gpu",
-            agent_url="http://mock-engine:8090",
+            agent_url="",
             engine_url="http://mock-engine",
             online=True,
             telemetry=NodeTelemetry(

@@ -703,9 +703,35 @@ def _build_chat_app_for_tool_test(
     cluster = ClusterState(cfg, data_dir=tmp_path)
     cluster.agent_token = agent_token
     cluster._proxy_client = _make_hybrid_client(agent_url)
+    def _rewrite_proxy(request: httpx.Request) -> httpx.Request:
+        return httpx.Request(
+            request.method,
+            f"{engine_url.rstrip('/')}{request.url.path.removeprefix('/engine/proxy')}",
+            headers=request.headers,
+            content=request.content,
+        )
+
+    class _ProxyBypassClient(httpx.AsyncClient):
+        def __init__(self, inner: httpx.AsyncClient) -> None:
+            self._inner = inner
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self._inner, name)
+
+    del _ProxyBypassClient
+    orig_transport = cluster._proxy_client._transport
+    assert orig_transport is not None
+
+    class _EngineProxyTransport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            if request.url.path.startswith("/engine/proxy/"):
+                return await httpx.AsyncHTTPTransport().handle_async_request(_rewrite_proxy(request))
+            return await orig_transport.handle_async_request(request)
+
+    cluster._proxy_client._transport = _EngineProxyTransport()
     cluster._agent_client = httpx.AsyncClient(
         transport=httpx.ASGITransport(app=agent_main.app),
-        auth=cluster.agent_auth(),
+        auth=cluster.agent_auth("node-a"),
     )
     node = _make_node(
         "node-a",
@@ -1075,6 +1101,7 @@ def test_second_opinion_probe_block_preservation_matrix(
     monkeypatch.setattr(agent_main, "ROUTER_PUBLIC_KEY", None)
 
     engine_url, srv, _calls = _start_review_server(replies)
+    monkeypatch.setattr(agent_main, "ENGINE_URL", engine_url)
     try:
         cluster = ClusterState(SplitchConfig(), data_dir=tmp_path)
         cluster.agent_token = "probe-tok"

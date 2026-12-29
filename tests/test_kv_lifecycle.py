@@ -940,7 +940,7 @@ async def test_post_compaction_skips_stale_conv_kv_restore(
                 agent_calls.append({"path": self.path, "body": body})
                 self._send_json(200, {"ok": True, "key": body.get("key", ""), "n_tokens": 512})
                 return
-            if self.path == "/v1/chat/completions":
+            if self.path in ("/v1/chat/completions", "/engine/proxy/v1/chat/completions"):
                 if not body.get("stream"):
                     self._send_json(
                         200,

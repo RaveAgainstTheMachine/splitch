@@ -496,12 +496,15 @@ def test_reconcile_os_services_linux_patches_systemd_unit_idempotently(
 # ---------------------------------------------------------------------------
 
 
-def _sample_node_payload(node_id: str = "seamless-test-node") -> dict[str, Any]:
+def _sample_node_payload(
+    node_id: str = "seamless-test-node",
+    ip: str = "198.51.100.10",
+) -> dict[str, Any]:
     return {
         "id": node_id,
         "display_name": "Seamless Test Node",
         "role": "gpu",
-        "agent_url": "https://127.0.0.1:8090",
+        "agent_url": f"https://{ip}:8090",
         "engine_url": "http://127.0.0.1:8081",
     }
 
@@ -513,7 +516,8 @@ def test_post_nodes_invalid_or_consumed_join_token_returns_distinct_401_under_ap
     monkeypatch.setattr(router_mod, "API_KEY_HASH", "")
 
     node_id = "seamless-join-node-apikey"
-    payload = _sample_node_payload(node_id)
+    payload = _sample_node_payload(node_id, ip="198.51.100.21")
+    router_mod.cluster.nodes.pop(node_id, None)
 
     with TestClient(router_mod.app, base_url="http://127.0.0.1:8080") as client:
         # 1. No join token and no API key -> "Invalid or missing API key".
@@ -585,7 +589,7 @@ def test_post_nodes_invalid_join_token_returns_distinct_401_under_api_key_hash(
     monkeypatch.delenv("SPLITCH_API_KEY_HASH", raising=False)
 
     node_id = "seamless-join-node-hash"
-    payload = _sample_node_payload(node_id)
+    payload = _sample_node_payload(node_id, ip="198.51.100.22")
 
     with TestClient(router_mod.app, base_url="http://127.0.0.1:8080") as client:
         # Missing auth -> "Invalid or missing API key".

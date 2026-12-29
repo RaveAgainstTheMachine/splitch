@@ -670,7 +670,13 @@ def test_r2_3_second_opinion_holds_gpu_lease_and_assigns_explicit_kv_slots(tmp_p
             body = json.loads(self.rfile.read(length).decode("utf-8"))
             with lock:
                 slots_snapshot = dict(cluster.active_model_slots)
-                events.append({"path": self.path, "body": body, "slots": slots_snapshot})
+                events.append(
+                    {
+                        "path": self.path.removeprefix("/engine/proxy"),
+                        "body": body,
+                        "slots": slots_snapshot,
+                    }
+                )
             if self.path == "/kv/restore":
                 resp = json.dumps({"ok": True, "action": "restore", "key": body.get("key", "")}).encode("utf-8")
             else:

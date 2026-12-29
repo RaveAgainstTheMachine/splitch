@@ -838,27 +838,26 @@ def sign_agent_request_ed25519(
     timestamp: int | None = None,
     nonce: str = "",
     body: bytes = b"",
+    target_node_id: str = "",
+    query: str = "",
 ) -> dict[str, str]:
-    """Produce short-lived Ed25519 request-authentication headers for router -> agent calls."""
+    """Produce short-lived Ed25519 `req3:` request-authentication headers for router -> agent calls."""
     ts_str = str(int(time.time()) if timestamp is None else int(timestamp))
-    if nonce or body:
-        body_hash = hashlib.sha256(body).hexdigest()
-        msg = f"req2:{ts_str}:{nonce}:{method.upper()}:{path}:{body_hash}".encode()
-        sig_b64 = base64.urlsafe_b64encode(priv.sign(msg)).decode("ascii").rstrip("=")
-        out = {
-            "X-Splitch-Auth-Ts": ts_str,
-            "X-Splitch-Auth-Sig": f"ed25519:{sig_b64}",
-            "X-Splitch-Auth-Body-Sha256": body_hash,
-        }
-        if nonce:
-            out["X-Splitch-Auth-Nonce"] = nonce
-        return out
-    msg = f"req:{ts_str}:{method.upper()}:{path}".encode()
+    eff_nonce = nonce.strip() or py_secrets.token_hex(8)
+    node_tag = target_node_id.strip()
+    target = f"{path}?{query}" if query else path
+    body_hash = hashlib.sha256(body).hexdigest()
+    msg = f"req3:{ts_str}:{eff_nonce}:{node_tag}:{method.upper()}:{target}:{body_hash}".encode()
     sig_b64 = base64.urlsafe_b64encode(priv.sign(msg)).decode("ascii").rstrip("=")
-    return {
+    out = {
         "X-Splitch-Auth-Ts": ts_str,
         "X-Splitch-Auth-Sig": f"ed25519:{sig_b64}",
+        "X-Splitch-Auth-Body-Sha256": body_hash,
+        "X-Splitch-Auth-Nonce": eff_nonce,
     }
+    if node_tag:
+        out["X-Splitch-Auth-Node"] = node_tag
+    return out
 
 
 def verify_agent_request_ed25519(
@@ -871,6 +870,9 @@ def verify_agent_request_ed25519(
     nonce_header: str = "",
     body: bytes = b"",
     body_sha256_header: str = "",
+    expected_node_id: str = "",
+    query: str = "",
+    node_header: str = "",
     max_age_s: int = 60,
     now_ts: float | None = None,
     replay_cache: Any = None,
@@ -891,34 +893,30 @@ def verify_agent_request_ed25519(
 
     nonce_clean = nonce_header.strip()
     body_hdr = body_sha256_header.strip().lower()
-    if nonce_clean or body_hdr:
-        actual_hash = hashlib.sha256(body).hexdigest()
-        if body_hdr and not hmac.compare_digest(body_hdr, actual_hash):
-            return False
-        for cand_m, cand_p in ((method.upper(), path),):
-            msg = f"req2:{ts_val}:{nonce_clean}:{cand_m}:{cand_p}:{actual_hash}".encode()
-            try:
-                pub.verify(sig_bytes, msg)
-                return not (
-                    replay_cache is not None
-                    and nonce_clean
-                    and replay_cache.seen_or_record(
-                        f"ed25519-req:{ts_val}:{nonce_clean}", ttl_s=float(max_age_s * 2)
-                    )
-                )
-            except InvalidSignature:
-                continue
+    if not nonce_clean or not body_hdr:
         return False
 
-    # Legacy `req:` verification for rolling node upgrades (when no nonce/body-hash header sent)
-    for cand_m, cand_p in ((method.upper(), path),):
-        msg = f"req:{ts_val}:{cand_m}:{cand_p}".encode()
-        try:
-            pub.verify(sig_bytes, msg)
-            return True
-        except InvalidSignature:
-            continue
-    return False
+    actual_hash = hashlib.sha256(body).hexdigest()
+    if not hmac.compare_digest(body_hdr, actual_hash):
+        return False
+
+    exp_node = expected_node_id.strip()
+    hdr_node = node_header.strip()
+    if exp_node and hdr_node and hdr_node != exp_node:
+        return False
+    node_tag = exp_node or hdr_node
+    target = f"{path}?{query}" if query else path
+    msg = f"req3:{ts_val}:{nonce_clean}:{node_tag}:{method.upper()}:{target}:{actual_hash}".encode()
+    try:
+        pub.verify(sig_bytes, msg)
+    except InvalidSignature:
+        return False
+    return not (
+        replay_cache is not None
+        and replay_cache.seen_or_record(
+            f"ed25519-req:{ts_val}:{nonce_clean}", ttl_s=float(max_age_s * 2)
+        )
+    )
 
 
 def sign_tool_approval_ed25519(

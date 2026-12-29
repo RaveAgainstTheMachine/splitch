@@ -479,5 +479,14 @@ def test_policy_mlx_proxy_and_resolve_upstream_target(tmp_path: Path) -> None:
     assert isinstance(mlx_auth, type(cluster.agent_auth()))
 
     eng_url, eng_auth = cluster.resolve_upstream_target(d_primary, "/v1/chat/completions")
-    assert eng_url == "http://127.0.0.1:18081/v1/chat/completions"
-    assert eng_auth is None
+    assert eng_url == "http://127.0.0.1:19001/engine/proxy/v1/chat/completions"
+    assert isinstance(eng_auth, type(cluster.agent_auth()))
+
+    # Direct fallback applies only when agent_url is empty (standalone external engine)
+    from dataclasses import replace
+
+    ext_node = mac.model_copy(update={"agent_url": ""})
+    d_ext = replace(d_primary, node=ext_node)
+    ext_url, ext_auth = cluster.resolve_upstream_target(d_ext, "/v1/chat/completions")
+    assert ext_url == "http://127.0.0.1:18081/v1/chat/completions"
+    assert ext_auth is None

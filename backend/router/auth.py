@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 import secrets
 import time
@@ -12,7 +13,7 @@ from urllib.parse import urlparse
 
 from fastapi import Request
 
-from backend.shared.secrets import hash_secret_scrypt, verify_secret_hash, write_private_text
+from backend.shared.secrets import hash_secret_sha256, verify_secret_hash, write_private_text
 
 SESSION_COOKIE_NAME = "splitch_session"
 SESSION_TTL_S = 86400.0
@@ -128,10 +129,10 @@ def read_stored_router_api_key(data_dir: Path) -> str | None:
 
 
 def rotate_router_api_key(data_dir: Path) -> tuple[str, str]:
-    """Generate and persist a fresh router API key (`sp_...`) and salted scrypt hash (0600)."""
+    """Generate and persist a fresh 256-bit router API key (`sp_...`) and salted SHA-256 hash (0600)."""
     data_dir.mkdir(parents=True, exist_ok=True)
     raw_key = f"sp_{secrets.token_urlsafe(32)}"
-    key_hash = hash_secret_scrypt(raw_key)
+    key_hash = hash_secret_sha256(raw_key)
     write_private_text(data_dir / _ROUTER_HASH_FILE, key_hash + "\n")
     write_private_text(data_dir / _ROUTER_KEY_FILE, raw_key + "\n")
     return raw_key, key_hash
@@ -170,6 +171,36 @@ def resolve_auth_method(
     )
     if header_tok and verify_api_key(header_tok, api_key=api_key, api_key_hash=api_key_hash):
         return "header"
+    cookie_tok = request.cookies.get(SESSION_COOKIE_NAME, "").strip()
+    if cookie_tok and verify_session_token(cookie_tok):
+        return "cookie"
+    return "none"
+
+
+async def resolve_auth_method_async(
+    request: Request,
+    *,
+    api_key: str,
+    api_key_hash: str,
+) -> Literal["open", "header", "cookie", "none"]:
+    """Non-blocking auth resolution that offloads legacy `scrypt$` verification to a worker thread."""
+    if not (api_key or api_key_hash):
+        return "open"
+    auth = request.headers.get("authorization", "")
+    header_tok = (
+        auth[7:].strip()
+        if auth.lower().startswith("bearer ")
+        else request.headers.get("x-api-key", "").strip()
+    )
+    if header_tok:
+        if api_key_hash and api_key_hash.strip().lower().startswith("scrypt$"):
+            ok = await asyncio.to_thread(
+                verify_api_key, header_tok, api_key=api_key, api_key_hash=api_key_hash
+            )
+        else:
+            ok = verify_api_key(header_tok, api_key=api_key, api_key_hash=api_key_hash)
+        if ok:
+            return "header"
     cookie_tok = request.cookies.get(SESSION_COOKIE_NAME, "").strip()
     if cookie_tok and verify_session_token(cookie_tok):
         return "cookie"

@@ -476,7 +476,13 @@ def test_agent_tools_execute_blocks_cross_node_replay(tmp_path: Path, monkeypatc
         nonce="replay-1",
         target_node_id=other_node,
     )
-    auth_hdrs = sign_agent_request_ed25519(priv, "POST", "/tools/execute")
+    payload_bytes = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    auth_hdrs = {
+        **sign_agent_request_ed25519(
+            priv, "POST", "/tools/execute", body=payload_bytes, target_node_id=agent_main.NODE_ID
+        ),
+        "Content-Type": "application/json",
+    }
     r_bad_node = tc.post(
         "/tools/execute",
         headers={
@@ -486,13 +492,18 @@ def test_agent_tools_execute_blocks_cross_node_replay(tmp_path: Path, monkeypatc
             "X-Splitch-Approval-Nonce": "replay-1",
             "X-Splitch-Approval-Node": other_node,
         },
-        json=payload,
+        content=payload_bytes,
     )
     assert r_bad_node.status_code == 403
     assert "cross-node replay blocked" in r_bad_node.json()["detail"]
 
     # Stripping X-Splitch-Approval-Node header cannot bypass node-bound signature -> 403
-    auth_hdrs2 = sign_agent_request_ed25519(priv, "POST", "/tools/execute")
+    auth_hdrs2 = {
+        **sign_agent_request_ed25519(
+            priv, "POST", "/tools/execute", body=payload_bytes, target_node_id=agent_main.NODE_ID
+        ),
+        "Content-Type": "application/json",
+    }
     r_stripped = tc.post(
         "/tools/execute",
         headers={
@@ -501,7 +512,7 @@ def test_agent_tools_execute_blocks_cross_node_replay(tmp_path: Path, monkeypatc
             "X-Splitch-Approval-Sig": sig_other,
             "X-Splitch-Approval-Nonce": "replay-1",
         },
-        json=payload,
+        content=payload_bytes,
     )
     assert r_stripped.status_code == 403
 
@@ -514,7 +525,12 @@ def test_agent_tools_execute_blocks_cross_node_replay(tmp_path: Path, monkeypatc
         nonce="match-1",
         target_node_id=agent_main.NODE_ID,
     )
-    auth_hdrs3 = sign_agent_request_ed25519(priv, "POST", "/tools/execute")
+    auth_hdrs3 = {
+        **sign_agent_request_ed25519(
+            priv, "POST", "/tools/execute", body=payload_bytes, target_node_id=agent_main.NODE_ID
+        ),
+        "Content-Type": "application/json",
+    }
     r_ok = tc.post(
         "/tools/execute",
         headers={
@@ -524,7 +540,7 @@ def test_agent_tools_execute_blocks_cross_node_replay(tmp_path: Path, monkeypatc
             "X-Splitch-Approval-Nonce": "match-1",
             "X-Splitch-Approval-Node": agent_main.NODE_ID,
         },
-        json=payload,
+        content=payload_bytes,
     )
     assert r_ok.status_code == 200
     assert (ws / "node_check.txt").read_text(encoding="utf-8") == "ok\n"

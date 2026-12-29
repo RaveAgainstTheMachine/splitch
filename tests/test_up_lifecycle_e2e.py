@@ -39,6 +39,7 @@ def test_splitch_up_real_auto_tls_lifecycle(tmp_path: Path) -> None:
     env.pop("SPLITCH_API_KEY", None)
     env.pop("SPLITCH_API_KEY_HASH", None)
     env.pop("SPLITCH_CA_BUNDLE", None)
+    env.pop("SPLITCH_NODE_ID", None)
     env["SPLITCH_DATA_ROOT"] = str(data_root)
     env["SPLITCH_DATA_DIR"] = str(data_dir)
     env["SPLITCH_CONFIG"] = str(tmp_path / "splitch.toml")

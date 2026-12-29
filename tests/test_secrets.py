@@ -230,21 +230,37 @@ def test_ed25519_asymmetric_agent_auth_and_tool_approval(tmp_path: Path, monkeyp
     assert tc.get("/metrics").status_code == 401
     assert tc.get("/metrics", headers={"Authorization": "Bearer wrong"}).status_code == 401
 
-    # Valid Ed25519 signature for GET /metrics succeeds
-    hdrs_metrics = sign_agent_request_ed25519(priv, "GET", "/metrics")
+    # Valid Ed25519 signature for GET /metrics succeeds (bound to NODE_ID via req3:)
+    hdrs_metrics = sign_agent_request_ed25519(
+        priv, "GET", "/metrics", target_node_id=agent_mod.NODE_ID
+    )
     assert tc.get("/metrics", headers=hdrs_metrics).status_code == 200
 
     # Replaying GET /metrics signature against POST /tools/execute fails with 401 (method+path bound)
+    import json as _json
+
     tool_payload = {
         "tool": "write_file",
         "arguments": {"path": "ed.txt", "content": "asymmetric-ok\n"},
         "workspace_subpath": "",
     }
+    tool_bytes = _json.dumps(tool_payload, separators=(",", ":")).encode("utf-8")
     assert tc.post("/tools/execute", headers=hdrs_metrics, json=tool_payload).status_code == 401
 
     # Valid request auth for POST /tools/execute WITHOUT Ed25519 tool approval -> 403
-    hdrs_exec = sign_agent_request_ed25519(priv, "POST", "/tools/execute")
-    assert tc.post("/tools/execute", headers=hdrs_exec, json=tool_payload).status_code == 403
+    def _fresh_exec_headers() -> dict[str, str]:
+        return {
+            **sign_agent_request_ed25519(
+                priv,
+                "POST",
+                "/tools/execute",
+                body=tool_bytes,
+                target_node_id=agent_mod.NODE_ID,
+            ),
+            "Content-Type": "application/json",
+        }
+
+    assert tc.post("/tools/execute", headers=_fresh_exec_headers(), content=tool_bytes).status_code == 403
 
     # Expired tool approval -> 403
     ts_exp, sig_exp = sign_tool_approval_ed25519(
@@ -257,8 +273,13 @@ def test_ed25519_asymmetric_agent_auth_and_tool_approval(tmp_path: Path, monkeyp
     assert (
         tc.post(
             "/tools/execute",
-            headers={**hdrs_exec, "X-Splitch-Approval-Ts": ts_exp, "X-Splitch-Approval-Sig": sig_exp},
-            json=tool_payload,
+            headers={
+                **_fresh_exec_headers(),
+                "Content-Type": "application/json",
+                "X-Splitch-Approval-Ts": ts_exp,
+                "X-Splitch-Approval-Sig": sig_exp,
+            },
+            content=tool_bytes,
         ).status_code
         == 403
     )
@@ -270,8 +291,13 @@ def test_ed25519_asymmetric_agent_auth_and_tool_approval(tmp_path: Path, monkeyp
     assert (
         tc.post(
             "/tools/execute",
-            headers={**hdrs_exec, "X-Splitch-Approval-Ts": ts_bad, "X-Splitch-Approval-Sig": sig_bad},
-            json=tool_payload,
+            headers={
+                **_fresh_exec_headers(),
+                "Content-Type": "application/json",
+                "X-Splitch-Approval-Ts": ts_bad,
+                "X-Splitch-Approval-Sig": sig_bad,
+            },
+            content=tool_bytes,
         ).status_code
         == 403
     )
@@ -287,12 +313,13 @@ def test_ed25519_asymmetric_agent_auth_and_tool_approval(tmp_path: Path, monkeyp
     r_ok = tc.post(
         "/tools/execute",
         headers={
-            **hdrs_exec,
+            **_fresh_exec_headers(),
+            "Content-Type": "application/json",
             "X-Splitch-Approval-Ts": ts_ok,
             "X-Splitch-Approval-Sig": sig_ok,
             "X-Splitch-Approval-Nonce": "ed-ok-1",
         },
-        json=tool_payload,
+        content=tool_bytes,
     )
     assert r_ok.status_code == 200 and r_ok.json()["ok"] is True
     assert (tmp_path / "ws" / "ed.txt").read_text(encoding="utf-8") == "asymmetric-ok\n"

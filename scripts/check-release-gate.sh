@@ -1,6 +1,7 @@
 #!/usr/bin/env sh
 # Release-gate check: blocks auto-merge to `main` when security-sensitive paths
-# changed since <base> without a recorded human or cross-family `Reviewed-By:` trailer.
+# changed since <base> without a recorded human or cross-family `Reviewed-By:` trailer
+# covering the latest sensitive commit.
 #
 # Usage:
 #   ./scripts/check-release-gate.sh [base-ref]   # default: main
@@ -23,23 +24,45 @@ if [ -z "$CHANGED" ]; then
 fi
 
 SENSITIVE_HITS=""
+SENSITIVE_PATHS=""
+NL='
+'
 while IFS= read -r f; do
   case "$f" in
     backend/shared/secrets.py|\
     backend/shared/security.py|\
     backend/shared/updater.py|\
     backend/shared/breadcrumb.py|\
+    backend/shared/tls.py|\
+    backend/shared/cluster_join.py|\
+    backend/shared/engines.py|\
+    backend/shared/archive.py|\
+    backend/shared/runtime_manifest.py|\
+    backend/router/app.py|\
+    backend/router/auth.py|\
+    backend/router/policy.py|\
+    backend/router/provision_api.py|\
+    backend/router/mcp_api.py|\
+    backend/router/settings_api.py|\
+    backend/router/system_ops_api.py|\
+    backend/router/review_api.py|\
     backend/router/vault_kb.py|\
     backend/router/chat_context.py|\
     backend/router/chat_mcp.py|\
     backend/router/chat_builtin_tools.py|\
-    backend/router/app.py|\
+    backend/router/security_audit.py|\
     backend/agent/main.py|\
+    backend/agent/tools.py|\
+    backend/agent/win_sandbox.py|\
     backend/agent/workspace_acl.py|\
     backend/agent/engine_config_routes.py|\
+    backend/agent/kv_routes.py|\
     install.sh|\
-    install.ps1)
-      SENSITIVE_HITS="${SENSITIVE_HITS}${f}\n"
+    install.ps1|\
+    scripts/check-release-gate.sh|\
+    .github/workflows/*)
+      SENSITIVE_HITS="${SENSITIVE_HITS}${f}${NL}"
+      SENSITIVE_PATHS="${SENSITIVE_PATHS}${f}${NL}"
       ;;
   esac
 done <<EOF
@@ -51,17 +74,29 @@ if [ -z "$SENSITIVE_HITS" ]; then
   exit 0
 fi
 
-REVIEW_LOG="$(git log "${BASE_REF}..HEAD" --format=%B | grep -E '^[[:space:]]*Reviewed-By:[[:space:]]+.+' || true)"
+# Find the most recent commit touching any sensitive path in base..HEAD
+# and require a `Reviewed-By:` trailer on that commit or a later commit.
+LATEST_SENSITIVE_SHA="$(git log -n 1 --format=%H "${BASE_REF}..HEAD" -- $(printf '%s' "$SENSITIVE_PATHS") 2>/dev/null || true)"
+if [ -n "$LATEST_SENSITIVE_SHA" ]; then
+  REVIEW_RANGE="${LATEST_SENSITIVE_SHA}~1..HEAD"
+  if ! git rev-parse --verify "${LATEST_SENSITIVE_SHA}~1" >/dev/null 2>&1; then
+    REVIEW_RANGE="HEAD"
+  fi
+else
+  REVIEW_RANGE="${BASE_REF}..HEAD"
+fi
+
+REVIEW_LOG="$(git log "$REVIEW_RANGE" --format=%B | grep -E '^[[:space:]]*Reviewed-By:[[:space:]]+.+' || true)"
 if [ -n "$REVIEW_LOG" ]; then
-  echo "[release-gate] ✓ Sensitive paths modified and review recorded:"
+  echo "[release-gate] ✓ Sensitive paths modified and review recorded covering ${LATEST_SENSITIVE_SHA:-HEAD}:"
   printf '%s\n' "$REVIEW_LOG" | sed 's/^/    /'
   exit 0
 fi
 
-echo "[release-gate] BLOCKED: Security-sensitive paths changed since ${BASE_REF} without a recorded review:" >&2
-printf '%b' "$SENSITIVE_HITS" | sed 's/^/    - /' >&2
+echo "[release-gate] BLOCKED: Security-sensitive paths changed since ${BASE_REF} without a recorded review covering ${LATEST_SENSITIVE_SHA:-HEAD}:" >&2
+printf '%s' "$SENSITIVE_HITS" | sed 's/^/    - /' >&2
 echo "" >&2
 echo "  Required by AGENTS.md §4 (Human / Cross-Family Stop):" >&2
 echo "  Leave changes on 'dev' until a human or cross-family reviewer approves," >&2
-echo "  then record a 'Reviewed-By: <name/model>' trailer before merging to 'main'." >&2
+echo "  then record a 'Reviewed-By: <name/model>' trailer on or after the latest sensitive commit." >&2
 exit 1

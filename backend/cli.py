@@ -992,7 +992,7 @@ def _cmd_up(args: argparse.Namespace) -> int:
     # Ensure persistent Ed25519 keypair for router <-> agent auth & signed tool approvals
     ephemeral_dir: tempfile.TemporaryDirectory[str] | None = None
     agent_env = dict(env)
-    agent_env.setdefault("SPLITCH_NODE_ID", "local")
+    agent_env["SPLITCH_NODE_ID"] = "local"
     if priv_path.is_file() and not agent_env.get("SPLITCH_ROUTER_PUBLIC_KEY", "").strip():
         _, pub_compact = generate_ed25519_keypair(priv_path, data_dir / "router_ed25519.pub")
         env.setdefault("SPLITCH_ROUTER_PRIVATE_KEY", str(priv_path))
@@ -1686,7 +1686,7 @@ def _cmd_engine(args: argparse.Namespace) -> int:
     if args.engine_cmd == "install-service":
         res = install_llama_service(
             storage_path=str(getattr(args, "models_dir", "") or ""),
-            host=str(getattr(args, "host", "0.0.0.0") or "0.0.0.0"),
+            host=str(getattr(args, "host", "127.0.0.1") or "127.0.0.1"),
             port=int(getattr(args, "port", 8081) or 8081),
             ctx_size=int(getattr(args, "ctx_size", 32768) or 32768),
             flash_attn=not bool(getattr(args, "no_flash_attn", False)),
@@ -2175,7 +2175,7 @@ def main() -> None:
         help="Install/update persistent llama-server user service (systemd on Linux, LaunchAgent on macOS)",
     )
     p_eng_svc.add_argument("--models-dir", default="", help="Override model storage directory")
-    p_eng_svc.add_argument("--host", default="0.0.0.0")
+    p_eng_svc.add_argument("--host", default="127.0.0.1")
     p_eng_svc.add_argument("--port", type=int, default=8081)
     p_eng_svc.add_argument("--ctx-size", type=int, default=32768)
     p_eng_svc.add_argument("--models-max", type=int, default=1)

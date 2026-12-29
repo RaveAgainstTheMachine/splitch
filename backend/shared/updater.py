@@ -1397,24 +1397,51 @@ def reconcile_os_services(data_root: Path | None = None) -> list[str]:
                 if "/opt/homebrew/bin" not in cur_path:
                     env["PATH"] = f"/opt/homebrew/bin:{cur_path}".strip(":")
                     dirty = True
+                prog_args = pdata.get("ProgramArguments")
+                if isinstance(prog_args, list) and "--host" in prog_args:
+                    h_idx = prog_args.index("--host")
+                    if h_idx + 1 < len(prog_args) and prog_args[h_idx + 1] == "0.0.0.0":
+                        prog_args[h_idx + 1] = "127.0.0.1"
+                        pdata["ProgramArguments"] = prog_args
+                        dirty = True
+                        changes.append("Migrated com.splitch.llama.plist --host 0.0.0.0 -> 127.0.0.1")
                 if dirty:
                     llama_plist.write_bytes(plistlib.dumps(pdata))
-                    changes.append("Patched com.splitch.llama.plist (LLAMA_CACHE/PATH)")
+                    changes.append("Patched com.splitch.llama.plist (LLAMA_CACHE/PATH/host)")
 
     if sys.platform.startswith("linux"):
         llama_unit = Path.home() / ".config" / "systemd" / "user" / "splitch-llama.service"
         if llama_unit.is_file():
             with contextlib.suppress(OSError):
                 text = llama_unit.read_text(encoding="utf-8")
-                if "LLAMA_CACHE=" not in text and "[Service]" in text:
+                new_text = text
+                unit_dirty = False
+                if "LLAMA_CACHE=" not in new_text and "[Service]" in new_text:
                     cache_dir.mkdir(parents=True, exist_ok=True)
-                    patched = text.replace(
+                    new_text = new_text.replace(
                         "[Service]",
                         f'[Service]\nEnvironment="LLAMA_CACHE={cache_dir}"',
                         1,
                     )
-                    llama_unit.write_text(patched, encoding="utf-8")
-                    changes.append("Patched splitch-llama.service (LLAMA_CACHE)")
+                    unit_dirty = True
+                if "--host 0.0.0.0" in new_text:
+                    new_text = new_text.replace("--host 0.0.0.0", "--host 127.0.0.1")
+                    unit_dirty = True
+                    changes.append("Migrated splitch-llama.service --host 0.0.0.0 -> 127.0.0.1")
+                if unit_dirty:
+                    llama_unit.write_text(new_text, encoding="utf-8")
+                    if "--host 0.0.0.0" not in text:
+                        changes.append("Patched splitch-llama.service (LLAMA_CACHE)")
+
+    if sys.platform == "win32" and not os.getenv("PYTEST_CURRENT_TEST"):
+        with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+            rc_q, out_q, _ = _run(["schtasks", "/Query", "/TN", "SplitchLlama", "/XML"], timeout=6.0)
+            if rc_q == 0 and "--host 0.0.0.0" in out_q:
+                from backend.shared.engines import install_llama_service
+
+                res_mig = install_llama_service(host="127.0.0.1", start_now=False)
+                if res_mig.ok:
+                    changes.append("Migrated SplitchLlama scheduled task --host 0.0.0.0 -> 127.0.0.1")
 
     return changes
 

@@ -1209,14 +1209,14 @@ if ($Join) {
         $IsAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
     } catch {}
     try {
-        foreach ($Port in @($AgentPort, $EnginePort)) {
+        foreach ($Port in @($AgentPort)) {
             $Rule = Get-NetFirewallPortFilter -Protocol TCP -ErrorAction SilentlyContinue | Where-Object { $_.LocalPort -eq "$Port" } | Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object { $_.Direction -eq "Inbound" -and $_.Enabled -eq "True" -and $_.Action -eq "Allow" }
             if (-not $Rule) {
                 if ($IsAdmin) {
-                    New-NetFirewallRule -DisplayName "Splitch TCP $Port" -Direction Inbound -Protocol TCP -LocalPort $Port -Action Allow -ErrorAction SilentlyContinue | Out-Null
-                    Write-Ok "Added Windows Firewall inbound Allow rule for TCP $Port"
+                    New-NetFirewallRule -DisplayName "Splitch TCP $Port" -Direction Inbound -Protocol TCP -LocalPort $Port -Profile Private -Action Allow -ErrorAction SilentlyContinue | Out-Null
+                    Write-Ok "Added Windows Firewall inbound Private Allow rule for TCP $Port"
                 } else {
-                    Write-Warn "No inbound Windows Firewall Allow rule detected for TCP $Port. Run as Admin: New-NetFirewallRule -DisplayName 'Splitch TCP $Port' -Direction Inbound -Protocol TCP -LocalPort $Port -Action Allow"
+                    Write-Warn "No inbound Windows Firewall Allow rule detected for TCP $Port. Run as Admin: New-NetFirewallRule -DisplayName 'Splitch TCP $Port' -Direction Inbound -Protocol TCP -LocalPort $Port -Profile Private -Action Allow"
                 }
             }
         }
@@ -1258,9 +1258,9 @@ if ($Join) {
         }
         if ($Engine -ne "none") {
             try {
-                & $VenvPython -m backend.cli engine install-service --host 0.0.0.0 --port "$EnginePort"
+                & $VenvPython -m backend.cli engine install-service --host 127.0.0.1 --port "$EnginePort"
                 if ($LASTEXITCODE -eq 0) {
-                    Write-Ok "Registered & started headless llama-server service on 0.0.0.0:$EnginePort"
+                    Write-Ok "Registered & started headless llama-server service on 127.0.0.1:$EnginePort"
                 }
             } catch {
                 Write-Warn "Could not install llama-server service: $($_.Exception.Message)"

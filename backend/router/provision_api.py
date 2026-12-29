@@ -126,11 +126,11 @@ class JoinTokenManager:
     def revoke(self, token_id: str) -> bool:
         return self._tokens.pop(token_id, None) is not None
 
-    def validate_and_consume(self, candidate: str) -> bool:
-        """Atomically validate and consume a single-use join token (constant-time salted hash compare)."""
+    def consume_token(self, candidate: str) -> _StoredJoinToken | None:
+        """Atomically validate and consume a single-use join token, returning its metadata."""
         cleaned = (candidate or "").strip()
         if not cleaned:
-            return False
+            return None
         self._prune()
         now = time.time()
         matched: _StoredJoinToken | None = None
@@ -138,10 +138,14 @@ class JoinTokenManager:
             if not tok.used and tok.expires_at > now and verify_secret_hash(cleaned, tok.secret_hash):
                 matched = tok
         if matched is None:
-            return False
+            return None
         matched.used = True
         self._tokens.pop(matched.id, None)
-        return True
+        return matched
+
+    def validate_and_consume(self, candidate: str) -> bool:
+        """Atomically validate and consume a single-use join token (constant-time salted hash compare)."""
+        return self.consume_token(candidate) is not None
 
     def is_valid_unconsumed(self, candidate: str) -> bool:
         cleaned = (candidate or "").strip()

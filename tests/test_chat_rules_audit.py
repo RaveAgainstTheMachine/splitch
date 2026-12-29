@@ -169,8 +169,19 @@ def test_rules_audit_persists_in_chat_turn_and_counts_plan_blocks(
     class _DispatchTransport(httpx.AsyncBaseTransport):
         async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
             port_part = f":{request.url.port}" if request.url.port is not None else ""
-            if f"{request.url.scheme}://{request.url.host}{port_part}" == "http://127.0.0.1:8090":
+            if (
+                f"{request.url.scheme}://{request.url.host}{port_part}" == "http://127.0.0.1:8090"
+                and not request.url.path.startswith("/engine/proxy/")
+            ):
                 return await asgi_tx.handle_async_request(request)
+            if request.url.path.startswith("/engine/proxy/"):
+                rewritten = httpx.Request(
+                    request.method,
+                    f"http://127.0.0.1:8081{request.url.path.removeprefix('/engine/proxy')}",
+                    headers=request.headers,
+                    content=request.content,
+                )
+                return await engine_tx.handle_async_request(rewritten)
             return await engine_tx.handle_async_request(request)
 
     app = _build_audit_app(tmp_path, transport=_DispatchTransport())

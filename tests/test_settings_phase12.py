@@ -376,6 +376,8 @@ async def test_patch_node_http_validation_404_and_restart_persistence(
 ) -> None:
     monkeypatch.setattr(router_app_mod, "API_KEY", "")
     monkeypatch.setattr(router_app_mod, "API_KEY_HASH", "")
+    monkeypatch.setattr(agent_mod, "ROUTER_PUBLIC_KEY", None)
+    monkeypatch.setattr(agent_mod, "AGENT_TOKEN", "")
     monkeypatch.setattr(router_app_mod.cluster, "data_dir", tmp_path)
 
     old_nodes = dict(router_app_mod.cluster.nodes)
@@ -585,7 +587,7 @@ async def test_chat_send_forwards_sampling_and_reasoning_to_upstream_asgi(
         node_id="gpu-1",
         display_name="GPU 1",
         role="gpu",
-        agent_url="http://127.0.0.1:8090",
+        agent_url="",
         engine_url="http://upstream.asgi",
         online=True,
         telemetry=NodeTelemetry(
@@ -918,6 +920,8 @@ def test_router_proxy_endpoints_engine_config_and_storage_offline_and_online(
 ) -> None:
     monkeypatch.setattr(router_app_mod, "API_KEY", "")
     monkeypatch.setattr(router_app_mod, "API_KEY_HASH", "")
+    monkeypatch.setattr(agent_mod, "ROUTER_PUBLIC_KEY", None)
+    monkeypatch.setattr(agent_mod, "AGENT_TOKEN", "")
 
     models_dir = tmp_path / "models"
     sib_cache = tmp_path / "cache"
@@ -994,21 +998,21 @@ def test_router_proxy_endpoints_engine_config_and_storage_offline_and_online(
         assert client.get("/api/nodes/offline-node/storage/usage").status_code == 503
         assert client.post("/api/nodes/offline-node/storage/clean-cache").status_code == 503
 
-        router_app_mod.cluster.nodes["live-node"] = NodeStatus(
-            node_id="live-node",
+        router_app_mod.cluster.nodes[agent_mod.NODE_ID] = NodeStatus(
+            node_id=agent_mod.NODE_ID,
             display_name="Live",
             role="gpu",
             agent_url=agent_origin,
             engine_url="http://127.0.0.1:8081",
             online=True,
         )
-        r_ec = client.get("/api/nodes/live-node/engine-config")
+        r_ec = client.get(f"/api/nodes/{agent_mod.NODE_ID}/engine-config")
         assert r_ec.status_code == 200
         assert r_ec.json()["ctx_size"] == 32768
         assert r_ec.json()["unit_name"] == "splitch-llama.service"
 
         r_ec_set = client.post(
-            "/api/nodes/live-node/engine-config",
+            f"/api/nodes/{agent_mod.NODE_ID}/engine-config",
             json={"ctx_size": 16384, "parallel": 2},
         )
         assert r_ec_set.status_code == 200
@@ -1016,13 +1020,13 @@ def test_router_proxy_endpoints_engine_config_and_storage_offline_and_online(
         assert r_ec_set.json()["parallel"] == 2
         assert r_ec_set.json()["apply_restart"] is False
 
-        r_su = client.get("/api/nodes/live-node/storage/usage")
+        r_su = client.get(f"/api/nodes/{agent_mod.NODE_ID}/storage/usage")
         assert r_su.status_code == 200
         assert r_su.json()["models_gb"] == 0.5
         assert r_su.json()["partial_count"] == 1
         assert r_su.json()["cache_entries"] == 1
 
-        r_sc = client.post("/api/nodes/live-node/storage/clean-cache")
+        r_sc = client.post(f"/api/nodes/{agent_mod.NODE_ID}/storage/clean-cache")
         assert r_sc.status_code == 200
         assert r_sc.json()["removed_files"] == 2
         assert r_sc.json()["freed_gb"] == 0.5

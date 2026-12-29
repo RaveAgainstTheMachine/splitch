@@ -265,7 +265,7 @@ def test_model_aware_vram_guard_and_mid_connection_failover(monkeypatch) -> None
             node_id="gpu-rig",
             display_name="GPU Rig",
             role="gpu",
-            agent_url="http://cluster.mock/primary",
+            agent_url="",
             engine_url="http://cluster.mock/primary",
             online=True,
             telemetry=NodeTelemetry(
@@ -285,7 +285,7 @@ def test_model_aware_vram_guard_and_mid_connection_failover(monkeypatch) -> None
             node_id="standby-mac",
             display_name="Standby Mac",
             role="unified",
-            agent_url="http://cluster.mock/standby",
+            agent_url="",
             engine_url="http://cluster.mock/standby",
             online=True,
             telemetry=NodeTelemetry(
@@ -930,7 +930,7 @@ def test_streaming_first_chunk_failover_and_no_primary_retry_loop(monkeypatch) -
                 node_id=nid,
                 display_name=nid,
                 role="unified",
-                agent_url=url,
+                agent_url="",
                 engine_url=url,
                 online=True,
                 telemetry=NodeTelemetry(
@@ -1494,6 +1494,7 @@ def test_nonce_replay_and_ed25519_body_binding(
         "/tools/execute",
         nonce=f"e2e-req-{uniq}",
         body=list_body,
+        target_node_id=agent_mod.NODE_ID,
     )
     # Tampered body with valid signed headers -> 401
     r_tamper = tc.post(
@@ -1540,7 +1541,12 @@ def test_nonce_replay_and_ed25519_body_binding(
         "X-Splitch-Approval-Nonce": tool_nonce,
     }
     req_hdrs_1 = sign_agent_request_ed25519(
-        priv, "POST", "/tools/execute", nonce=f"e2e-req-t1-{uniq}", body=write_body
+        priv,
+        "POST",
+        "/tools/execute",
+        nonce=f"e2e-req-t1-{uniq}",
+        body=write_body,
+        target_node_id=agent_mod.NODE_ID,
     )
     r_tool_ok = tc.post(
         "/tools/execute",
@@ -1550,7 +1556,12 @@ def test_nonce_replay_and_ed25519_body_binding(
     assert r_tool_ok.status_code == 200
 
     req_hdrs_2 = sign_agent_request_ed25519(
-        priv, "POST", "/tools/execute", nonce=f"e2e-req-t2-{uniq}", body=write_body
+        priv,
+        "POST",
+        "/tools/execute",
+        nonce=f"e2e-req-t2-{uniq}",
+        body=write_body,
+        target_node_id=agent_mod.NODE_ID,
     )
     r_tool_replay = tc.post(
         "/tools/execute",
