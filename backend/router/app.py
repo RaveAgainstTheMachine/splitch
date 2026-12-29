@@ -501,7 +501,7 @@ def _clear_auth_failures(ip: str) -> None:
     _LOGIN_FAILURES.pop(ip, None)
 
 
-def _router_owned_hosts() -> set[str]:
+def _router_owned_hosts(request: Request | None = None) -> set[str]:
     """Return lowercase hostnames/IPs belonging to this router (self-registration guard)."""
     owned = {"127.0.0.1", "localhost", "::1", "0.0.0.0"}
     pub = (config.router.public_url or "").strip()
@@ -509,6 +509,20 @@ def _router_owned_hosts() -> set[str]:
         ph = (urlparse(pub).hostname or "").strip().lower()
         if ph:
             owned.add(ph)
+    if request is not None:
+        req_host = (request.url.hostname or "").strip().lower()
+        if req_host:
+            owned.add(req_host)
+        hdr_host = (request.headers.get("host") or "").strip().lower()
+        if hdr_host:
+            parsed_hdr = urlparse(f"http://{hdr_host}").hostname
+            if parsed_hdr:
+                owned.add(parsed_hdr.lower())
+    with contextlib.suppress(OSError), socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.connect(("192.0.2.1", 80))
+        lan_ip = str(s.getsockname()[0]).strip().lower()
+        if lan_ip:
+            owned.add(lan_ip)
     return owned
 
 
@@ -516,9 +530,19 @@ async def _resolve_host_ips(host: str) -> set[str]:
     cleaned = (host or "").strip().lower()
     if not cleaned:
         return set()
+
+    def _norm_ip(raw_ip: str) -> set[str]:
+        res = {raw_ip}
+        with contextlib.suppress(ValueError):
+            parsed = ipaddress.ip_address(raw_ip)
+            res.add(str(parsed))
+            if isinstance(parsed, ipaddress.IPv6Address) and parsed.ipv4_mapped is not None:
+                res.add(str(parsed.ipv4_mapped))
+        return res
+
     try:
         ipaddress.ip_address(cleaned)
-        return {cleaned}
+        return _norm_ip(cleaned)
     except ValueError:
         pass
     out = {cleaned}
@@ -527,7 +551,7 @@ async def _resolve_host_ips(host: str) -> set[str]:
         for info in infos:
             addr = info[4][0].split("%", 1)[0].strip().lower()
             if addr:
-                out.add(addr)
+                out.update(_norm_ip(addr))
     return out
 
 
@@ -1476,7 +1500,7 @@ async def register_node(
             status_code=400, detail="Node id must be lowercase alphanumeric/hyphen/underscore"
         )
     req.id = slug
-    is_admin = _is_request_authenticated(request)
+    is_admin = (await _auth_method_async(request)) != "none"
     used_join_token = False
     consumed_hint = ""
     if _auth_enabled() and not is_admin:
@@ -1517,7 +1541,7 @@ async def register_node(
     if used_join_token:
         agent_host = (urlparse(req.agent_url).hostname or "").strip().lower()
         agent_addrs = await _resolve_host_ips(agent_host)
-        router_hosts = _router_owned_hosts()
+        router_hosts = _router_owned_hosts(request)
         if agent_addrs & router_hosts:
             raise HTTPException(
                 status_code=403,

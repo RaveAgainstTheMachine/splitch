@@ -41,6 +41,7 @@ while IFS= read -r f; do
     backend/router/app.py|\
     backend/router/auth.py|\
     backend/router/policy.py|\
+    backend/router/telemetry.py|\
     backend/router/provision_api.py|\
     backend/router/mcp_api.py|\
     backend/router/settings_api.py|\

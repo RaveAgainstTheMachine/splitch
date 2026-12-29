@@ -370,11 +370,12 @@ def test_reconcile_os_services_migrates_llama_host_to_loopback(
         encoding="utf-8",
     )
 
+    import sys
+
+    monkeypatch.setattr(sys, "platform", "linux")
     reconcile_os_services(data_root=tmp_path / "data")
     assert "--host 127.0.0.1" in unit_path.read_text(encoding="utf-8")
     assert "--host 0.0.0.0" not in unit_path.read_text(encoding="utf-8")
-
-    import sys
 
     monkeypatch.setattr(sys, "platform", "darwin")
     reconcile_os_services(data_root=tmp_path / "data")

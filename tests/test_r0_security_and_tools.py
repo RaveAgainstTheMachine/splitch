@@ -703,30 +703,25 @@ def _build_chat_app_for_tool_test(
     cluster = ClusterState(cfg, data_dir=tmp_path)
     cluster.agent_token = agent_token
     cluster._proxy_client = _make_hybrid_client(agent_url)
-    def _rewrite_proxy(request: httpx.Request) -> httpx.Request:
-        return httpx.Request(
-            request.method,
-            f"{engine_url.rstrip('/')}{request.url.path.removeprefix('/engine/proxy')}",
-            headers=request.headers,
-            content=request.content,
-        )
-
-    class _ProxyBypassClient(httpx.AsyncClient):
-        def __init__(self, inner: httpx.AsyncClient) -> None:
-            self._inner = inner
-
-        def __getattr__(self, name: str) -> Any:
-            return getattr(self._inner, name)
-
-    del _ProxyBypassClient
     orig_transport = cluster._proxy_client._transport
     assert orig_transport is not None
+    http_tx = httpx.AsyncHTTPTransport()
 
     class _EngineProxyTransport(httpx.AsyncBaseTransport):
         async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
             if request.url.path.startswith("/engine/proxy/"):
-                return await httpx.AsyncHTTPTransport().handle_async_request(_rewrite_proxy(request))
+                rewritten = httpx.Request(
+                    request.method,
+                    f"{engine_url.rstrip('/')}{request.url.path.removeprefix('/engine/proxy')}",
+                    headers=request.headers,
+                    content=request.content,
+                )
+                return await http_tx.handle_async_request(rewritten)
             return await orig_transport.handle_async_request(request)
+
+        async def aclose(self) -> None:
+            await http_tx.aclose()
+            await orig_transport.aclose()
 
     cluster._proxy_client._transport = _EngineProxyTransport()
     cluster._agent_client = httpx.AsyncClient(
