@@ -1409,9 +1409,10 @@ function NodeCard({
                 <div key={`${g.index}-${g.bus_id ?? g.name}`} className="gpu-subrow">
                   <span className="gpu-subrow__id">
                     <span className="pill">GPU {g.index}</span>
-                    <span className="pill">{g.vendor.toUpperCase()}</span>
                     <span className="gpu-subrow__name" title={g.name}>
-                      {g.name}
+                      {g.name
+                        .replace(/\bGeForce\s+/i, "")
+                        .replace(/\s+\d+-Core Processor$/i, " iGPU")}
                     </span>
                   </span>
                   <progress

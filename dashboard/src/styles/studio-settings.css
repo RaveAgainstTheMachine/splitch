@@ -578,8 +578,8 @@ dialog::backdrop {
 
 .gpu-sublist {
   display: grid;
-  grid-template-columns: minmax(150px, 1.3fr) minmax(70px, 1fr) auto auto;
-  gap: 0.4rem 0.7rem;
+  grid-template-columns: minmax(170px, 1.8fr) minmax(56px, 0.75fr) auto auto;
+  gap: 0.45rem 0.65rem;
   padding: 0.55rem 0.7rem;
   border-radius: 8px;
   border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
@@ -590,7 +590,7 @@ dialog::backdrop {
   grid-column: 1 / -1;
   display: grid;
   /* Same-cascade fallback before subgrid */
-  grid-template-columns: minmax(150px, 1.3fr) minmax(70px, 1fr) auto auto;
+  grid-template-columns: minmax(170px, 1.8fr) minmax(56px, 0.75fr) auto auto;
   grid-template-columns: subgrid;
   align-items: center;
   font-size: 0.78rem;

@@ -3,6 +3,16 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.89.4] - 2026-12-30
+
+### Overview NodeCard Polish & Automated Live Demo Recorder
+- **UI-1 — Fix NodeCard Grid Alignment, Descender Clipping & Multi-GPU Label Truncation (`dashboard/src/styles/base.css`, `dashboard/src/styles/studio-settings.css`, `dashboard/src/App.tsx`, `tests/test_ui_e2e.py`):**
+  - Added `grid-template-rows: auto 1fr auto` to `.node-card`, `align-content: start` to `.node-card__body`, and right-aligned wrapping `.node-card__badges` to eliminate dead vertical header gaps when adjacent cards differ in height.
+  - Removed `text-box: trim-both cap alphabetic` from `.meter__label`, `.meter__val`, and `.meter__sub` so descenders (`y`/`g`/`p`, e.g., `"Unified memory pool"`) never clip.
+  - Dropped the redundant vendor pill in `.gpu-subrow`, widened column 1 to `minmax(170px, 1.8fr)`, and trimmed `"GeForce "` / `" N-Core Processor"` boilerplate so multi-GPU device names stay legible at `1280px`.
+- **DEMO-1 — Automated Privacy-Scrubbing Demo Recorder (`scripts/record-demos.py`):**
+  - Added `scripts/record-demos.py` using Headless Chromium CDP + `ffmpeg` over a local RFC 5737 IP/path-scrubbing reverse proxy to capture reproducible live `.mp4` and `.webp` clips for Gaming-Mode yield, KV-prefix resume, and unified OpenAI/Anthropic routing traces.
+
 ## [0.89.3] - 2026-12-30
 
 ### Apple Silicon MLX Auto-Idle Unload & Live Metal GPU Utilization
