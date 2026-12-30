@@ -67,6 +67,53 @@ _EXTERNAL_PKG_TOKENS = (
 )
 
 
+_METADATA_HOSTS = frozenset(
+    {
+        "169.254.169.254",
+        "169.254.170.2",
+        "169.254.169.253",
+        "fd00:ec2::254",
+        "metadata.google.internal",
+        "metadata.goog",
+    }
+)
+
+
+def validate_mcp_http_url(raw_url: str) -> str:
+    """Validate an HTTP/SSE MCP server URL: http(s) only, never cloud metadata endpoints."""
+    import socket
+
+    cleaned = (raw_url or "").strip()
+    if not cleaned:
+        raise ValueError("Missing MCP server URL")
+    parsed = urlparse(cleaned)
+    if parsed.scheme.lower() not in ("http", "https"):
+        raise ValueError(f"Unsupported MCP URL scheme '{parsed.scheme}': only http/https allowed")
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host:
+        raise ValueError("MCP URL missing hostname")
+    if host in _METADATA_HOSTS:
+        raise ValueError(f"Blocked metadata MCP host '{host}'")
+    ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address | None = None
+    with contextlib.suppress(ValueError):
+        ip_obj = ipaddress.ip_address(host)
+    if ip_obj is None:
+        # Handle legacy decimal/hex/octal IPv4 literals (e.g. 2852039166 / 0xa9fea9fe)
+        with contextlib.suppress(OSError, ValueError):
+            packed = socket.inet_aton(host)
+            ip_obj = ipaddress.IPv4Address(packed)
+    if ip_obj is not None:
+        if ip_obj.is_link_local or str(ip_obj).lower() in _METADATA_HOSTS:
+            raise ValueError(f"Blocked link-local/metadata MCP host '{host}'")
+        if (
+            isinstance(ip_obj, ipaddress.IPv6Address)
+            and ip_obj.ipv4_mapped is not None
+            and (ip_obj.ipv4_mapped.is_link_local or str(ip_obj.ipv4_mapped) in _METADATA_HOSTS)
+        ):
+            raise ValueError(f"Blocked link-local/metadata MCP host '{host}'")
+    return cleaned
+
+
 def _is_local_or_lan_host(host: str) -> bool:
     h = host.strip().lower()
     if not h:
@@ -132,9 +179,13 @@ async def probe_mcp_server(
         if not srv.url:
             return McpTestResult(id=srv.id, ok=False, error="Missing URL")
         try:
+            validated_url = validate_mcp_http_url(srv.url)
+        except ValueError as exc:
+            return McpTestResult(id=srv.id, ok=False, error=str(exc))
+        try:
             async with httpx.AsyncClient(timeout=6.0) as client:
                 r = await client.post(
-                    srv.url,
+                    validated_url,
                     json=MCP_INIT_MSG,
                     headers={"Accept": "application/json, text/event-stream"},
                 )
@@ -171,10 +222,14 @@ async def probe_mcp_server(
     if not srv.command:
         return McpTestResult(id=srv.id, ok=False, error="Missing command")
 
-    env = os.environ.copy()
-    env.update(resolve_env_map(srv.env, vault=vault))
-    proc: asyncio.subprocess.Process | None = None
+    from backend.shared.mcp_stdio import build_stdio_mcp_env
     from backend.shared.subproc import win_async_subprocess_kwargs
+
+    resolved_env = resolve_env_map(srv.env, vault=vault)
+    env, _cwd = build_stdio_mcp_env(
+        resolved_env, os.getenv("SPLITCH_WORKSPACE_ROOT", str(Path.home()))
+    )
+    proc: asyncio.subprocess.Process | None = None
 
     try:
         proc = await asyncio.create_subprocess_exec(
@@ -858,8 +913,13 @@ def build_mcp_router(
         srv.id = srv_id
         if srv.transport == "stdio" and not srv.command:
             raise HTTPException(status_code=400, detail="stdio transport requires command")
-        if srv.transport in ("http", "sse") and not srv.url:
-            raise HTTPException(status_code=400, detail="http/sse transport requires url")
+        if srv.transport in ("http", "sse"):
+            if not srv.url:
+                raise HTTPException(status_code=400, detail="http/sse transport requires url")
+            try:
+                srv.url = validate_mcp_http_url(srv.url)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         def _write() -> McpServerConfig:
             items = _load()
@@ -915,6 +975,9 @@ def build_mcp_router(
     async def import_mcp_json(req: McpImportJsonRequest) -> list[McpServerConfig]:
         try:
             parsed = parse_mcp_json_snippet(req.raw_json, req.default_scope)
+            for srv in parsed:
+                if srv.transport in ("http", "sse") and srv.url:
+                    srv.url = validate_mcp_http_url(srv.url)
         except (ValueError, TypeError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 

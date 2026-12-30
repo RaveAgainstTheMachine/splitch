@@ -254,6 +254,7 @@ async def execute_chat_tool_call(
     exec_node: NodeStatus | None,
     drain_swarm: Callable[[str], list[bytes]],
     outcome: ToolExecOutcome,
+    parent_tainted: bool = False,
 ) -> AsyncGenerator[bytes, None]:
     """Execute one approved tool call, yielding incremental SSE frames into `outcome`."""
     if not approved:
@@ -409,40 +410,46 @@ async def execute_chat_tool_call(
                 outcome.active_swarm_run = await swarm_mgr.start_run(active_conv)
                 for pkt in drain_swarm(outcome.active_swarm_run.id):
                     yield pkt
-            w_agent = await swarm_mgr.spawn_worker(
-                run_id=outcome.active_swarm_run.id,
-                conv=active_conv,
-                role=str(parsed_args.get("role") or "Worker"),
-                task=str(parsed_args.get("task") or ""),
-                model=str(parsed_args.get("model") or "auto"),
-                node_id=str(parsed_args.get("node_id") or ""),
-                readonly=bool(parsed_args.get("readonly", True)),
-                workspace_mode=(
-                    "worktree"
-                    if parsed_args.get("workspace_mode") == "worktree"
-                    else "shared"
-                ),
-                depends_on=[
-                    str(d)
-                    for d in (parsed_args.get("depends_on") or [])
-                    if str(d).strip()
-                ],
-                keep_alive=bool(parsed_args.get("keep_alive", False)),
-                mcp_map=mcp_map,
-                mcp_tools=mcp_tools_only,
-            )
-            for pkt in drain_swarm(outcome.active_swarm_run.id):
-                yield pkt
-            outcome.ok = True
-            outcome.output = json.dumps(
-                {
-                    "ok": True,
-                    "run_id": outcome.active_swarm_run.id,
-                    "agent_id": w_agent.id,
-                    "role": w_agent.role,
-                    "status": w_agent.status,
-                }
-            )
+            try:
+                w_agent = await swarm_mgr.spawn_worker(
+                    run_id=outcome.active_swarm_run.id,
+                    conv=active_conv,
+                    role=str(parsed_args.get("role") or "Worker"),
+                    task=str(parsed_args.get("task") or ""),
+                    model=str(parsed_args.get("model") or "auto"),
+                    node_id=str(parsed_args.get("node_id") or ""),
+                    readonly=bool(parsed_args.get("readonly", True)),
+                    workspace_mode=(
+                        "worktree"
+                        if parsed_args.get("workspace_mode") == "worktree"
+                        else "shared"
+                    ),
+                    depends_on=[
+                        str(d)
+                        for d in (parsed_args.get("depends_on") or [])
+                        if str(d).strip()
+                    ],
+                    keep_alive=bool(parsed_args.get("keep_alive", False)),
+                    mcp_map=mcp_map,
+                    mcp_tools=mcp_tools_only,
+                    parent_tainted=parent_tainted,
+                )
+            except ValueError as exc:
+                outcome.ok = False
+                outcome.output = str(exc)
+            else:
+                for pkt in drain_swarm(outcome.active_swarm_run.id):
+                    yield pkt
+                outcome.ok = True
+                outcome.output = json.dumps(
+                    {
+                        "ok": True,
+                        "run_id": outcome.active_swarm_run.id,
+                        "agent_id": w_agent.id,
+                        "role": w_agent.role,
+                        "status": w_agent.status,
+                    }
+                )
     elif t_name == "wait_agents":
         if outcome.active_swarm_run is None:
             outcome.ok = False
@@ -492,17 +499,25 @@ async def execute_chat_tool_call(
             outcome.ok = True
             outcome.output = json.dumps([a.model_dump() for a in cur_agents])
     elif t_name == "cancel_agent":
-        aid = str(parsed_args.get("agent_id") or "")
-        c_agent = await swarm_mgr.cancel_agent(aid)
-        if outcome.active_swarm_run is not None:
-            for pkt in drain_swarm(outcome.active_swarm_run.id):
-                yield pkt
-        outcome.ok = c_agent is not None
-        outcome.output = (
-            json.dumps({"ok": True, "agent_id": aid, "status": c_agent.status})
-            if c_agent
-            else f"Swarm agent '{aid}' not found."
-        )
+        aid = str(parsed_args.get("agent_id") or "").strip()
+        if outcome.active_swarm_run is None:
+            outcome.ok = False
+            outcome.output = "No active swarm run in this turn."
+        else:
+            existing_ag = await asyncio.to_thread(store.get_swarm_agent, aid)
+            if existing_ag is None or existing_ag.run_id != outcome.active_swarm_run.id:
+                outcome.ok = False
+                outcome.output = f"Swarm agent '{aid}' not found in active swarm run."
+            else:
+                c_agent = await swarm_mgr.cancel_agent(aid)
+                for pkt in drain_swarm(outcome.active_swarm_run.id):
+                    yield pkt
+                outcome.ok = c_agent is not None
+                outcome.output = (
+                    json.dumps({"ok": True, "agent_id": aid, "status": c_agent.status})
+                    if c_agent
+                    else f"Swarm agent '{aid}' not found."
+                )
     elif t_name in ("generate_image", "generate_video"):
         outcome.ok, outcome.output, outcome.media_url, outcome.media_kind = (
             await _execute_media_tool(

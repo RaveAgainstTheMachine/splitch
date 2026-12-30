@@ -91,10 +91,23 @@ def build_wsl_bwrap_argv(
         "/root",
         "--tmpfs",
         "/home",
+        "--tmpfs",
+        "/mnt",
         "--bind",
         wsl_ws,
         wsl_ws,
     ]
+    ws_resolved = ws_root.resolve()
+    for rel in (
+        ".ssh",
+        ".aws",
+        ".gnupg",
+        "AppData/Local/splitch",
+        "AppData/Roaming/splitch",
+    ):
+        sens = ws_resolved / rel
+        if sens.exists() and sens.is_dir():
+            argv.extend(["--tmpfs", win_path_to_wsl(sens)])
     if (ws_root / ".git").exists():
         wsl_git = win_path_to_wsl(ws_root / ".git")
         argv.extend(["--ro-bind", wsl_git, wsl_git])
@@ -379,14 +392,21 @@ def _ensure_workspace_acl(ws_root: Path, sid_str: str) -> None:
     ]
     for sdir in sensitive_dirs:
         if sdir.exists() and sdir.is_dir():
-            with contextlib.suppress(OSError, subprocess.TimeoutExpired):
-                run_hidden(
+            try:
+                sdeny_proc = run_hidden(
                     [icacls, str(sdir), "/deny", f"*{sid_str}:(OI)(CI)F", "/Q"],
                     capture_output=True,
                     text=True,
                     timeout=10.0,
                     check=False,
                     creationflags=cflags,
+                )
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                raise OSError(f"icacls /deny failed for sensitive dir '{sdir}': {exc}") from exc
+            if sdeny_proc.returncode != 0:
+                err = (sdeny_proc.stderr or sdeny_proc.stdout or "").strip()[:300]
+                raise OSError(
+                    f"icacls /deny failed (exit {sdeny_proc.returncode}) for sensitive dir '{sdir}': {err}"
                 )
 
     # Grant read+execute on Python/venv toolchain directories so sandboxed commands can run python/pytest/uv.

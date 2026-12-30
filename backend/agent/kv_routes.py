@@ -164,7 +164,9 @@ def _scan_and_enforce_lru_sync(
     entries: list[KvCacheEntry] = []
     live_keys: set[str] = set()
     for p in cache_dir.iterdir():
-        if not p.is_file() or p.suffix != ".kv":
+        if p.is_symlink() or not p.is_file() or p.suffix != ".kv":
+            continue
+        if not p.resolve().is_relative_to(cache_dir.resolve()):
             continue
         key = p.stem
         live_keys.add(key)
@@ -485,7 +487,7 @@ async def fork_slot_kv(
     t0 = time.perf_counter()
 
     def _fork_sync() -> tuple[bool, str, str, int, int]:
-        if not src_file.is_file():
+        if src_file.is_symlink() or not src_file.is_file() or not src_file.resolve().is_relative_to(cdir.resolve()):
             return False, f"Source KV snapshot '{clean_src}' not found", "", 0, 0
         meta = _load_index_sync(cdir)
         src_meta = meta.get(clean_src) if isinstance(meta.get(clean_src), dict) else {}
@@ -600,8 +602,12 @@ def build_kv_agent_router(main_getter: Callable[[], Any]) -> APIRouter:
         kv_file = cdir / f"{clean_key}.kv"
 
         def _stat_and_hash_sync() -> tuple[int, dict[str, Any], str, str, int]:
+            if kv_file.is_symlink():
+                raise PermissionError(f"Symlink KV cache entry blocked: {clean_key}")
             if not kv_file.is_file():
                 raise FileNotFoundError(clean_key)
+            if not kv_file.resolve().is_relative_to(cdir.resolve()):
+                raise PermissionError(f"KV cache entry escapes cache dir: {clean_key}")
             size = kv_file.stat().st_size
             hasher = hashlib.sha256()
             with kv_file.open("rb") as fh:
@@ -620,6 +626,8 @@ def build_kv_agent_router(main_getter: Callable[[], Any]) -> APIRouter:
 
         try:
             size, entry_meta, sha, build, ctx_len = await asyncio.to_thread(_stat_and_hash_sync)
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
         except FileNotFoundError as exc:
             raise HTTPException(
                 status_code=404, detail=f"KV cache entry '{clean_key}' not found"
@@ -692,6 +700,71 @@ def build_kv_agent_router(main_getter: Callable[[], Any]) -> APIRouter:
                     detail=f"KV snapshot ({cl_val} bytes) exceeds node KV budget ({budget} bytes)",
                 )
 
+        if not model:
+            raise HTTPException(
+                status_code=400, detail="Missing required X-Splitch-KV-Model header"
+            )
+        if (
+            not expected_sha
+            or len(expected_sha) != 64
+            or any(c not in "0123456789abcdef" for c in expected_sha)
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail="Missing or invalid X-Splitch-KV-Sha256 header (must be 64-char hex SHA-256)",
+            )
+
+        snap = getattr(m.state, "snapshot", None)
+        local_build = str(getattr(snap, "engine_build", "") or "") or await asyncio.to_thread(
+            detected_engine_build
+        )
+        local_ctx = int(getattr(snap, "context_length", 0) or 0)
+        if not src_build or not local_build:
+            return KvSlotActionResponse(
+                ok=False,
+                action="import",
+                key=clean_key,
+                model=model,
+                filename=f"{clean_key}.kv",
+                elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+                detail=(
+                    f"Missing engine build metadata: source='{src_build or 'missing'}', "
+                    f"target='{local_build or 'missing'}'"
+                ),
+            )
+        if src_build != local_build:
+            return KvSlotActionResponse(
+                ok=False,
+                action="import",
+                key=clean_key,
+                model=model,
+                filename=f"{clean_key}.kv",
+                elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+                detail=f"Engine build mismatch: source '{src_build}' != target '{local_build}'",
+            )
+        if src_ctx <= 0 or local_ctx <= 0:
+            return KvSlotActionResponse(
+                ok=False,
+                action="import",
+                key=clean_key,
+                model=model,
+                filename=f"{clean_key}.kv",
+                elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+                detail=(
+                    f"Missing context length metadata: source={src_ctx}, target={local_ctx}"
+                ),
+            )
+        if src_ctx != local_ctx:
+            return KvSlotActionResponse(
+                ok=False,
+                action="import",
+                key=clean_key,
+                model=model,
+                filename=f"{clean_key}.kv",
+                elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+                detail=f"Context length mismatch: source {src_ctx} != target {local_ctx}",
+            )
+
         cdir = await asyncio.to_thread(kv_cache_dir, Path(m.STORAGE_PATH))
 
         def _open_tmp_sync() -> tuple[Path, Any]:
@@ -733,75 +806,11 @@ def build_kv_agent_router(main_getter: Callable[[], Any]) -> APIRouter:
 
             if bytes_received == 0:
                 raise HTTPException(status_code=400, detail="Empty KV snapshot payload")
-            if not model:
-                raise HTTPException(
-                    status_code=400, detail="Missing required X-Splitch-KV-Model header"
-                )
-            if (
-                not expected_sha
-                or len(expected_sha) != 64
-                or any(c not in "0123456789abcdef" for c in expected_sha)
-            ):
-                raise HTTPException(
-                    status_code=400,
-                    detail="Missing or invalid X-Splitch-KV-Sha256 header (must be 64-char hex SHA-256)",
-                )
             actual_sha = hasher.hexdigest()
             if actual_sha != expected_sha:
                 raise HTTPException(
                     status_code=400,
                     detail=f"KV snapshot SHA-256 mismatch (expected {expected_sha[:12]}, got {actual_sha[:12]})",
-                )
-
-            snap = getattr(m.state, "snapshot", None)
-            local_build = str(getattr(snap, "engine_build", "") or "") or await asyncio.to_thread(
-                detected_engine_build
-            )
-            local_ctx = int(getattr(snap, "context_length", 0) or 0)
-            if not src_build or not local_build:
-                return KvSlotActionResponse(
-                    ok=False,
-                    action="import",
-                    key=clean_key,
-                    model=model,
-                    filename=f"{clean_key}.kv",
-                    elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2),
-                    detail=(
-                        f"Missing engine build metadata: source='{src_build or 'missing'}', "
-                        f"target='{local_build or 'missing'}'"
-                    ),
-                )
-            if src_build != local_build:
-                return KvSlotActionResponse(
-                    ok=False,
-                    action="import",
-                    key=clean_key,
-                    model=model,
-                    filename=f"{clean_key}.kv",
-                    elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2),
-                    detail=f"Engine build mismatch: source '{src_build}' != target '{local_build}'",
-                )
-            if src_ctx <= 0 or local_ctx <= 0:
-                return KvSlotActionResponse(
-                    ok=False,
-                    action="import",
-                    key=clean_key,
-                    model=model,
-                    filename=f"{clean_key}.kv",
-                    elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2),
-                    detail=(
-                        f"Missing context length metadata: source={src_ctx}, target={local_ctx}"
-                    ),
-                )
-            if src_ctx != local_ctx:
-                return KvSlotActionResponse(
-                    ok=False,
-                    action="import",
-                    key=clean_key,
-                    model=model,
-                    filename=f"{clean_key}.kv",
-                    elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2),
-                    detail=f"Context length mismatch: source {src_ctx} != target {local_ctx}",
                 )
 
             def _commit_sync() -> int:

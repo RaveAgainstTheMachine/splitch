@@ -3,6 +3,28 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.89.0] - 2026-12-29
+
+### Full-Surface Security Audit #2 (Execution, Sandbox, Media, KV, Swarm, Agent CSRF & Updater)
+- **AUD2-1 & AUD2-2 — MCP Subprocess Secret Scrubbing, URL Guard & Tainted-Turn Approval (`backend/shared/mcp_stdio.py`, `backend/router/mcp_api.py`, `backend/router/chat_context.py`, `tests/test_security_v089.py`):**
+  - Switched `build_stdio_mcp_env()` and `probe_mcp_server()` to scrubbed base environments (`build_scrubbed_sandbox_env()`) and dangerous-key filtering (`LD_PRELOAD`, `PYTHONSTARTUP`, `NODE_OPTIONS`, `BASH_ENV`), preventing `SPLITCH_*` / cloud secrets from leaking into stdio MCP subprocesses.
+  - Validated HTTP/SSE MCP URLs (`validate_mcp_http_url`) across `POST /api/mcp`, `POST /api/mcp/import-json`, and `probe_mcp_server`, blocking non-`http(s)` schemes and cloud metadata hosts including IPv4-mapped IPv6 and decimal/hex/octal IPv4 literals.
+  - Required HITL approval in `requires_tool_approval()` for local `mcp__*` tool calls whenever a turn is tainted (`turn_tainted` or `has_local_file_reads`), verified by `tests/test_security_v089.py`.
+- **AUD2-3 — Cross-Platform Sandbox Hardening (`backend/agent/tools.py`, `backend/agent/win_sandbox.py`, `tests/test_security_v089.py`):**
+  - Added `(deny file-write* (subpath ".../.git"))` to macOS Seatbelt profiles, closed `workspace_subpath` `.git`/`.aws` bypasses in `exec_fs_tool()`, added `--tmpfs /mnt` + sensitive-dir overlays to WSL-bwrap, and made Windows AppContainer sensitive-dir `icacls /deny` fail closed, verified by `tests/test_security_v089.py`.
+- **AUD2-4 & AUD2-5 — Engine Runtime Config & Strata Supply-Chain Hardening (`backend/agent/engine_config_routes.py`, `backend/shared/strata_manager.py`, `backend/agent/strata_routes.py`, `tests/test_security_v089.py`):**
+  - Blocked `\n`/`\r`/`%` systemd directive injection and sensitive/system directories in `slot_save_path` (regardless of `kv_paging_enabled`), and changed systemd fallback `--host` from `0.0.0.0` to `127.0.0.1`.
+  - Validated Strata `version` against strict SemVer/`latest` and manifest `version`/`archive` tokens before downloading, scrubbed `strata_env()`, and required existing metacharacter-free files for Strata `model_path`, verified by `tests/test_security_v089.py`.
+- **AUD2-6, AUD2-7 & AUD2-8 — Media Proxy Allowlist, Output URL SSRF Guard & KV Hardening (`backend/router/media_api.py`, `backend/agent/media_routes.py`, `backend/router/kv_api.py`, `backend/agent/kv_routes.py`, `tests/test_security_v089.py`):**
+  - Enforced strict same-origin/proxy-path validation (with `unquote()` / `%2f` / `%5c` / link-local checks) and unauthenticated fetching on `sd-server` output URLs, forced `_resolve_node_media_url()` through `{agent_url}/media/proxy` over spoofed telemetry URLs, and blocked `..` segments in HF `repo_id`.
+  - Added strict allowlist (`v1/images/*`, `v1/videos/generations`, `upload/image`, `prompt`, `view`, `history/<id>`), loopback target verification, and body/response caps to `/media/proxy/{path:path}`.
+  - Validated KV `key`/`target_key` upfront in `kv_api.py`, moved `kv_import_blob` header/build/context validation before temp-file creation, and blocked symlink escapes in KV export/fork/scan (`tests/test_security_v089.py`).
+- **AUD2-9 & AUD2-10 — Swarm Workspace Isolation, Taint Propagation & Bounds (`backend/router/swarm.py`, `backend/router/chat_builtin_tools.py`, `backend/router/chat_stream_runner.py`, `tests/test_security_v089.py`):**
+  - Enforced strict `conv.exec_node` binding (no silent cross-node failover or LLM `node_id` override), execution-time `tools_enabled`/`web_search_enabled`/`readonly`/Plan-Mode enforcement, agent-proxied stdio MCP routing (never router-local fallback when bound node is offline), parent-turn and `depends_on`/board taint propagation into workers, `MAX_WORKERS_PER_RUN` / `MAX_WORKER_WAKE_TURNS` caps, and run-scoped `cancel_agent`, verified by `tests/test_security_v089.py`.
+- **AUD2-11 & AUD2-12 — Keyless Agent CSRF Guard & Updater Hardening (`backend/agent/main.py`, `backend/shared/updater.py`, `tests/test_security_v089.py`):**
+  - Added Invariant 2 CSRF guard to keyless loopback `_agent_auth_middleware` (blocking cross-site Fetch Metadata, non-`http(s)`/foreign/null Origins, and browser-simple content types) and failed closed (`403`) on unauthenticated `/system/update` & `/system/rollback`.
+  - Enforced strict hex-SHA validation + `--end-of-options` + `SPLITCH_REQUIRE_SIGNED_UPDATES=1` commit signature checks in `perform_rollback()`, fail-closed `_dirty_entries()` on `git status` error, SemVer + path-confinement + byte-cap checks in `_perform_bundle_update()`, `https://` + `--` checks on `install_meta.json` `repo_url`, and CR/LF rejection in `reconcile_os_services()`, verified by `tests/test_security_v089.py`.
+
 ## [0.88.0] - 2026-12-29
 
 ### Reproducible Raw-Engine Baseline & Router Overhead Benchmarking

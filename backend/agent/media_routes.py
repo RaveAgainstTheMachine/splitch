@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -483,15 +484,66 @@ def build_media_agent_router(main_getter: Callable[[], Any]) -> APIRouter:
 
         return Response(content=raw, media_type="video/webm")
 
+    _MEDIA_PROXY_ALLOWED_EXACT = frozenset(
+        {
+            "v1/images/generations",
+            "v1/images/edits",
+            "v1/videos/generations",
+            "upload/image",
+            "prompt",
+            "view",
+        }
+    )
+    _MEDIA_PROXY_HISTORY_RE = re.compile(r"^history/[A-Za-z0-9._-]+$")
+    _MEDIA_PROXY_MAX_REQ_BYTES = 64 * 1024 * 1024
+    _MEDIA_PROXY_MAX_RESP_BYTES = 128 * 1024 * 1024
+
     @router.api_route("/media/proxy/{path:path}", methods=["GET", "POST"], include_in_schema=False)
     async def proxy_local_media_engine(path: str, request: Request) -> Response:
         """Proxy router media requests to the node's local sd-server/ComfyUI over the agent port."""
+        from urllib.parse import unquote, urlparse
+
         m = main_getter()
         st = m.state
+        raw_req_path = request.scope.get("raw_path") or b""
+        raw_path_str = raw_req_path.decode("latin-1", errors="ignore").lower()
+        clean_path = path.lstrip("/")
+        decoded_path = unquote(clean_path)
+        if (
+            ".." in clean_path.split("/")
+            or ".." in decoded_path.split("/")
+            or "\\" in clean_path
+            or "\\" in decoded_path
+            or "\x00" in clean_path
+            or "%2f" in raw_path_str
+            or "%5c" in raw_path_str
+        ):
+            raise HTTPException(status_code=403, detail="Disallowed media proxy path")
+        allowed = clean_path in _MEDIA_PROXY_ALLOWED_EXACT or (
+            bool(_MEDIA_PROXY_HISTORY_RE.fullmatch(clean_path))
+            and ".." not in clean_path.split("/", 1)[1]
+        )
+        if not allowed:
+            raise HTTPException(
+                status_code=403, detail=f"Disallowed media proxy endpoint: '{clean_path}'"
+            )
+
         base = (st.snapshot.media_url or m.MEDIA_URL or "http://127.0.0.1:8082").rstrip("/")
         if not base:
             raise HTTPException(status_code=503, detail="No local media engine running on this node")
-        target = f"{base}/{path.lstrip('/')}"
+        parsed_base = urlparse(base)
+        base_host = (parsed_base.hostname or "").strip().lower()
+        if parsed_base.scheme.lower() not in ("http", "https") or base_host not in (
+            "127.0.0.1",
+            "localhost",
+            "::1",
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail="Refusing to proxy media requests to non-loopback media engine URL",
+            )
+
+        target = f"{base}/{clean_path}"
         if request.url.query:
             target = f"{target}?{request.url.query}"
 
@@ -504,8 +556,13 @@ def build_media_agent_router(main_getter: Callable[[], Any]) -> APIRouter:
             fwd_headers["accept"] = accept
 
         body = await request.body()
+        if len(body) > _MEDIA_PROXY_MAX_REQ_BYTES:
+            raise HTTPException(status_code=413, detail="Media proxy request body too large")
         try:
-            async with m.httpx.AsyncClient(timeout=m.httpx.Timeout(600.0, connect=10.0)) as client:
+            async with m.httpx.AsyncClient(
+                timeout=m.httpx.Timeout(600.0, connect=10.0),
+                follow_redirects=False,
+            ) as client:
                 resp = await client.request(
                     request.method,
                     target,
@@ -515,6 +572,8 @@ def build_media_agent_router(main_getter: Callable[[], Any]) -> APIRouter:
         except m.httpx.HTTPError as exc:
             raise HTTPException(status_code=502, detail=f"Local media engine error: {exc}") from exc
 
+        if len(resp.content) > _MEDIA_PROXY_MAX_RESP_BYTES:
+            raise HTTPException(status_code=502, detail="Local media engine response too large")
         return Response(
             content=resp.content,
             status_code=resp.status_code,

@@ -1270,6 +1270,7 @@ async def stream_chat_events(
                         _active_swarm_run: SwarmRunRecord | None = active_swarm_run,
                         _walkthrough_written: bool = walkthrough_written,
                         _exec_node: Any = exec_node,
+                        _parent_tainted: bool = (turn_read_local or _is_turn_tainted(openai_msgs)),
                     ) -> tuple[ToolExecOutcome, list[bytes]]:
                         async with _sem:
                             out_obj = ToolExecOutcome(
@@ -1299,6 +1300,7 @@ async def stream_chat_events(
                                 exec_node=_exec_node,
                                 drain_swarm=_drain_swarm,
                                 outcome=out_obj,
+                                parent_tainted=_parent_tainted,
                             ):
                                 pkts.append(pkt)
                             return out_obj, pkts
@@ -1436,6 +1438,7 @@ async def stream_chat_events(
                     exec_node=exec_node,
                     drain_swarm=_drain_swarm,
                     outcome=outcome,
+                    parent_tainted=(turn_read_local or _is_turn_tainted(openai_msgs)),
                 ):
                     yield pkt
                 active_swarm_run = outcome.active_swarm_run

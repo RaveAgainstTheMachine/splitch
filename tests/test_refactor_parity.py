@@ -148,9 +148,14 @@ def test_agent_mounted_media_and_strata_routes(
     assert r_outside_root.status_code == 400
     assert "storage root" in r_outside_root.json()["detail"]
 
-    r_bad_gguf = tc.post(
+    r_missing_gguf = tc.post(
         "/strata/import-plan", json={"model_path": str(tmp_path / "missing.gguf")}
     )
+    assert r_missing_gguf.status_code == 400
+
+    bad_gguf = tmp_path / "corrupt.gguf"
+    bad_gguf.write_bytes(b"BAD")
+    r_bad_gguf = tc.post("/strata/import-plan", json={"model_path": str(bad_gguf)})
     assert r_bad_gguf.status_code == 500
     assert "missing gguf" in r_bad_gguf.json()["detail"]
 

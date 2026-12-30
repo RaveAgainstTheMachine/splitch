@@ -321,7 +321,9 @@ def requires_tool_approval(
 ) -> bool:
     """Evaluate tiered approval policy + shell allow/denylist (denylist always wins)."""
     policy = getattr(router_cfg, "approval_policy", "ask")
-    if is_external_mcp:
+    if is_external_mcp or (
+        tool_name.startswith("mcp__") and (turn_tainted or has_local_file_reads)
+    ):
         return not (conv_auto_approve or policy == "full_auto")
     if tool_name == "web_fetch":
         if conv_auto_approve or policy == "full_auto":

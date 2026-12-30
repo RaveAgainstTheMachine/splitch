@@ -136,6 +136,33 @@ def apply_engine_runtime_config(
         raise HTTPException(
             status_code=400, detail="Invalid KV cache save path: contains null byte"
         )
+    if any(ch in raw_slot_path for ch in ("\n", "\r", "%")):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid KV cache save path: contains forbidden control or specifier characters",
+        )
+    if raw_slot_path:
+        kv_cand = Path(raw_slot_path).expanduser()
+        try:
+            resolved_kv = kv_cand.resolve()
+        except OSError as exc:
+            raise HTTPException(
+                status_code=400, detail=f"Invalid KV cache save path '{kv_cand}': {exc}"
+            ) from exc
+        res_parts = {p.lower() for p in resolved_kv.parts}
+        if res_parts & {".ssh", ".aws", ".gnupg"}:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Refusing sensitive KV cache save path '{kv_cand}'",
+            )
+        for forbidden_root in (Path("/etc"), Path("/proc"), Path("/sys"), Path("/dev")):
+            with contextlib.suppress(OSError):
+                fr = forbidden_root.resolve()
+                if resolved_kv == fr or resolved_kv.is_relative_to(fr):
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Refusing system directory KV cache save path '{kv_cand}'",
+                    )
     if cfg.kv_paging_enabled:
         if raw_slot_path:
             kv_dir = Path(raw_slot_path).expanduser()
@@ -189,7 +216,7 @@ def apply_engine_runtime_config(
             base_exec = [
                 llama_bin,
                 "--host",
-                "0.0.0.0",
+                "127.0.0.1",
                 "--port",
                 "8081",
                 "--models-dir",

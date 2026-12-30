@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-import os
 from pathlib import Path
 from typing import Any
 
@@ -38,8 +37,10 @@ def build_stdio_mcp_env(
     workspace_root: str,
     workspace_subpath: str = "",
 ) -> tuple[dict[str, str], Path | None]:
-    """Build subprocess env (with GRAPHIFY_WORKSPACE) and resolved workspace cwd."""
-    env = os.environ.copy()
+    """Build scrubbed subprocess env (with GRAPHIFY_WORKSPACE) and resolved workspace cwd."""
+    from backend.agent.tools import build_scrubbed_sandbox_env
+
+    env = build_scrubbed_sandbox_env()
     base = Path(workspace_root or str(Path.home())).expanduser().resolve()
     resolved_ws: Path | None = base if base.is_dir() else None
     if workspace_subpath:

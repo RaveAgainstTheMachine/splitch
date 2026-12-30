@@ -25,6 +25,7 @@ from collections import deque
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlparse
 
 import httpx
 import psutil
@@ -802,6 +803,43 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(title="Splitch Node Agent", version=VERSION, lifespan=lifespan)
 
 
+_AGENT_MUTATING_METHODS = ("POST", "PUT", "PATCH", "DELETE")
+_AGENT_BROWSER_SIMPLE_CONTENT_TYPES = (
+    "text/plain",
+    "application/x-www-form-urlencoded",
+    "multipart/form-data",
+)
+
+
+def _agent_keyless_csrf_block_reason(request: Request) -> str:
+    """Enforce Invariant 2 (CSRF guard) on mutating requests when agent auth is unconfigured."""
+    if request.method not in _AGENT_MUTATING_METHODS:
+        return ""
+    origin = request.headers.get("origin", "").strip()
+    sec_fetch_site = request.headers.get("sec-fetch-site", "").strip().lower()
+    if sec_fetch_site == "cross-site":
+        return "Cross-site mutation blocked"
+    if origin:
+        if origin.lower() == "null":
+            return "Cross-origin mutation blocked"
+        parsed_origin = urlparse(origin)
+        if parsed_origin.scheme.lower() not in ("http", "https"):
+            return "Cross-origin mutation blocked"
+        origin_host = (parsed_origin.hostname or "").strip().lower()
+        req_host_hdr = (request.headers.get("host") or "").strip().lower()
+        req_host = (urlparse(f"http://{req_host_hdr}").hostname or "").strip().lower()
+        if not origin_host or origin_host != req_host or origin_host not in (
+            "127.0.0.1",
+            "localhost",
+            "::1",
+        ):
+            return "Cross-origin mutation blocked"
+    content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if content_type in _AGENT_BROWSER_SIMPLE_CONTENT_TYPES:
+        return "Unsupported content type for mutation (use application/json)"
+    return ""
+
+
 @app.middleware("http")
 async def _agent_auth_middleware(request: Request, call_next):
     if not is_allowed_host_header(request.headers.get("host")):
@@ -835,7 +873,11 @@ async def _agent_auth_middleware(request: Request, call_next):
         else:
             response = await call_next(request)
     else:
-        response = await call_next(request)
+        csrf_err = _agent_keyless_csrf_block_reason(request)
+        if csrf_err:
+            response = JSONResponse(status_code=403, content={"detail": csrf_err})
+        else:
+            response = await call_next(request)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("Cache-Control", "no-store")
@@ -1750,6 +1792,11 @@ def _schedule_delayed_restart(delay_s: float = 1.5) -> None:
 
 @app.post("/system/update", response_model=UpdateResult)
 async def agent_system_update(req: AgentUpdateRequest | None = None) -> UpdateResult:
+    if not AGENT_TOKEN and ROUTER_PUBLIC_KEY is None:
+        raise HTTPException(
+            status_code=403,
+            detail="Remote self-update requires configured agent authentication (AGENT_TOKEN or ROUTER_PUBLIC_KEY)",
+        )
     body = req or AgentUpdateRequest()
     res = await asyncio.to_thread(
         perform_update,
@@ -1857,6 +1904,11 @@ async def proxy_local_engine(path: str, request: Request) -> Response:
 
 @app.post("/system/rollback", response_model=UpdateResult)
 async def agent_system_rollback(req: AgentRollbackRequest | None = None) -> UpdateResult:
+    if not AGENT_TOKEN and ROUTER_PUBLIC_KEY is None:
+        raise HTTPException(
+            status_code=403,
+            detail="Remote rollback requires configured agent authentication (AGENT_TOKEN or ROUTER_PUBLIC_KEY)",
+        )
     body = req or AgentRollbackRequest()
     res = await asyncio.to_thread(
         perform_rollback,

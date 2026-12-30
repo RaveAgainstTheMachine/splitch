@@ -8,6 +8,7 @@ import asyncio
 import contextlib
 import hashlib
 import os
+import re
 import time
 from collections.abc import AsyncIterator
 
@@ -42,6 +43,25 @@ class _StreamLimitExceededError(Exception):
     pass
 
 
+_SAFE_KV_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+
+def _validate_kv_key_value(raw: str, *, field_name: str = "key") -> str:
+    cleaned = (raw or "").strip()
+    if (
+        not cleaned
+        or ".." in cleaned
+        or cleaned.startswith(".")
+        or "/" in cleaned
+        or "\\" in cleaned
+        or "#" in cleaned
+        or "?" in cleaned
+        or not _SAFE_KV_KEY_RE.fullmatch(cleaned)
+    ):
+        raise ValueError(f"Invalid KV {field_name}: {raw!r}")
+    return cleaned
+
+
 async def migrate_kv_snapshot(
     cluster: ClusterState,
     *,
@@ -70,6 +90,12 @@ async def migrate_kv_snapshot(
             elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2),
             detail=detail,
         )
+
+    try:
+        key = _validate_kv_key_value(key, field_name="key")
+        eff_target_key = _validate_kv_key_value(eff_target_key, field_name="target_key")
+    except ValueError as exc:
+        return _fail(str(exc))
 
     if source_node_id == target_node_id:
         return _fail("Source and target nodes must be different")
@@ -325,6 +351,10 @@ def build_kv_router(cluster: ClusterState) -> APIRouter:
 
     @router.delete("/api/kv/nodes/{node_id}/entries/{key}", response_model=KvSlotActionResponse)
     async def delete_node_kv_entry(node_id: str, key: str) -> KvSlotActionResponse:
+        try:
+            clean_key = _validate_kv_key_value(key, field_name="key")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         node = _require_node(node_id)
         try:
             async with httpx.AsyncClient(
@@ -332,7 +362,7 @@ def build_kv_router(cluster: ClusterState) -> APIRouter:
                 verify=cluster.httpx_verify,
             ) as client:
                 r = await client.delete(
-                    f"{node.agent_url}/kv/entries/{key}",
+                    f"{node.agent_url}/kv/entries/{clean_key}",
                     auth=cluster.agent_auth(),
                 )
         except httpx.HTTPError as exc:
@@ -362,14 +392,23 @@ def build_kv_router(cluster: ClusterState) -> APIRouter:
 
     @router.post("/api/kv/migrate", response_model=KvMigrateResponse)
     async def migrate_node_kv(req: KvMigrateRequest) -> KvMigrateResponse:
+        try:
+            clean_key = _validate_kv_key_value(req.key, field_name="key")
+            clean_target = (
+                _validate_kv_key_value(req.target_key, field_name="target_key")
+                if (req.target_key or "").strip()
+                else ""
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         _require_node(req.source_node_id)
         _require_node(req.target_node_id)
         return await migrate_kv_snapshot(
             cluster,
             source_node_id=req.source_node_id,
             target_node_id=req.target_node_id,
-            key=req.key,
-            target_key=req.target_key,
+            key=clean_key,
+            target_key=clean_target,
             model=req.model,
         )
 

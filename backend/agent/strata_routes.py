@@ -195,11 +195,18 @@ def build_strata_agent_router(main_getter: Callable[[], Any]) -> APIRouter:
 
     @router.post("/strata/install", response_model=NodeStrataStatus)
     async def install_strata_endpoint(req: StrataInstallRequest | None = None) -> NodeStrataStatus:
+        from backend.shared.strata_manager import validate_strata_version
+
         m = main_getter()
         st = m.state
+        body = req or StrataInstallRequest()
+        try:
+            clean_ver = validate_strata_version(body.version)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         if st.strata_job.status == "running":
             return await asyncio.to_thread(build_strata_status_snapshot, m)
-        body = req or StrataInstallRequest()
+        body = body.model_copy(update={"version": clean_ver})
         st.strata_log_tail.clear()
         st.strata_job = StrataJobState(
             job_id=uuid.uuid4().hex[:10],

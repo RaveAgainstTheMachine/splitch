@@ -540,7 +540,7 @@ def test_router_kv_migrate_edge_cases_and_target_key_rename(
         assert r_miss.json()["ok"] is False
         assert "Source export failed" in r_miss.json()["detail"]
 
-        # 6. Traversal target_key rejected by target agent -> ok=False
+        # 6. Traversal target_key rejected upfront at router boundary -> HTTP 400
         r_bad_tkey = client.post(
             "/api/kv/migrate",
             json={
@@ -550,9 +550,8 @@ def test_router_kv_migrate_edge_cases_and_target_key_rename(
                 "target_key": "../evil",
             },
         )
-        assert r_bad_tkey.status_code == 200
-        assert r_bad_tkey.json()["ok"] is False
-        assert "Target import failed" in r_bad_tkey.json()["detail"]
+        assert r_bad_tkey.status_code == 400
+        assert "Invalid KV target_key" in r_bad_tkey.json()["detail"]
 
         # 7. Custom target_key rename succeeds and updates target telemetry with renamed key
         r_rename = client.post(

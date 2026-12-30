@@ -1016,7 +1016,11 @@ def _resolve_update_remote(resolved: Path, git_bin: str, meta: dict) -> tuple[st
         target_url = str(meta.get("repo_url") or "").strip()
         if not target_url or target_url in LEGACY_PLACEHOLDER_REPO_URLS:
             target_url = DEFAULT_REPO_URL
-        rc_add, _, err_add = _run([git_bin, "remote", "add", "origin", target_url], cwd=resolved)
+        if not target_url.startswith("https://") or any(c.isspace() for c in target_url):
+            return None, f"Refusing unsafe update repo_url '{target_url}' (must be https://)"
+        rc_add, _, err_add = _run(
+            [git_bin, "remote", "add", "--", "origin", target_url], cwd=resolved
+        )
         if rc_add != 0:
             return None, f"No 'origin' git remote configured ({err_add})"
         return "origin", None
@@ -1169,7 +1173,10 @@ def _should_include_desktop_extra(resolved: Path, meta: dict) -> bool:
 
 
 def _dirty_entries(resolved: Path, git_bin: str) -> list[str]:
-    """Return `git status --porcelain` lines without stripping leading status-column spaces."""
+    """Return `git status --porcelain` lines without stripping leading status-column spaces.
+
+    Fails closed by returning a sentinel entry when `git status` fails or times out.
+    """
     try:
         proc = run_hidden(
             [git_bin, "status", "--porcelain"],
@@ -1179,10 +1186,11 @@ def _dirty_entries(resolved: Path, git_bin: str) -> list[str]:
             timeout=20.0,
             check=False,
         )
-    except (FileNotFoundError, subprocess.TimeoutExpired):
-        return []
+    except (FileNotFoundError, OSError, subprocess.TimeoutExpired) as exc:
+        return [f"?? <git-status-failed: {exc}>"]
     if proc.returncode != 0:
-        return []
+        err_msg = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()[:120]
+        return [f"?? <git-status-failed: {err_msg}>"]
     return [line for line in proc.stdout.splitlines() if line.strip()]
 
 
@@ -1410,6 +1418,8 @@ def reconcile_os_services(data_root: Path | None = None) -> list[str]:
                     changes.append("Patched com.splitch.llama.plist (LLAMA_CACHE/PATH/host)")
 
     if sys.platform.startswith("linux"):
+        if any(ch in str(cache_dir) for ch in ("\n", "\r", "\x00", '"')):
+            raise ValueError(f"Invalid cache directory path (forbidden characters): {cache_dir!r}")
         llama_unit = Path.home() / ".config" / "systemd" / "user" / "splitch-llama.service"
         if llama_unit.is_file():
             with contextlib.suppress(OSError):
@@ -1763,6 +1773,11 @@ def _has_other_venv_python_procs(app_dir: Path) -> bool:
     return False
 
 
+_SAFE_BUNDLE_TAG_RE = re.compile(r"^v\d+\.\d+\.\d+(?:[-+][A-Za-z0-9._-]+)?$")
+_MAX_BUNDLE_ZIP_BYTES = 512 * 1024 * 1024
+_HEX_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
+
+
 def _perform_bundle_update(
     resolved: Path,
     status: UpdateStatus,
@@ -1776,7 +1791,26 @@ def _perform_bundle_update(
 
     from backend.shared.archive import safe_extract_archive
 
-    tag = status.remote_sha if status.remote_sha.startswith("v") else f"v{status.remote_sha}"
+    raw_tag = (status.remote_sha or "").strip()
+    tag = raw_tag if raw_tag.startswith("v") else f"v{raw_tag}"
+    if (
+        not raw_tag
+        or ".." in raw_tag
+        or "/" in raw_tag
+        or "\\" in raw_tag
+        or not _SAFE_BUNDLE_TAG_RE.fullmatch(tag)
+    ):
+        result.ok = False
+        result.error = f"Bundle update aborted: invalid release tag {raw_tag!r}"
+        return result
+
+    data_root_res = default_data_root().resolve()
+    stage_dir = (data_root_res / f".bundle-stage-{tag}").resolve()
+    if not stage_dir.is_relative_to(data_root_res):
+        result.ok = False
+        result.error = f"Bundle update aborted: stage directory escapes data root for tag {tag!r}"
+        return result
+
     zip_name = f"splitch-{tag}-win-x64.zip"
     sums_name = "SHA256SUMS-win-x64.txt"
     base_url = f"https://github.com/RaveAgainstTheMachine/splitch/releases/download/{tag}"
@@ -1795,10 +1829,18 @@ def _perform_bundle_update(
                     result.ok = False
                     result.error = f"Bundle update aborted: {sums_name} missing digest for {zip_name}"
                     return result
+                total_dl = 0
                 with client.stream("GET", eff_zip_url) as rz:
                     rz.raise_for_status()
                     with zip_path.open("wb") as fh:
                         for chunk in rz.iter_bytes(chunk_size=256 * 1024):
+                            total_dl += len(chunk)
+                            if total_dl > _MAX_BUNDLE_ZIP_BYTES:
+                                result.ok = False
+                                result.error = (
+                                    f"Bundle download exceeded {_MAX_BUNDLE_ZIP_BYTES} byte limit"
+                                )
+                                return result
                             fh.write(chunk)
         except (httpx.HTTPError, OSError) as exc:
             result.ok = False
@@ -1810,7 +1852,6 @@ def _perform_bundle_update(
             result.error = f"Bundle update aborted: SHA-256 mismatch for {zip_name}"
             return result
 
-        stage_dir = default_data_root() / f".bundle-stage-{tag}"
         shutil.rmtree(stage_dir, ignore_errors=True)
         stage_dir.mkdir(parents=True, exist_ok=True)
         try:
@@ -2194,8 +2235,16 @@ def perform_rollback(
             error="No previous SHA recorded in install_meta.json; pass --to <commit-sha> explicitly.",
         )
 
+    if not _HEX_SHA_RE.fullmatch(target):
+        return UpdateResult(
+            ok=False,
+            previous_sha=cur_short,
+            current_sha=cur_short,
+            error=f"Invalid rollback SHA '{target}': expected 7-40 hex characters.",
+        )
+
     rc_ver, target_full, err_ver = _run(
-        [git_bin, "rev-parse", "--verify", f"{target}^{{commit}}"],
+        [git_bin, "rev-parse", "--verify", "--end-of-options", f"{target}^{{commit}}"],
         cwd=resolved,
     )
     if rc_ver != 0 or not target_full:
@@ -2205,6 +2254,24 @@ def perform_rollback(
             current_sha=cur_short,
             error=f"Invalid rollback target '{target}': {err_ver or 'commit not found'}",
         )
+
+    if os.getenv("SPLITCH_REQUIRE_SIGNED_UPDATES", "").strip().lower() in ("1", "true", "yes"):
+        with step_ctx(f"Verifying commit signature on {target_full[:12]}"):
+            rc_sig, _, err_sig = _run(
+                [git_bin, "verify-commit", target_full],
+                cwd=resolved,
+                timeout=10.0,
+            )
+        if rc_sig != 0:
+            return UpdateResult(
+                ok=False,
+                previous_sha=cur_short,
+                current_sha=cur_short,
+                error=(
+                    f"Signed rollback verification failed (SPLITCH_REQUIRE_SIGNED_UPDATES=1) "
+                    f"for {target_full[:12]}: {err_sig or 'missing or untrusted signature'}"
+                ),
+            )
 
     dashboard_changed = False
     rc_diff, diff_out, _ = _run(

@@ -61,20 +61,86 @@ MAX_JOBS_KEPT = 120
 
 
 def _resolve_node_media_url(node: NodeStatus) -> str:
-    """Resolve router-reachable URL for a node's media engine (via agent proxy for local engines)."""
+    """Resolve router-reachable URL for a node's media engine (always via agent proxy when agent_url exists)."""
     explicit = (node.media_url or "").strip().rstrip("/")
-    if explicit:
-        parsed_exp = urlparse(explicit)
-        if parsed_exp.hostname not in ("127.0.0.1", "localhost", "0.0.0.0", "::1"):
-            return explicit
     reported = (node.telemetry.media_url if node.telemetry else "") or explicit
     reported = reported.strip().rstrip("/")
     if not reported:
         return ""
-    parsed_rep = urlparse(reported)
-    if parsed_rep.hostname in ("127.0.0.1", "localhost", "0.0.0.0", "::1") and node.agent_url:
+    if (node.agent_url or "").strip():
         return f"{node.agent_url.rstrip('/')}/media/proxy"
     return reported
+
+
+def _default_port_for_scheme(scheme: str) -> int:
+    return 443 if scheme.lower() == "https" else 80
+
+
+def _validate_same_origin_media_download_url(raw_url: str, base_url: str) -> str:
+    """Ensure media output URL stays strictly same-origin with `base_url` and never hits metadata/non-proxy paths."""
+    import ipaddress
+    from urllib.parse import unquote
+
+    cleaned = (raw_url or "").strip()
+    if not cleaned:
+        raise ValueError("Empty media output URL")
+    parsed = urlparse(cleaned)
+    scheme = parsed.scheme.lower()
+    if scheme not in ("http", "https"):
+        raise ValueError(f"Unsupported media download URL scheme: {scheme!r}")
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host:
+        raise ValueError("Media download URL missing hostname")
+    meta_hosts = {
+        "169.254.169.254",
+        "169.254.170.2",
+        "169.254.169.253",
+        "fd00:ec2::254",
+        "metadata.google.internal",
+        "metadata.goog",
+    }
+    if host in meta_hosts:
+        raise ValueError(f"Blocked metadata media download host: {host!r}")
+    with contextlib.suppress(ValueError):
+        ip = ipaddress.ip_address(host)
+        if ip.is_link_local or str(ip).lower() in meta_hosts:
+            raise ValueError(f"Blocked link-local/metadata media download host: {host!r}")
+        if (
+            isinstance(ip, ipaddress.IPv6Address)
+            and ip.ipv4_mapped is not None
+            and (ip.ipv4_mapped.is_link_local or str(ip.ipv4_mapped) in meta_hosts)
+        ):
+            raise ValueError(f"Blocked link-local/metadata media download host: {host!r}")
+    p_base = urlparse(base_url.strip())
+    base_scheme = p_base.scheme.lower()
+    base_host = (p_base.hostname or "").strip().lower().rstrip(".")
+    base_port = p_base.port or _default_port_for_scheme(base_scheme)
+    url_port = parsed.port or _default_port_for_scheme(scheme)
+    if (scheme, host, url_port) != (base_scheme, base_host, base_port):
+        raise ValueError(
+            f"Refusing cross-origin media download URL '{cleaned}' (expected origin {base_scheme}://{base_host}:{base_port})"
+        )
+    base_path = (p_base.path or "").rstrip("/")
+    if base_path.endswith("/media/proxy"):
+        raw_url_path = parsed.path or ""
+        decoded_path = unquote(raw_url_path)
+        raw_lo = raw_url_path.lower()
+        if (
+            not raw_url_path.startswith(f"{base_path}/")
+            or not decoded_path.startswith(f"{base_path}/")
+            or ".." in raw_url_path.split("/")
+            or ".." in decoded_path.split("/")
+            or "\\" in raw_url_path
+            or "\\" in decoded_path
+            or "\x00" in raw_url_path
+            or "\x00" in decoded_path
+            or "%2f" in raw_lo
+            or "%5c" in raw_lo
+        ):
+            raise ValueError(
+                f"Refusing non-proxy media download path '{raw_url_path}' on agent origin"
+            )
+    return cleaned
 
 
 def _parse_size(raw: str, default_w: int = 1024, default_h: int = 1024) -> tuple[int, int]:
@@ -518,9 +584,23 @@ class MediaService:
             if isinstance(first, dict) and first.get("b64_json"):
                 raw = base64.b64decode(first["b64_json"])
             elif isinstance(first, dict) and first.get("url"):
-                dl = await client.get(str(first["url"]))
-                dl.raise_for_status()
-                raw = dl.content
+                safe_dl_url = _validate_same_origin_media_download_url(
+                    str(first["url"]), base_url
+                )
+                is_agent_proxy = urlparse(base_url.strip()).path.rstrip("/").endswith("/media/proxy")
+                dl_kwargs: dict[str, Any] = {
+                    "timeout": httpx.Timeout(120.0, connect=10.0),
+                    "follow_redirects": False,
+                    "verify": self.cluster.httpx_verify,
+                }
+                if is_agent_proxy:
+                    dl_kwargs["auth"] = self.cluster.agent_auth()
+                async with httpx.AsyncClient(**dl_kwargs) as dl_client:
+                    dl = await dl_client.get(safe_dl_url)
+                    dl.raise_for_status()
+                    if len(dl.content) > 128 * 1024 * 1024:
+                        raise RuntimeError("Downloaded media output exceeds 128 MiB limit")
+                    raw = dl.content
             else:
                 raise RuntimeError("Media backend response missing b64_json or url")
             ext, mime = _guess_ext_and_mime(raw, req.kind)
@@ -1231,6 +1311,14 @@ def build_media_router(cluster: ClusterState, data_dir: Path) -> tuple[APIRouter
     @router.get("/api/media/hf/files", response_model=list[MediaHfFile])
     async def list_hf_media_files(repo_id: str) -> list[MediaHfFile]:
         if not re.fullmatch(r"[A-Za-z0-9._\-]+/[A-Za-z0-9._\-]+", repo_id):
+            raise HTTPException(status_code=400, detail="Invalid Hugging Face repo_id")
+        owner_seg, repo_seg = repo_id.split("/", 1)
+        if (
+            ".." in owner_seg
+            or ".." in repo_seg
+            or owner_seg in (".", "..")
+            or repo_seg in (".", "..")
+        ):
             raise HTTPException(status_code=400, detail="Invalid Hugging Face repo_id")
         try:
             async with httpx.AsyncClient(timeout=12.0) as client:

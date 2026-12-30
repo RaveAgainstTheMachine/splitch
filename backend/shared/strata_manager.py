@@ -448,7 +448,9 @@ def resolve_strata_bin() -> Path | None:
 
 
 def strata_env(storage_root: str | Path | None = None) -> dict[str, str]:
-    env = os.environ.copy()
+    from backend.agent.tools import build_scrubbed_sandbox_env
+
+    env = build_scrubbed_sandbox_env()
     env["STRATA_DATA_DIR"] = str(managed_strata_dir())
     if storage_root:
         env["STRATA_MODELS_DIR"] = str(Path(storage_root) / "strata")
@@ -501,6 +503,23 @@ def _find_extracted_entry(unpack_dir: Path) -> Path | None:
     return None
 
 
+_SAFE_STRATA_VERSION_RE = re.compile(
+    r"^(?:latest|v?\d+\.\d+\.\d+(?:[-+][A-Za-z0-9._-]+)?)$"
+)
+_SAFE_MANIFEST_TOKEN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$")
+_STRATA_PATH_FORBIDDEN_CHARS = frozenset("&|<>^%!\r\n\x00\"'")
+
+
+def validate_strata_version(version: str | None) -> str:
+    """Validate requested Strata release version against strict SemVer or 'latest'."""
+    cleaned = (version or "latest").strip() or "latest"
+    if ".." in cleaned or "/" in cleaned or "\\" in cleaned:
+        raise ValueError(f"Invalid Strata version: {version!r}")
+    if not _SAFE_STRATA_VERSION_RE.fullmatch(cleaned):
+        raise ValueError(f"Invalid Strata version (expected 'latest' or SemVer): {version!r}")
+    return cleaned
+
+
 def install_or_update_strata(
     *,
     version: str = "latest",
@@ -520,10 +539,19 @@ def install_or_update_strata(
             error=f"Strata does not ship binaries for {platform.system()}/{platform.machine()} (requires Linux x86_64/arm64, Apple Silicon macOS, or Windows x64).",
         )
 
+    try:
+        clean_version = validate_strata_version(version)
+    except ValueError as exc:
+        return EngineActionResult(
+            ok=False,
+            engine="strata",
+            error=str(exc),
+        )
+
     base_url = (
         f"{STRATA_RELEASES_BASE}/latest/download"
-        if not version or version == "latest"
-        else f"{STRATA_RELEASES_BASE}/download/{version if version.startswith('v') else 'v' + version}"
+        if clean_version == "latest"
+        else f"{STRATA_RELEASES_BASE}/download/{clean_version if clean_version.startswith('v') else 'v' + clean_version}"
     )
     manifest_url = f"{base_url}/install-manifest.txt"
     prev_meta = read_strata_engine_meta()
@@ -554,9 +582,44 @@ def install_or_update_strata(
             error=f"Platform '{plat_key}' missing from Strata install-manifest.txt",
         )
 
-    target_ver = str(entry["version"])
-    archive_name = str(entry["archive"])
-    expected_sha = str(entry["sha256"])
+    target_ver = str(entry["version"]).strip()
+    archive_name = str(entry["archive"]).strip()
+    expected_sha = str(entry["sha256"]).strip()
+    if (
+        not target_ver
+        or ".." in target_ver
+        or "/" in target_ver
+        or "\\" in target_ver
+        or not _SAFE_MANIFEST_TOKEN_RE.fullmatch(target_ver)
+    ):
+        return EngineActionResult(
+            ok=False,
+            engine="strata",
+            previous_tag=prev_ver,
+            error=f"Invalid Strata manifest version entry: {target_ver!r}",
+        )
+    if (
+        not archive_name
+        or ".." in archive_name
+        or "/" in archive_name
+        or "\\" in archive_name
+        or not _SAFE_MANIFEST_TOKEN_RE.fullmatch(archive_name)
+    ):
+        return EngineActionResult(
+            ok=False,
+            engine="strata",
+            previous_tag=prev_ver,
+            error=f"Invalid Strata manifest archive entry: {archive_name!r}",
+        )
+    term_root = (managed_strata_dir() / "terminal").resolve()
+    dest_check = (term_root / target_ver).resolve()
+    if not dest_check.is_relative_to(term_root):
+        return EngineActionResult(
+            ok=False,
+            engine="strata",
+            previous_tag=prev_ver,
+            error=f"Strata manifest version escapes terminal directory: {target_ver!r}",
+        )
     archive_url = f"{base_url}/{archive_name}"
     existing_bin = resolve_strata_bin()
     resolved_bin_dir = bin_dir or (
@@ -876,12 +939,18 @@ def _validate_strata_args(
     if context and not _SAFE_CONTEXT_RE.fullmatch(context):
         raise ValueError(f"Invalid Strata context length: {context!r}")
     if model_path:
+        if any(ch in model_path for ch in _STRATA_PATH_FORBIDDEN_CHARS):
+            raise ValueError(f"model_path contains forbidden shell characters: {model_path!r}")
         if storage_root is None:
             raise ValueError("storage_root required when specifying model_path")
         root_res = storage_root.resolve()
         cand = Path(model_path).expanduser().resolve()
         if not cand.is_relative_to(root_res):
             raise ValueError(f"model_path must reside inside storage root ({root_res})")
+        if any(ch in str(cand) for ch in _STRATA_PATH_FORBIDDEN_CHARS):
+            raise ValueError(f"Resolved model_path contains forbidden shell characters: {cand!r}")
+        if not cand.is_file():
+            raise ValueError(f"model_path does not exist or is not a file: {cand}")
         return cand
     return None
 

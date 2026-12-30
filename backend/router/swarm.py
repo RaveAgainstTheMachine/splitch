@@ -16,7 +16,11 @@ from typing import Any
 
 import httpx
 
-from backend.router.chat_context import compute_static_prefix_hash, is_turn_tainted
+from backend.router.chat_context import (
+    compute_static_prefix_hash,
+    is_tainting_tool,
+    is_turn_tainted,
+)
 from backend.router.chat_store import (
     APPROVAL_REQUIRED_TOOLS,
     WORKSPACE_TOOLS_SCHEMA,
@@ -111,6 +115,10 @@ _SSE_TO_WS_EVENT: dict[str, str] = {
 }
 
 
+MAX_WORKERS_PER_RUN = 16
+MAX_WORKER_WAKE_TURNS = 12
+
+
 class SwarmManager:
     """Manages async Swarm worker execution, concurrency limits, approvals, and SSE events."""
 
@@ -137,6 +145,8 @@ class SwarmManager:
         self._worker_inboxes: dict[str, asyncio.Queue[str | None]] = {}
         self._ready_events: dict[str, asyncio.Event] = {}
         self._keep_alive_flags: dict[str, bool] = {}
+        self._worker_tainted: dict[str, bool] = {}
+        self._run_finished: set[str] = set()
         self._run_convs: dict[str, ConversationSummary] = {}
         self._run_mcps: dict[str, tuple[dict[str, McpServerConfig], list[dict[str, Any]]]] = {}
         self._node_sems: dict[str, asyncio.Semaphore] = {}
@@ -161,18 +171,12 @@ class SwarmManager:
         return norm
 
     def _resolve_exec_node(self, agent: SwarmAgentRecord, conv: ConversationSummary) -> Any:
-        pref_id = agent.node_id or conv.exec_node
-        exec_node = self.cluster.nodes.get(pref_id) if pref_id else None
-        if exec_node is None or not exec_node.online:
-            exec_node = next(
-                (
-                    n
-                    for n in self.cluster.nodes.values()
-                    if n.online and n.telemetry and n.telemetry.tools_enabled
-                ),
-                next((n for n in self.cluster.nodes.values() if n.online), None),
-            )
-        return exec_node
+        from backend.router.chat_mcp import resolve_exec_node
+
+        bound_id = (conv.exec_node or "").strip()
+        if bound_id:
+            return resolve_exec_node(self.cluster, bound_id)
+        return resolve_exec_node(self.cluster, (agent.node_id or "").strip())
 
     async def acquire_file_lock(
         self, run_id: str, agent_id: str, raw_path: str
@@ -330,6 +334,7 @@ class SwarmManager:
         if tasks:
             with contextlib.suppress(TimeoutError, Exception):
                 await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=2.0)
+        self._run_finished.add(run_id)
         await asyncio.to_thread(self.store.update_swarm_run_status, run_id, status)
         agents = await asyncio.to_thread(self.store.list_swarm_agents, run_id)
         self._emit(
@@ -337,6 +342,9 @@ class SwarmManager:
             "swarm_run_done",
             {"run_id": run_id, "status": status, "agents": [a.model_dump() for a in agents]},
         )
+        self._file_locks.pop(run_id, None)
+        self._run_convs.pop(run_id, None)
+        self._run_mcps.pop(run_id, None)
 
     async def spawn_worker(
         self,
@@ -353,7 +361,17 @@ class SwarmManager:
         keep_alive: bool = False,
         mcp_map: dict[str, McpServerConfig] | None = None,
         mcp_tools: list[dict[str, Any]] | None = None,
+        parent_tainted: bool = False,
     ) -> SwarmAgentRecord:
+        existing_agents = self._run_agents.get(run_id, [])
+        if len(existing_agents) >= MAX_WORKERS_PER_RUN:
+            raise ValueError(
+                f"Swarm worker limit reached for run '{run_id}' (max {MAX_WORKERS_PER_RUN})"
+            )
+        eff_readonly = True if conv.agent_mode == "plan" else bool(readonly)
+        eff_workspace_mode: WorkspaceMode = (
+            "shared" if eff_readonly else workspace_mode
+        )
         max_rounds = max(1, min(16, int(self.cluster.config.router.max_agent_steps)))
         self._run_convs[run_id] = conv
         self._run_mcps[run_id] = (mcp_map or {}, mcp_tools or [])
@@ -365,8 +383,8 @@ class SwarmManager:
             task=task.strip(),
             model=(model or "auto").strip() or "auto",
             node_id=(node_id or "").strip(),
-            readonly=bool(readonly),
-            workspace_mode=workspace_mode,
+            readonly=eff_readonly,
+            workspace_mode=eff_workspace_mode,
             depends_on=depends_on,
             max_rounds=max_rounds,
         )
@@ -374,6 +392,7 @@ class SwarmManager:
         self._ready_events[agent.id] = asyncio.Event()
         self._worker_inboxes[agent.id] = asyncio.Queue()
         self._keep_alive_flags[agent.id] = bool(keep_alive)
+        self._worker_tainted[agent.id] = bool(parent_tainted)
         self._emit(run_id, "swarm_agent_update", agent.model_dump())
 
         t = asyncio.create_task(
@@ -499,6 +518,8 @@ class SwarmManager:
                 if peer.id == author_id or peer.status != "waiting":
                     continue
                 if wake_all or peer.id.lower() in norm_mentions or peer.role.lower() in norm_mentions:
+                    if self._worker_tainted.get(author_id, False):
+                        self._worker_tainted[peer.id] = True
                     await self.steer_agent(
                         peer.id,
                         f"[Board {post.kind} from @{author_role}]: {post.content}",
@@ -509,6 +530,8 @@ class SwarmManager:
         rec = await asyncio.to_thread(self.store.get_swarm_agent, agent_id)
         if rec is None:
             return None
+        if rec.run_id in self._run_finished or rec.status == "cancelled":
+            return rec
         ev = self._ready_events.get(agent_id)
         if ev is not None:
             ev.clear()
@@ -597,15 +620,22 @@ class SwarmManager:
             )
             return True, json.dumps({"ok": True, "released": released}), {}
         if t_name == "web_search":
+            if not conv.web_search_enabled:
+                return False, "Web search is disabled for this conversation.", {}
             ok, out = await execute_web_search(
                 str(parsed_args.get("query", "")),
                 int(parsed_args.get("max_results") or 6),
             )
             return ok, out, {}
         if t_name == "web_fetch":
+            if not conv.web_search_enabled:
+                return False, "Web search/fetch is disabled for this conversation.", {}
             ok, out = await execute_web_fetch(str(parsed_args.get("url", "")))
             return ok, out, {}
         target_subpath = agent.worktree_subpath or conv.workspace_subpath
+
+        if not conv.tools_enabled:
+            return False, "Workspace tools are disabled for this conversation.", {}
 
         if agent.workspace_mode == "shared" and t_name in ("write_file", "edit_file"):
             lock_path = str(parsed_args.get("path") or "").strip()
@@ -621,21 +651,39 @@ class SwarmManager:
                 )
 
         if t_name.startswith("mcp__"):
+            if agent.readonly or conv.agent_mode == "plan":
+                return False, f"MCP tool '{t_name}' is blocked for read-only worker '{agent.role}'.", {}
             parts = t_name.split("__", 2)
             srv_id = parts[1] if len(parts) == 3 else ""
             real_tool = parts[2] if len(parts) == 3 else t_name
             srv_cfg = mcp_map.get(srv_id)
             if not srv_cfg:
                 return False, f"MCP server '{srv_id}' not enabled for this chat.", {}
+            exec_node = self._resolve_exec_node(agent, conv)
+            if srv_cfg.transport == "stdio" and (
+                exec_node is None or not exec_node.online
+            ):
+                bound_lbl = (conv.exec_node or agent.node_id or "auto").strip()
+                return (
+                    False,
+                    f"Execution node '{bound_lbl}' is offline; refusing router-local MCP execution.",
+                    {},
+                )
             out = await self._call_mcp_tool(
-                srv_cfg, real_tool, parsed_args, target_subpath, vault=self.cluster.vault
+                srv_cfg,
+                real_tool,
+                parsed_args,
+                target_subpath,
+                vault=self.cluster.vault,
+                exec_node=exec_node,
+                cluster=self.cluster,
             )
             return (not out.startswith("MCP error:")), out, {}
 
         exec_node = self._resolve_exec_node(agent, conv)
         if not exec_node or not exec_node.online:
-            pref_id = agent.node_id or conv.exec_node
-            return False, f"Execution node '{pref_id or 'auto'}' is offline.", {}
+            pref_id = (conv.exec_node or agent.node_id or "auto").strip()
+            return False, f"Execution node '{pref_id}' is offline.", {}
 
         try:
             approval_nonce = secrets.token_hex(8)
@@ -708,20 +756,26 @@ class SwarmManager:
     ) -> None:
         run_id = agent.run_id
         try:
-            if agent.workspace_mode == "worktree" and not agent.worktree_subpath:
-                exec_node = self._resolve_exec_node(agent, conv)
-                if not exec_node or not exec_node.online:
-                    raise RuntimeError("No online execution node available to create git worktree")
-                wt_resp = await self.cluster.proxy_client.post(
-                    f"{exec_node.agent_url}/workspace/worktree/create",
-                    json={
-                        "subpath": conv.workspace_subpath,
-                        "agent_id": agent.id,
-                        "run_id": run_id,
-                    },
-                    auth=self.cluster.agent_auth(),
-                    timeout=15.0,
-                )
+            if (
+                agent.workspace_mode == "worktree"
+                and not agent.worktree_subpath
+                and not agent.readonly
+                and conv.agent_mode != "plan"
+            ):
+                async with self._get_semaphore():
+                    exec_node = self._resolve_exec_node(agent, conv)
+                    if not exec_node or not exec_node.online:
+                        raise RuntimeError("No online execution node available to create git worktree")
+                    wt_resp = await self.cluster.proxy_client.post(
+                        f"{exec_node.agent_url}/workspace/worktree/create",
+                        json={
+                            "subpath": conv.workspace_subpath,
+                            "agent_id": agent.id,
+                            "run_id": run_id,
+                        },
+                        auth=self.cluster.agent_auth(),
+                        timeout=15.0,
+                    )
                 if wt_resp.status_code >= 400:
                     raise RuntimeError(f"Worktree creation failed HTTP {wt_resp.status_code}: {wt_resp.text[:200]}")
                 wt_body = wt_resp.json()
@@ -808,6 +862,8 @@ class SwarmManager:
                             )
                     posts = await asyncio.to_thread(self.store.list_swarm_posts, run_id)
                     dep_ids = {p.id for p in dep_peers}
+                    if any(self._worker_tainted.get(did, False) for did in dep_ids):
+                        self._worker_tainted[agent.id] = True
                     handoffs = [
                         f"[Handoff from @{p.author_role} ({p.kind})]: {p.content}"
                         for p in posts
@@ -834,6 +890,7 @@ class SwarmManager:
                     {"role": "user", "content": initial_task},
                 ]
 
+            wake_turns = 0
             while True:
                 completed_cleanly, final_text, tps = await self._run_single_turn(
                     agent=agent,
@@ -853,7 +910,7 @@ class SwarmManager:
                     )
                     return
 
-                if not self._keep_alive_flags.get(agent.id, False):
+                if not self._keep_alive_flags.get(agent.id, False) or wake_turns >= MAX_WORKER_WAKE_TURNS:
                     await self._update_and_emit(
                         agent.id,
                         run_id,
@@ -864,6 +921,8 @@ class SwarmManager:
                         tokens_per_sec=tps,
                     )
                     return
+
+                wake_turns += 1
 
                 await self._update_and_emit(
                     agent.id,
@@ -1154,17 +1213,7 @@ class SwarmManager:
 
                     swarm_target_sandbox: str | None = None
                     if not is_external_mcp and t_name == "run_command":
-                        _exec_nid = agent.node_id or conv.exec_node
-                        _pnode = self.cluster.nodes.get(_exec_nid) if _exec_nid else None
-                        if _pnode is None or not _pnode.online:
-                            _pnode = next(
-                                (
-                                    n
-                                    for n in self.cluster.nodes.values()
-                                    if n.online and n.telemetry and n.telemetry.tools_enabled
-                                ),
-                                next((n for n in self.cluster.nodes.values() if n.online), None),
-                            )
+                        _pnode = self._resolve_exec_node(agent, conv)
                         swarm_target_sandbox = (
                             (_pnode.telemetry.cmd_sandbox or "unknown")
                             if (_pnode is not None and _pnode.telemetry)
@@ -1172,7 +1221,12 @@ class SwarmManager:
                         )
 
                     # Swarm worker prompts (`agent.task`) are LLM-authored, never human-typed URLs.
-                    swarm_tainted = is_turn_tainted(openai_msgs)
+                    swarm_tainted = (
+                        self._worker_tainted.get(agent.id, False)
+                        or is_turn_tainted(openai_msgs)
+                    )
+                    if is_tainting_tool(t_name):
+                        self._worker_tainted[agent.id] = True
                     approved = True
                     if not (agent.readonly and t_name in APPROVAL_REQUIRED_TOOLS) and self._requires_tool_approval(
                         t_name,

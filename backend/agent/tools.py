@@ -265,6 +265,8 @@ _READ_FILE_SCAN_BYTES = 4 * 1024 * 1024
 
 
 def _is_protected_git_path(target: Path, ws_root: Path) -> bool:
+    if any(p.lower() == ".git" for p in target.resolve().parts):
+        return True
     try:
         rel_parts = target.resolve().relative_to(ws_root.resolve()).parts
     except ValueError:
@@ -280,11 +282,8 @@ def _is_sensitive_read_path(target: Path, ws_root: Path) -> bool:
         return True
     if name.endswith(_SENSITIVE_READ_SUFFIXES):
         return True
-    try:
-        rel_parts = [p.lower() for p in target.resolve().relative_to(ws_root.resolve()).parts]
-    except ValueError:
-        return False
-    return ".aws" in rel_parts and "credentials" in rel_parts
+    resolved_parts = [p.lower() for p in target.resolve().parts]
+    return ".aws" in resolved_parts and "credentials" in resolved_parts
 
 
 def _leading_indent(line: str) -> str:
@@ -1027,12 +1026,14 @@ def build_sandboxed_command(
                 f"(deny file-read* {' '.join(deny_read_clauses)})\n" if deny_read_clauses else ""
             )
             net_rule = "" if allow_net else "(deny network-outbound)\n"
+            git_esc = _seatbelt_escape(str((ws_res / ".git").resolve()))
             profile = (
                 "(version 1)\n"
                 "(allow default)\n"
                 "(deny file-write*)\n"
                 f'(allow file-write* (subpath "{ws_esc}") '
                 '(subpath "/tmp") (subpath "/private/tmp") (literal "/dev/null"))\n'
+                f'(deny file-write* (subpath "{git_esc}"))\n'
                 f"{deny_read_rule}"
                 f"{net_rule}"
             )
