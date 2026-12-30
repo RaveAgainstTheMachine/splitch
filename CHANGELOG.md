@@ -3,6 +3,13 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.87.0] - 2026-12-29
+
+### Heterogeneous Cluster Chaos & Recovery Verification Suite
+- **CHAOS-1 — Automated Multi-Node Chaos, Admission Control & Recovery Suite (`tests/test_cluster_recovery.py`):**
+  - Added 6 spec-first integration tests (zero internal mocks) running real `backend.router.app:app`, `ClusterState`, `resolve_route`, `forward_inference`, and `handle_anthropic_messages` against two live heterogeneous loopback nodes (`gpu-rig` Linux NVIDIA 24 GB + `mac-mini` Apple Silicon 16 GB unified).
+  - Empirically verifies concurrent multi-node OpenAI/Anthropic SSE streaming with zero leaked `GpuSlotLease`s, VRAM double-booking prevention (`gpu-rig_vram_low` spillover while leases are active), mid-load Gaming-Mode & telemetry auto-yield (`non_llm_vram_mb`), pre-first-chunk HTTP `503` and socket-refusal failover, `health_offline_threshold=3` / `health_online_threshold=2` hysteresis, circuit breaker tripping & reset, fast fail on total cluster outage, and full residency recovery.
+
 ## [0.86.0] - 2026-12-29
 
 ### Cross-Engine API Protocol Conformance Suite & Streaming Reliability Fixes
