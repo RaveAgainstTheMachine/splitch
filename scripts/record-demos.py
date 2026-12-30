@@ -44,6 +44,7 @@ _PRIVATE_IP_RE = re.compile(
     r"|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})\b"
 )
 _USER_PATH_RE = re.compile(r"/(?:Users|home)/[A-Za-z0-9._-]+")
+_WIN_USER_PATH_RE = re.compile(r"[A-Za-z]:\\\\?Users\\\\?[A-Za-z0-9._-]+", re.IGNORECASE)
 _VOLUME_PATH_RE = re.compile(r"/Volumes/[A-Za-z0-9._-]+")
 _UNCEN_NAME_RE = re.compile(r"(?i)(?:huihui-)?([A-Za-z0-9._-]+?)-?(?:abliterated|uncensored)-?")
 
@@ -96,6 +97,7 @@ class PrivacyScrubber:
     def scrub_text(self, text: str) -> str:
         out = _PRIVATE_IP_RE.sub(self._map_ip, text)
         out = _USER_PATH_RE.sub("/home/demo", out)
+        out = _WIN_USER_PATH_RE.sub(r"C:\\Users\\demo", out)
         out = _VOLUME_PATH_RE.sub("/Volumes/Models", out)
         return out
 
