@@ -422,19 +422,22 @@ def test_write_mlx_shim_resolves_existing_mlx_server(tmp_path: Path) -> None:
 
     assert shim == bin_dir / "splitch-mlx-server"
     assert shim.is_file()
-    assert shim.stat().st_mode & stat.S_IXUSR
+    if sys.platform != "win32":
+        assert shim.stat().st_mode & stat.S_IXUSR
 
     content = shim.read_text(encoding="utf-8")
     assert f'exec "{venv_py}" "{expected_server}" "$@"' in content
 
-    syntax = subprocess.run(
-        ["sh", "-n", str(shim)],
-        capture_output=True,
-        text=True,
-        timeout=10,
-        check=False,
-    )
-    assert syntax.returncode == 0, f"Generated MLX shim failed sh -n: {syntax.stderr}"
+    sh_bin = shutil.which("sh")
+    if sh_bin:
+        syntax = subprocess.run(
+            [sh_bin, "-n", str(shim)],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        assert syntax.returncode == 0, f"Generated MLX shim failed sh -n: {syntax.stderr}"
 
 
 # ---------------------------------------------------------------------------
