@@ -24,7 +24,7 @@ Splitch exposes standard inference endpoints on `:8080` so any OpenAI-compatible
 | **Python / Node SDKs** (`openai`, `anthropic`) | Libraries | Chat, Responses, Messages, Embeddings, Images | `/v1/*` | Snippets below |
 | **LangChain / LlamaIndex / CrewAI** | Frameworks | OpenAI Chat + Embeddings | `/v1/chat/completions`, `/v1/embeddings` | Snippets below |
 
-> **Auth note:** If `SPLITCH_API_KEY` is unset, pass any placeholder string (e.g., `splitch-local`) for clients that require a non-empty API key. If `SPLITCH_API_KEY` is set, pass it via `Authorization: Bearer <key>` or `X-API-Key: <key>` (both are accepted on all `/v1/*` and `/infill` routes).
+> **Auth & HTTPS note:** Splitch auto-generates a strong API key (`sp_...`) and serves native Cluster-CA HTTPS on first boot. Retrieve your key from **Settings → Security & System** or `splitch secret show-key` (or `<data_dir>/router_api_key.key`), and pass it via `Authorization: Bearer <key>` or `X-API-Key: <key>` on all `/v1/*` and `/infill` routes. Only if you explicitly disable auth in a local dev override may a placeholder key like `splitch-local` be used.
 
 > **Context window note for agentic CLIs:** Hermes, Claude Code, Codex, OpenCode, and Cline send large tool schemas and multi-turn diffs. Launch `llama-server` with at least `-c 32768` (ideally `-c 65536`) so tool loops do not truncate.
 

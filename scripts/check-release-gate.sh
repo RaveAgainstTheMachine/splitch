@@ -71,8 +71,15 @@ $CHANGED
 EOF
 
 if [ -z "$SENSITIVE_HITS" ]; then
-  echo "[release-gate] ✓ No security-sensitive paths modified since ${BASE_REF}."
-  exit 0
+  TIP_SHA="$(git rev-parse HEAD)"
+  TIP_REVIEW="$(git log -n 1 --format=%B "$TIP_SHA" | grep -E '^[[:space:]]*Reviewed-By:[[:space:]]+.+' || true)"
+  if [ -n "$TIP_REVIEW" ]; then
+    echo "[release-gate] ✓ No security-sensitive paths modified since ${BASE_REF}, and release approval recorded:"
+    printf '%s\n' "$TIP_REVIEW" | sed 's/^/    /'
+    exit 0
+  fi
+  echo "[release-gate] BLOCKED: Hold-on-dev policy requires explicit release approval ('Reviewed-By:' trailer on tip ${TIP_SHA}) before merging to '${BASE_REF}'." >&2
+  exit 1
 fi
 
 # Find the most recent commit touching any sensitive path in base..HEAD

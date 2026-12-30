@@ -3,6 +3,16 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.85.0] - 2026-12-29
+
+### Docs & Visual Parity, Hold-on-`dev` Policy & Zero-Duplicate CI
+- **CI-1 — Eliminate Duplicate `main` CI Runs & Enforce Hold-on-`dev` Policy (`.github/workflows/ci.yml`, `AGENTS.md`, `scripts/check-release-gate.sh`):**
+  - Scoped `push` CI triggers in `.github/workflows/ci.yml` to `dev` only (with `paths-ignore` for docs-only commits and `workflow_dispatch`), keeping `pull_request` on `main` so FF-merging an already-green `dev` commit to `main` never re-runs all 8 jobs twice.
+  - Updated `AGENTS.md` and `scripts/check-release-gate.sh` to require an explicit `Reviewed-By:` trailer on tip for **all** merges to `main` (eliminating unprompted pre-`1.0` auto-merges).
+- **DOC-1 — Reconcile Hardware Claims, Auth Guidance, Maturity Scope & Screenshots (`README.md`, `docs/wiki/Home.md`, `docs/wiki/Clients-and-Integrations.md`, `docs/wiki/Support-Matrix.md`, `scripts/capture-screenshots.py`, `docs/assets/screenshots/*`):**
+  - Aligned `README.md` and `docs/wiki/Home.md` hardware claims with `docs/wiki/Support-Matrix.md`, fixed `Home.md` benchmark version drift (`v0.38.0` → `v0.63.0`), updated `Clients-and-Integrations.md` for auto-generated `sp_*` API keys + Cluster-CA HTTPS, updated `README.md` security bullets for `v0.84.0` (`sha256$`/`scrypt$`, `/engine/proxy/*`, WS tickets), and reconciled Core vs Beta/Experimental maturity labels.
+  - Replaced hardcoded `v0.53.0` in `scripts/capture-screenshots.py` with dynamic `backend.version.__version__` and refreshed all 11 dashboard screenshots to `v0.85.0`.
+
 ## [0.84.0] - 2026-12-29
 
 ### Security & Release-Gate Hardening (All 6 `v0.83.6` Audit Findings)

@@ -32,10 +32,11 @@ Status legend:
 | **Multi-Node Routing & Gaming-Mode Auto-Yield** | Core | Hysteresis, circuit breaker, empirical VRAM/load scoring, failover. |
 | **Native HTTPS & Key Management** | Core | Self-signed SAN ECDSA cert by default, key/cert rotation API & UI. |
 | **Standalone → Worker Switch (`splitch join`)** | Beta | Fail-fast registration, Ed25519 key pinning, safe DB archival. |
-| **Tiered KV-Prefix Paging** (`/api/kv/nodes/*`) | Beta | Supported for `llama-server` slot 0 (`--slot-save-path`). |
+| **Tiered KV-Prefix Paging, KV-Aware Routing & Migration** (`/api/kv/*`) | Core / Beta | Slot-0 save/restore (`--slot-save-path`), shared `pfx_*` snapshots, and cross-node failover migration. |
 | **Universal Engine Backend Switcher** | Core | Auto-detects hardware-vs-installed backend mismatches (`cpu` on `vulkan`/`cuda`/`rocm`/`metal`), auto-upgrades via `doctor --fix` / `update`, and provides 1-click UI switching (`POST /api/system/engine/install`). |
 | **Harness Resilience (Edit, Undo Turn, Walkthroughs)** | Core | Multi-pass `edit_file`, tool-arg JSON repair, parallel read fan-out, rolling output decay, non-destructive Git checkpoints + 1-click Undo Turn, and post-task Walkthroughs. |
 | **Agent Chat IDE, Artifacts & Memory** | Beta | SQLite WAL + FTS5 hybrid memory, workspace sandboxing (`bwrap` / Seatbelt / Win32 AppContainer), taint tracking. |
 | **Scheduled & Repeating Tasks** (`/api/schedules/*`) | Beta | Zero-dependency `once` / `interval` / 5-field `cron` runner (`ZoneInfo`), Gaming-Mode & idle-GPU deferral, fail-closed `read_only` execution into clickable Agent Chat transcripts. |
 | **Media Studio (`sd.cpp` / ComfyUI / Jeveration)** | Beta | Optional sidecar runtime management. |
+| **Markdown Knowledge Vault, Vision Relay & HITL Capture** | Experimental (Opt-In) | Strictly opt-in (`SPLITCH_VAULT_PATH`, explicit capture consent, tainted context injection). |
 | **Multi-Agent Swarm** | Experimental | Startup recovery, stale lock eviction, and fault-injection tests added in `v0.59.0`; labeled Experimental in UI. |

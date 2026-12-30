@@ -2,9 +2,15 @@ name: Splitch CI
 
 on:
   push:
-    branches: ["main", "dev"]
+    branches: ["dev"]
+    paths-ignore:
+      - "README.md"
+      - "CHANGELOG.md"
+      - "AGENTS.md"
+      - "docs/**"
   pull_request:
     branches: ["main"]
+  workflow_dispatch:
 
 permissions:
   contents: read

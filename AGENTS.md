@@ -1,6 +1,6 @@
 # AGENTS.md — Splitch Engineering & Agent Harness Guide
 
-This repository contains **Splitch** (`v0.84.0`), a multi-node local AI orchestrator, OpenAI/Anthropic-compatible gateway, 3-column Agent Chat IDE, and Media Studio.
+This repository contains **Splitch** (`v0.85.0`), a multi-node local AI orchestrator, OpenAI/Anthropic-compatible gateway, 3-column Agent Chat IDE, and Media Studio.
 
 ## 1. Mandatory Pre-Flight Harness
 
@@ -12,9 +12,7 @@ Before committing, opening a PR, or deploying code changes, run the workspace pr
 
 **Docs-Only Fast Path:** Commits that modify **only** documentation (`README.md`, `AGENTS.md`, `CHANGELOG.md`, `docs/wiki/*.md`) or static assets (`docs/assets/screenshots/*`) may skip `./scripts/bump-version.sh`, full `./scripts/preflight.sh`, and new release tags. Only ensure zero private data leaks and valid internal links before committing and pushing.
 
-**`dev`-First CI Gate:** Always push release/feature commits to `dev` first and wait for all 4 GitHub Actions runners (`Linux`, `Headless Chromium`, `macos-latest`, `windows-latest`) to pass green (`gh run watch`) **before** fast-forward merging to `main`, tagging `vX.Y.Z`, or deploying to cluster nodes.
-
-**Autonomous Release Pipeline (Pre-`1.0`, Non-Sensitive Paths Only):** While pre-`1.0` (`v0.x.y`) for fast iteration, execute the full release lifecycle without stopping to ask for confirmation **only when `./scripts/check-release-gate.sh main` passes**: once `./scripts/preflight.sh` passes, auto-commit and push to `origin dev` + `github dev`, watch CI to green, run `./scripts/check-release-gate.sh main`, then auto-FF-merge `dev` → `main`, tag `v0.X.Y`, push `main` + tag to both remotes, switch back to `dev`, and sync docs + Obsidian vault. **Human / Cross-Family Stop:** Changes to auth, approvals, sandbox, updater, installer, secrets, vault, workspace ACLs, or outbound data **wait on `dev`** for human or cross-family review (`Reviewed-By:` trailer) — no auto-merge. Starting at `v1.0.0`, stop auto-merging to `main` altogether.
+**`dev`-First CI Gate & Hold-on-`dev` Policy:** Always push feature/fix commits to `dev` first and wait for all GitHub Actions runners (`Linux`, `Headless Chromium`, `macos-latest`, `windows-latest`) to pass green (`gh run watch --exit-status`). **Never auto-FF-merge `dev` → `main`:** keep work on `dev` by default (test locally from `dev`) and only FF-merge `dev` → `main` + tag `vX.Y.Z` when the user explicitly approves a release (`Reviewed-By:` trailer enforced by `./scripts/check-release-gate.sh main`). Because `ci.yml` triggers push CI on `dev` (not `main`), FF-merging an already-green `dev` commit to `main` avoids duplicate CI runs.
 
 `scripts/preflight.sh` enforces:
 1. **Public-Repo Zero-Leak & Strict SemVer 2.0.0 Gate:** Scans all tracked files (`git ls-files`) for personal LAN IPs, private usernames, local mount paths, and secret tokens, asserts strict SemVer parity across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json`, and **enforces SemVer progression** against the latest `vX.Y.Z` git tag (`feat:` → `MINOR` bump, `fix:`/code changes → `PATCH` bump). Use `./scripts/bump-version.sh patch|minor|major` to bump all manifests atomically.

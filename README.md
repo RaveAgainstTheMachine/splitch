@@ -3,7 +3,8 @@
 </h1>
 
 <p align="center">
-  Splitch routes local AI requests across your home machines (NVIDIA, AMD, Apple Silicon, CPU) with automatic GPU yielding when you launch a game and KV-cache save/restore for long chats.<br />
+  <strong>An intelligent control plane for your local AI infrastructure.</strong><br />
+  Splitch routes local AI requests across your home machines (hand-tested on Linux NVIDIA, macOS Apple Silicon, and Windows 11 Intel iGPU; Windows CUDA &amp; Linux ROCm in preview) with automatic GPU yielding when you launch a game and KV-cache save/restore for long chats.<br />
   Unlike <code>llama-swap</code>, LiteLLM, GPUStack, LocalAI, or Ollama, it monitors live GPU usage to step out of the way for 3D apps and moves new requests to a standby node automatically.
 </p>
 
@@ -41,8 +42,8 @@ Full OS × GPU × Engine compatibility table: [Support Matrix](docs/wiki/Support
 
 | Maturity | Capabilities |
 | :--- | :--- |
-| **Core** | OpenAI & Anthropic APIs, Gaming-Mode GPU auto-yield & failover, auto-aliases with recency + non-abliterated tie-breaking, concurrent `llama-server` + Apple Silicon `mlx-lm` sidecar, universal engine backend mismatch detection & 1-click switcher, HF Xet/HTTP downloads, Router-as-Cluster-CA HTTPS, sandboxed Agent Chat tools with Harness Resilience (multi-pass `edit_file`, JSON arg repair, parallel read fan-out, ephemeral Git Undo Turn, Walkthroughs), AES-GCM secret vault, Windows 11 full Linux parity (Win32 PDH live GPU telemetry, managed engine runtime config, Job Objects, NTFS secret ACLs) |
-| **Beta / Experimental** | Scheduled & Repeating Tasks (`once` / `interval` / 5-field `cron`, read-only default), Multi-node Swarm orchestration, Strata Sparse MoE sidecar, Media Studio (`sd-server` / ComfyUI / Jeveration), MCP/Skills auto-discovery, cross-OS tray icon & live accent sync |
+| **Core** | OpenAI & Anthropic APIs, Gaming-Mode GPU auto-yield & failover, KV-aware routing & cross-node KV migration, auto-aliases with recency + non-abliterated tie-breaking, concurrent `llama-server` + Apple Silicon `mlx-lm` sidecar, universal engine backend mismatch detection & 1-click switcher, HF Xet/HTTP downloads, Router-as-Cluster-CA HTTPS + loopback-only signed `/engine/proxy/*`, sandboxed Agent Chat tools with Harness Resilience, AES-GCM secret vault, Windows 11 parity (Win32 PDH live GPU telemetry, managed engine runtime config, Job Objects, NTFS secret ACLs) |
+| **Beta / Experimental (Opt-In)** | Scheduled & Repeating Tasks (`once` / `interval` / 5-field `cron`, read-only default), Markdown Knowledge Vault, Automatic Vision Relay, HITL Visual Capture/Annotation, Multi-node Swarm orchestration, Strata Sparse MoE sidecar, Media Studio (`sd-server` / ComfyUI / Jeveration), MCP/Skills auto-discovery, cross-OS tray icon & live accent sync |
 
 ---
 
@@ -105,11 +106,11 @@ No preinstalled Git, Python, Node.js, VC++ Redistributable, or inference engine 
 
 ```bash
 # macOS & Linux (pinned release tag)
-curl -fsSLO https://raw.githubusercontent.com/RaveAgainstTheMachine/splitch/v0.84.0/install.sh
-SPLITCH_REF=v0.84.0 sh install.sh
+curl -fsSLO https://raw.githubusercontent.com/RaveAgainstTheMachine/splitch/v0.85.0/install.sh
+SPLITCH_REF=v0.85.0 sh install.sh
 
 # Windows (PowerShell — works on fresh Windows 11)
-irm https://raw.githubusercontent.com/RaveAgainstTheMachine/splitch/v0.84.0/install.ps1 | iex
+irm https://raw.githubusercontent.com/RaveAgainstTheMachine/splitch/v0.85.0/install.ps1 | iex
 ```
 
 Windows GUI installer (`Splitch-Setup-vX.Y.Z-win-x64.exe`) and portable zip are on [GitHub Releases](https://github.com/RaveAgainstTheMachine/splitch/releases/latest) (currently unsigned; verify against `SHA256SUMS-win-x64.txt`).
@@ -145,7 +146,7 @@ See [Installation & Deployment](docs/wiki/Installation-and-Deployment.md) and [C
 ## Security
 
 - **HTTPS + Auth by default:** Router acts as a pure-Python Cluster Root CA (`cluster-ca.pem`), signs worker CSRs (`agent.crt`), requires auth on non-loopback binds, and signs router-to-agent requests + tool approvals with Ed25519.
-- **Secrets & sessions:** Admin keys use salted `scrypt`, MCP/search keys are AES-256-GCM encrypted at rest with `0600` POSIX / NTFS owner-only ACLs, and sessions use `HttpOnly`, `SameSite=Strict`, CSRF-guarded cookies.
+- **Secrets & sessions:** Auto-generated 256-bit router API keys use salted SHA-256 (user passphrases use salted `scrypt` off the event loop with per-IP rate limiting), MCP/search keys are AES-256-GCM encrypted at rest with `0600` POSIX / NTFS owner-only ACLs, WebSockets use single-use tickets (no `?token=`), and sessions use `HttpOnly`, `SameSite=Strict`, CSRF-guarded cookies.
 - **Sandboxed tools:** Workspace tools are opt-in and fail closed behind Linux `bwrap`, macOS `seatbelt`, or Windows Win32 `AppContainer` + Job Object (`SPLITCH_CMD_SANDBOX=required`).
 - **Supply chain & privacy:** Pinned SHA-256 digests in installers, traversal-safe archive extraction, zero telemetry. Details: [Security & Troubleshooting](docs/wiki/Security-and-Troubleshooting.md).
 

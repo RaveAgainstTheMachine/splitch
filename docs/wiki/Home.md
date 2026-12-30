@@ -16,7 +16,7 @@ Welcome to the **Splitch** documentation hub. Splitch is a hardware-aware multi-
 6. **[Clients & Integrations](Clients-and-Integrations.md)** — Ready-to-use configs and compatibility matrix for Hermes Agent, Claude Code (`/v1/messages`), Codex CLI (`/v1/responses`), OpenCode, Aider, Goose, OpenHands, Zed, Cline, Roo Code, Continue, Cursor, Open WebUI, LiteLLM, Python/Node/Anthropic SDKs, LangChain, and `curl`.
 7. **[HTTPS & Reverse Proxies](HTTPS-and-Reverse-Proxies.md)** — Native HTTPS with and without Let's Encrypt (`splitch tls init`, `splitch tls letsencrypt`, custom CA/`mkcert`) plus production configs for Nginx, Nginx Proxy Manager, Caddy, Apache, HAProxy, Traefik, and Tailscale Serve.
 8. **[API Reference](API-Reference.md)** — Complete OpenAI `/v1`, Responses `/v1/responses`, Anthropic `/v1/messages`, FIM `/infill`, Media `/v1/images` & `/v1/videos`, Control Plane, System Doctor/Update, Chat/SSE, Models, MCP, Skills, WebSocket, and Node Agent REST reference.
-9. **[Live Benchmarks](Benchmarks.md)** — Empirical `v0.38.0` multi-node benchmarks: 1/2/4 concurrent same-GPU scaling, unified memory scaling, simultaneous multi-node split, Gaming-Mode auto-yield/recovery, and tool/JSON evals.
+9. **[Live Benchmarks](Benchmarks.md)** — Empirical `v0.63.0` multi-node benchmarks: 1/2/4 concurrent same-GPU scaling, KV-prefix resume (`28.2×`–`81.9×`), Gaming-Mode auto-yield/recovery, and tool/JSON evals.
 10. **[Security & Troubleshooting](Security-and-Troubleshooting.md)** — Sandboxing guarantees, optional Bearer token auth, rate limiting, strict CSP/HSTS, SSRF & iframe isolation, `splitch doctor` diagnostics, and practical fixes for common setup issues.
 
 ---
@@ -49,7 +49,7 @@ flowchart TB
     end
 
     subgraph Router["splitch-router (:8080)"]
-        Auth["Optional SPLITCH_API_KEY Cookie + Bearer / X-API-Key Auth"]
+        Auth["Auto-Generated API Key + Cookie / Bearer / X-API-Key Auth"]
         Gateway["/v1/chat/completions • /v1/responses • /v1/messages • /v1/embeddings • /v1/images • /v1/videos • /infill"]
         Policy["Policy Engine<br/>(GPU Auto-Yield + VRAM Eviction • Aliases • Auto)"]
         Chat["Agent Chat Engine<br/>(SQLite WAL • Compaction • Web Search • HITL • Global/Project Scopes)"]
@@ -92,9 +92,9 @@ flowchart TB
 | Hardware / OS | Telemetry Source | Gaming-Mode Auto-Yield | Supported Engines |
 | --- | --- | --- | --- |
 | **Linux + NVIDIA GPU** | `nvidia-smi` + `nvidia-smi pmon` (per-PID LLM vs non-LLM VRAM) | Automatic (`non_llm_vram_mb`) + Manual | `llama-server`, **Strata (Sparse MoE)**, Ollama, vLLM, LM Studio, OpenAI-compatible |
-| **Linux + AMD GPU** | `rocm-smi` (VRAM, GPU util, temperature) | Automatic (util/VRAM) + Manual | `llama-server`, **Strata (Sparse MoE)**, Ollama, vLLM, OpenAI-compatible |
-| **macOS Apple Silicon** | `sysctl` + `vm_stat` + unified GPU cap (`max_recommended_working_set`) | Manual (typically `yield_on_gaming = false`) | `llama-server`, **Managed `mlx-lm`**, **Strata (Sparse MoE)**, Ollama, LM Studio |
-| **Windows 11 (NVIDIA / AMD / Intel / CPU)** | `nvidia-smi` + Win32 `pdh.dll` (live GPU util & dedicated/shared VRAM) + `CurrentControlSet` CIM + `psutil` | Automatic (NVIDIA + PDH) + Manual | `llama-server` (managed runtime config + VRAM auto-fit), **Strata (Sparse MoE)**, `sd-server`, Ollama, LM Studio |
+| **Linux + AMD GPU** *(untested inference — see [Support Matrix](Support-Matrix.md))* | `rocm-smi` / `amd-smi` (VRAM, GPU util, temperature) | Automatic (util/VRAM) + Manual | `llama-server`, **Strata (Sparse MoE)**, Ollama, vLLM, OpenAI-compatible |
+| **macOS Apple Silicon** *(hand-tested)* | `sysctl` + `vm_stat` + unified GPU cap (`max_recommended_working_set`) | Manual (typically `yield_on_gaming = false`) | `llama-server`, **Managed `mlx-lm`**, **Strata (Sparse MoE)**, Ollama, LM Studio |
+| **Windows 11** *(Intel iGPU/CPU hand-tested; NVIDIA CUDA CI-tested — see [Support Matrix](Support-Matrix.md))* | `nvidia-smi` + Win32 `pdh.dll` (live GPU util & dedicated/shared VRAM) + `CurrentControlSet` CIM + `psutil` | Automatic (NVIDIA + PDH) + Manual | `llama-server` (managed runtime config + VRAM auto-fit), **Strata (Sparse MoE)**, `sd-server`, Ollama, LM Studio |
 | **CPU-Only / Mini-PC / VM** | `psutil` (CPU %, RAM, disk storage) | Manual (`role = "cpu"`) | `llama-server`, Ollama, any `/v1` backend |
 
 ---

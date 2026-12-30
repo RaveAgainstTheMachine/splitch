@@ -23,6 +23,7 @@ from backend.agent.workspace_git import (
     list_workspace_tree,
 )
 from backend.shared.models import AgentStepItem, ChatMessageRecord, ConversationCreate
+from backend.version import __version__ as VERSION
 from tests.test_ui_e2e import CHROMIUM_BIN, DIST_DIR, _build_test_spa_app, _free_port
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -59,7 +60,7 @@ def _seed_sample_git_repo(repo_dir: Path) -> None:
     subprocess.run(["git", "commit", "-m", "security: fail-closed nonces & MCP env signing"], cwd=repo_dir, check=True, capture_output=True)
 
     # Create 1 staged + 1 unstaged file for Source Control panel
-    (repo_dir / "src" / "chat.py").write_text("def route():\n    return 'v0.53.0'\n", encoding="utf-8")
+    (repo_dir / "src" / "chat.py").write_text(f"def route():\n    return 'v{VERSION}'\n", encoding="utf-8")
     subprocess.run(["git", "add", "src/chat.py"], cwd=repo_dir, check=True)
     (repo_dir / "README.md").write_text("# Splitch Demo v0.53.0\n", encoding="utf-8")
 
