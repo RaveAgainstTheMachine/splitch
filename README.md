@@ -180,6 +180,12 @@ See [Installation & Deployment](docs/wiki/Installation-and-Deployment.md) and [C
 
 ---
 
+## How Splitch Is Built
+
+Splitch is developed with AI coding agents — including dogfooding Splitch itself for local diff reviews, log triage, and doc parity checks across a 3-node Linux/macOS/Windows cluster. Every change is gated by a 6-stage pre-flight harness (`1,020+` zero-internal-mock tests, headless Chromium E2E, cross-OS CI), independent adversarial security verification, and hand-tested live hardware validation — see [AGENTS.md](AGENTS.md) and [SECURITY-INVARIANTS.md](docs/SECURITY-INVARIANTS.md).
+
+---
+
 ## Docs & Contributing
 
 Start at the [Wiki Home](docs/wiki/Home.md) ([API Reference](docs/wiki/API-Reference.md), [CLI & Updater](docs/wiki/CLI-and-Updater-Reference.md), [Configuration](docs/wiki/Configuration-and-Routing.md), [Support Matrix](docs/wiki/Support-Matrix.md)).

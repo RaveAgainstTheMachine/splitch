@@ -60,3 +60,8 @@ Before committing, opening a PR, or deploying code changes, run the workspace pr
   - `unittest.mock` (`Mock`, `MagicMock`, `AsyncMock`, `patch`) is forbidden in `tests/`.
   - `monkeypatch.setattr` on internal `backend.*` functions/methods is forbidden in new/modified tests; test against real `TestClient`, loopback HTTP/WebSocket servers, SQLite WAL databases, and headless Chromium E2E (`tests/test_ui_e2e.py`).
   - Only runtime config/auth constants (e.g. `API_KEY`, `WORKSPACE_ROOT`, `STORAGE_PATH`, `AGENT_TOKEN`) and true external network/OS boundaries (`httpx`, `websockets`, `subprocess`, `Path.home`, `sys.platform`) may be stubbed.
+
+## 5. Dogfooding via Local Splitch Delegation
+
+- **Continuous Live Integration Testing:** When a local Splitch cluster is running alongside development, agents should delegate bounded, read-only dev tasks — `summarize-log`, `review-diff`, `check-docs`, `draft-tests`, and `smoke` — through the local Splitch delegation helper/MCP (`splitch-delegate`) to save frontier tokens and exercise live cluster routing continuously.
+- **Strict Boundaries:** Never send raw secrets, `.env` files, or Vaultwarden dumps to local delegation; security audits, architecture decisions, and `§4` spec-first independent verification remain strictly on frontier models.
