@@ -74,7 +74,7 @@ Captured live against a 2-node cluster (**RTX 4090 24 GB** + **Apple M4 12 GB**)
 | Demo | What It Shows | Video |
 | :--- | :--- | :--- |
 | **1. Real Gaming-Mode Auto-Yield (Dual-Screen)** | Launching **Crimson Desert Enhanced** automatically evicts 20 GB LLM from RTX 4090 (`GPU YIELDED` at 99% game util) → live `/v1/chat/completions` auto-routes to Apple M4 → VRAM freed on exit | [MP4](docs/assets/demos/demo-1-gaming-yield.mp4) |
-| **2. KV-Prefix Resume** | Cold `~6k`-token prefill (`4,615 ms` TTFT) vs disk KV save/restore (`201 ms`) → warm resume (`527 ms`, **`8.8×` faster**) | [MP4](docs/assets/demos/demo-2-kv-resume.mp4) |
+| **2. KV-Prefix Resume** | Cold `~6k`-token prefill (`4,623 ms` TTFT) vs disk KV save/restore (`332 ms`) → warm resume (`439 ms`, **`10.5×` faster**) | [MP4](docs/assets/demos/demo-2-kv-resume.mp4) |
 | **3. One API for Every Tool** | Live Routing Traces for Claude Code (`/v1/messages`), Codex CLI (`/v1/responses`), and OpenCode (`/v1/chat/completions`) | [MP4](docs/assets/demos/demo-3-unified-api.mp4) |
 
 <details open>

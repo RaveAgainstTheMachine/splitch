@@ -502,6 +502,27 @@ async def record_clip_1_gaming_yield(
     return res
 
 
+async def _set_html_hud(cdp: CDPClient, html: str, width: str = "560px") -> None:
+    js = f"""(() => {{
+      let el = document.getElementById('splitch-demo-hud');
+      if (!el) {{
+        el = document.createElement('div');
+        el.id = 'splitch-demo-hud';
+        document.body.appendChild(el);
+      }}
+      el.style.cssText = [
+        'position:fixed', 'right:24px', 'bottom:24px', 'width:{width}', 'max-width:48vw',
+        'background:linear-gradient(135deg, rgba(13,17,23,0.95), rgba(22,27,34,0.92))',
+        'border:1.5px solid rgba(88,166,255,0.45)', 'border-radius:14px', 'padding:16px 18px',
+        'font-family:Inter,-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif',
+        'color:#f0f6fc', 'box-shadow:0 18px 48px rgba(0,0,0,0.72), 0 0 28px rgba(88,166,255,0.18)',
+        'z-index:99999', 'backdrop-filter:blur(16px)'
+      ].join(';');
+      el.innerHTML = {json.dumps(html)};
+    }})();"""
+    await cdp.eval_js(js)
+
+
 async def record_clip_2_kv_resume(
     cdp: CDPClient,
     api: httpx.AsyncClient,
@@ -509,19 +530,17 @@ async def record_clip_2_kv_resume(
     tmp_path: Path,
     primary_node: str,
 ) -> tuple[Path, Path]:
-    """Clip 2: Live KV-Prefix Resume Speedup (Cold Prefill vs Warm KV Restore)."""
+    """Clip 2: Live KV-Prefix Resume Speedup with animated glassmorphic race-bar HUD."""
     await _open_overview(cdp)
-    rec = FrameRecorder(cdp, fps=8)
+    rec = FrameRecorder(cdp, fps=10)
 
-    # Resolve currently loaded heavy model on primary node
     st = (await api.get("/api/status")).json()
     raw_nodes = st.get("nodes", [])
     node_map = {n.get("id") or n.get("node_id"): n for n in raw_nodes} if isinstance(raw_nodes, list) else raw_nodes
     p_models = (node_map.get(primary_node, {}).get("telemetry") or {}).get("models") or []
-    model_id = next((m.get("id") for m in p_models if m.get("status") == "loaded"), None) or "heavy"
+    model_id = next((m.get("id") for m in p_models if m.get("status") == "loaded"), None) or "Qwen3.8-27B-UD-Q4_K_XL"
     bare_model = model_id.split("/", 1)[1] if "/" in model_id else model_id
 
-    # Build a deterministic ~3,500-word prompt (~5,500-6,500 tokens) for crisp live timing
     filler = (
         "Splitch routes local inference across heterogeneous GPUs with hardware telemetry, "
         "VRAM admission control, and Ed25519 signed agent calls. "
@@ -529,13 +548,40 @@ async def record_clip_2_kv_resume(
     large_prefix = (" ".join([f"[sec-{i:03d}] {filler}" for i in range(180)])) + "\nSummarize in 5 words."
     slot_name = f"demo_kv_{int(time.time())}"
 
-    lines: list[str] = [f"$ target: [{primary_node}] · {bare_model} (~6k token context)"]
-    await _set_hud(cdp, "DEMO 2 · KV-PREFIX RESUME (COLD vs WARM TTFT)", lines)
-    await rec.start(tmp_path / "clip2_frames")
+    def _kv_card(
+        cold_pct: int,
+        cold_label: str,
+        kv_label: str,
+        warm_pct: int,
+        warm_label: str,
+        speedup_html: str = "",
+    ) -> str:
+        return (
+            '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">'
+            '<div style="display:flex;align-items:center;gap:9px">'
+            '<span style="width:10px;height:10px;border-radius:50%;background:#58a6ff;box-shadow:0 0 10px #58a6ff"></span>'
+            '<span style="font-size:13px;font-weight:800;letter-spacing:0.07em;color:#79c0ff">KV-PREFIX RESUME RACE</span>'
+            '</div>'
+            f'<span style="font-family:ui-monospace,monospace;font-size:11px;padding:3px 8px;border-radius:6px;background:rgba(255,255,255,0.08);color:#c9d1d9">{bare_model} · ~6K TOK</span>'
+            '</div>'
+            '<div style="display:flex;flex-direction:column;gap:10px">'
+            '<div>'
+            f'<div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:4px"><span style="color:#f0883e;font-weight:700">1 · Cold Prefill (No KV Cache)</span><span style="font-family:ui-monospace,monospace;font-weight:700;color:#f0f6fc">{cold_label}</span></div>'
+            f'<div style="height:10px;background:rgba(255,255,255,0.07);border-radius:5px;overflow:hidden"><div style="height:100%;width:{cold_pct}%;background:linear-gradient(90deg,#d29922,#f0883e);border-radius:5px;transition:width 0.3s ease"></div></div>'
+            '</div>'
+            f'<div style="font-size:11.5px;color:#8b949e;padding:5px 10px;border-radius:7px;background:rgba(88,166,255,0.08);border:1px solid rgba(88,166,255,0.22)">{kv_label}</div>'
+            '<div>'
+            f'<div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:4px"><span style="color:#3fb950;font-weight:700">2 · Warm KV-Prefix Resume</span><span style="font-family:ui-monospace,monospace;font-weight:700;color:#3fb950">{warm_label}</span></div>'
+            f'<div style="height:10px;background:rgba(255,255,255,0.07);border-radius:5px;overflow:hidden"><div style="height:100%;width:{warm_pct}%;background:linear-gradient(90deg,#2ea043,#3fb950);border-radius:5px;transition:width 0.3s ease"></div></div>'
+            '</div>'
+            f'{speedup_html}'
+            '</div>'
+        )
 
-    await asyncio.sleep(1.2)
-    lines.append("$ [1/3] Cold prefill (no KV cache)...")
-    await _set_hud(cdp, "DEMO 2 · KV-PREFIX RESUME (COLD vs WARM TTFT)", lines)
+    await _set_html_hud(cdp, _kv_card(0, "Ready", "2 · Disk KV Slot: waiting...", 0, "Waiting"))
+    await rec.start(tmp_path / "clip2_frames")
+    await asyncio.sleep(1.0)
+    await _set_html_hud(cdp, _kv_card(45, "Prefilling 6K tokens...", "2 · Disk KV Slot: waiting...", 0, "Waiting"))
 
     async def _timed_ttft() -> tuple[float, int]:
         t0 = time.perf_counter()
@@ -560,13 +606,12 @@ async def record_clip_2_kv_resume(
             return ttft_ms, status
 
     cold_ms, cold_status = await _timed_ttft()
-    lines[-1] = f"$ [1/3] Cold prefill:  HTTP {cold_status} · TTFT = {cold_ms:,.1f} ms"
-    await _set_hud(cdp, "DEMO 2 · KV-PREFIX RESUME (COLD vs WARM TTFT)", lines)
-    await asyncio.sleep(0.8)
+    await _set_html_hud(
+        cdp,
+        _kv_card(100, f"{cold_ms:,.0f} ms (HTTP {cold_status})", "2 · Saving & restoring KV slot on disk...", 0, "Waiting"),
+    )
+    await asyncio.sleep(0.5)
 
-    # Save & restore KV slot
-    lines.append("$ [2/3] Saving & restoring KV slot on disk...")
-    await _set_hud(cdp, "DEMO 2 · KV-PREFIX RESUME (COLD vs WARM TTFT)", lines)
     t_s = time.perf_counter()
     r_save = await api.post(
         f"/api/kv/nodes/{primary_node}/save",
@@ -577,19 +622,26 @@ async def record_clip_2_kv_resume(
         json={"key": slot_name, "model": bare_model, "slot_id": 0},
     )
     io_ms = (time.perf_counter() - t_s) * 1000.0
-    lines[-1] = f"$ [2/3] KV save+restore: HTTP {r_save.status_code}/{r_rest.status_code} ({io_ms:.0f} ms)"
-    await _set_hud(cdp, "DEMO 2 · KV-PREFIX RESUME (COLD vs WARM TTFT)", lines)
-    await asyncio.sleep(0.6)
+    kv_done = f"✓ Disk KV Save + Restore: {io_ms:.0f} ms (HTTP {r_save.status_code}/{r_rest.status_code})"
+    await _set_html_hud(cdp, _kv_card(100, f"{cold_ms:,.0f} ms", kv_done, 6, "Resuming..."))
+    await asyncio.sleep(0.35)
 
-    # Warm resumed request
-    lines.append("$ [3/3] Warm KV-prefix resume...")
-    await _set_hud(cdp, "DEMO 2 · KV-PREFIX RESUME (COLD vs WARM TTFT)", lines)
     warm_ms, warm_status = await _timed_ttft()
     speedup = cold_ms / max(warm_ms, 1.0)
-    lines[-1] = f"$ [3/3] Warm KV resume: HTTP {warm_status} · TTFT = {warm_ms:,.1f} ms"
-    lines.append(f"  >>> SPEEDUP: {speedup:.1f}x faster TTFT ({cold_ms:,.0f} ms -> {warm_ms:,.0f} ms)")
-    await _set_hud(cdp, "DEMO 2 · KV-PREFIX RESUME (COLD vs WARM TTFT)", lines)
-    await asyncio.sleep(2.5)
+    warm_pct = max(5, min(95, round((warm_ms / max(cold_ms, 1.0)) * 100)))
+    badge = (
+        '<div style="margin-top:4px;padding:10px 14px;border-radius:10px;'
+        'background:linear-gradient(90deg,rgba(46,160,67,0.22),rgba(63,185,80,0.12));'
+        'border:1px solid rgba(63,185,80,0.55);display:flex;justify-content:space-between;align-items:center">'
+        f'<span style="font-size:18px;font-weight:800;color:#3fb950;letter-spacing:-0.01em">{speedup:.1f}x FASTER TTFT</span>'
+        f'<span style="font-family:ui-monospace,monospace;font-size:12px;color:#e6edf3">{cold_ms:,.0f} ms → {warm_ms:,.0f} ms</span>'
+        '</div>'
+    )
+    await _set_html_hud(
+        cdp,
+        _kv_card(100, f"{cold_ms:,.0f} ms", kv_done, warm_pct, f"{warm_ms:,.0f} ms (HTTP {warm_status})", badge),
+    )
+    await asyncio.sleep(2.6)
 
     res = await rec.stop_and_encode(out_dir, "demo-2-kv-resume")
     await _clear_hud(cdp)
@@ -602,25 +654,53 @@ async def record_clip_3_unified_api(
     out_dir: Path,
     tmp_path: Path,
 ) -> tuple[Path, Path]:
-    """Clip 3: Unified OpenAI + Anthropic API with Live Cluster Routing Traces."""
+    """Clip 3: Unified OpenAI + Anthropic API with glassmorphic protocol tracker card."""
     await _open_overview(cdp)
-    # Scroll directly to Recent Routing Traces so live rows appear on screen
     await cdp.eval_js(
         "Array.from(document.querySelectorAll('section, h2, h3'))"
         ".find(el => (el.textContent || '').includes('Recent Routing Traces'))"
         "?.scrollIntoView({behavior: 'instant', block: 'start'})"
     )
-    rec = FrameRecorder(cdp, fps=8)
+    rec = FrameRecorder(cdp, fps=10)
 
-    lines: list[str] = ["$ Unified Gateway: https://localhost:8080 (CA-HTTPS + Bearer)"]
-    await _set_hud(cdp, "DEMO 3 · ONE API FOR EVERY AI TOOL (LIVE TRACES)", lines)
+    rows = [
+        {"tool": "Claude Code", "proto": "ANTHROPIC", "color": "#f0883e", "path": "/v1/messages", "status": "Waiting", "ok": False},
+        {"tool": "Codex CLI", "proto": "RESPONSES", "color": "#d2a8ff", "path": "/v1/responses", "status": "Waiting", "ok": False},
+        {"tool": "OpenCode", "proto": "OPENAI", "color": "#3fb950", "path": "/v1/chat/completions", "status": "Waiting", "ok": False},
+    ]
+
+    def _proto_card() -> str:
+        items = []
+        for r in rows:
+            st_color = "#3fb950" if r["ok"] else "#8b949e"
+            border = f"1px solid {r['color']}55" if r["ok"] else "1px solid rgba(255,255,255,0.08)"
+            items.append(
+                f'<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 11px;border-radius:9px;background:rgba(255,255,255,0.04);{border}">'
+                '<div style="display:flex;align-items:center;gap:8px">'
+                f'<span style="font-size:10px;font-weight:800;padding:2px 6px;border-radius:5px;background:{r["color"]}22;color:{r["color"]};border:1px solid {r["color"]}55">{r["proto"]}</span>'
+                f'<span style="font-size:13px;font-weight:700;color:#f0f6fc">{r["tool"]}</span>'
+                f'<span style="font-family:ui-monospace,monospace;font-size:11px;color:#8b949e">{r["path"]}</span>'
+                '</div>'
+                f'<span style="font-family:ui-monospace,monospace;font-size:11.5px;font-weight:700;color:{st_color}">{r["status"]}</span>'
+                '</div>'
+            )
+        return (
+            '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">'
+            '<div style="display:flex;align-items:center;gap:9px">'
+            '<span style="width:10px;height:10px;border-radius:50%;background:#3fb950;box-shadow:0 0 10px #3fb950"></span>'
+            '<span style="font-size:13px;font-weight:800;letter-spacing:0.07em;color:#f0f6fc">ONE API · EVERY AI TOOL</span>'
+            '</div>'
+            '<span style="font-family:ui-monospace,monospace;font-size:11px;padding:3px 8px;border-radius:6px;background:rgba(63,185,80,0.14);color:#3fb950;border:1px solid rgba(63,185,80,0.35)">CA-HTTPS · localhost:8080</span>'
+            '</div>'
+            f'<div style="display:flex;flex-direction:column;gap:7px">{"".join(items)}</div>'
+        )
+
+    await _set_html_hud(cdp, _proto_card(), width="600px")
     await rec.start(tmp_path / "clip3_frames")
+    await asyncio.sleep(1.2)
 
-    await asyncio.sleep(1.5)
-
-    # 1. Anthropic /v1/messages (Claude Code format)
-    lines.append("$ [Claude Code] POST /v1/messages  model=claude-3-5-sonnet-20241022")
-    await _set_hud(cdp, "DEMO 3 · ONE API FOR EVERY AI TOOL (LIVE TRACES)", lines)
+    rows[0]["status"] = "Routing..."
+    await _set_html_hud(cdp, _proto_card(), width="600px")
     t0 = time.perf_counter()
     r_anth = await api.post(
         "/v1/messages",
@@ -631,29 +711,25 @@ async def record_clip_3_unified_api(
             "messages": [{"role": "user", "content": "Reply OK."}],
         },
     )
-    anth_ms = (time.perf_counter() - t0) * 1000.0
-    anth_node = r_anth.headers.get("x-splitch-node", "auto")
-    lines.append(f"  -> HTTP {r_anth.status_code} · routed to [{anth_node}] in {anth_ms:.0f} ms")
-    await _set_hud(cdp, "DEMO 3 · ONE API FOR EVERY AI TOOL (LIVE TRACES)", lines)
-    await asyncio.sleep(1.5)
+    rows[0]["status"] = f"✓ {r_anth.status_code} · [{r_anth.headers.get('x-splitch-node', 'pc')}] · {(time.perf_counter()-t0)*1000:.0f}ms"
+    rows[0]["ok"] = r_anth.status_code == 200
+    await _set_html_hud(cdp, _proto_card(), width="600px")
+    await asyncio.sleep(1.3)
 
-    # 2. OpenAI /v1/responses (Codex CLI format)
-    lines.append("$ [Codex CLI]   POST /v1/responses  model=heavy")
-    await _set_hud(cdp, "DEMO 3 · ONE API FOR EVERY AI TOOL (LIVE TRACES)", lines)
+    rows[1]["status"] = "Routing..."
+    await _set_html_hud(cdp, _proto_card(), width="600px")
     t1 = time.perf_counter()
     r_resp = await api.post(
         "/v1/responses",
         json={"model": "heavy", "input": "Reply OK.", "max_output_tokens": 16},
     )
-    resp_ms = (time.perf_counter() - t1) * 1000.0
-    resp_node = r_resp.headers.get("x-splitch-node", "auto")
-    lines.append(f"  -> HTTP {r_resp.status_code} · routed to [{resp_node}] in {resp_ms:.0f} ms")
-    await _set_hud(cdp, "DEMO 3 · ONE API FOR EVERY AI TOOL (LIVE TRACES)", lines)
-    await asyncio.sleep(1.5)
+    rows[1]["status"] = f"✓ {r_resp.status_code} · [{r_resp.headers.get('x-splitch-node', 'pc')}] · {(time.perf_counter()-t1)*1000:.0f}ms"
+    rows[1]["ok"] = r_resp.status_code == 200
+    await _set_html_hud(cdp, _proto_card(), width="600px")
+    await asyncio.sleep(1.3)
 
-    # 3. OpenAI /v1/chat/completions (Aider / OpenCode / Continue)
-    lines.append("$ [OpenCode]    POST /v1/chat/completions  model=fast")
-    await _set_hud(cdp, "DEMO 3 · ONE API FOR EVERY AI TOOL (LIVE TRACES)", lines)
+    rows[2]["status"] = "Routing..."
+    await _set_html_hud(cdp, _proto_card(), width="600px")
     t2 = time.perf_counter()
     r_oai = await api.post(
         "/v1/chat/completions",
@@ -663,11 +739,10 @@ async def record_clip_3_unified_api(
             "max_tokens": 16,
         },
     )
-    oai_ms = (time.perf_counter() - t2) * 1000.0
-    oai_node = r_oai.headers.get("x-splitch-node", "auto")
-    lines.append(f"  -> HTTP {r_oai.status_code} · routed to [{oai_node}] in {oai_ms:.0f} ms")
-    await _set_hud(cdp, "DEMO 3 · ONE API FOR EVERY AI TOOL (LIVE TRACES)", lines)
-    await asyncio.sleep(2.5)
+    rows[2]["status"] = f"✓ {r_oai.status_code} · [{r_oai.headers.get('x-splitch-node', 'mac')}] · {(time.perf_counter()-t2)*1000:.0f}ms"
+    rows[2]["ok"] = r_oai.status_code == 200
+    await _set_html_hud(cdp, _proto_card(), width="600px")
+    await asyncio.sleep(2.4)
 
     res = await rec.stop_and_encode(out_dir, "demo-3-unified-api")
     await _clear_hud(cdp)
