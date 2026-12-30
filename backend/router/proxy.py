@@ -11,8 +11,9 @@ from typing import Any
 
 import httpx
 from fastapi import HTTPException, Request
-from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.responses import JSONResponse, Response
 
+from backend.router.http_utils import LeaseGuardedStreamingResponse
 from backend.router.policy import (
     RouteDecision,
     estimate_node_model_vram_mb,
@@ -340,10 +341,11 @@ async def forward_inference(
             except (httpx.HTTPError, OSError) as exc:
                 err_msg = str(exc)
             finally:
-                await final_upstream.aclose()
                 final_decision.node.last_splitch_work_ts = time.time()
                 if final_lease is not None:
                     final_lease.release()
+                with contextlib.suppress(BaseException):
+                    await final_upstream.aclose()
                 elapsed_ms = round((time.perf_counter() - started) * 1000.0, 1)
                 final_tokens = exact_tokens if exact_tokens is not None else approx_tokens
                 gen_s = max(0.001, (elapsed_ms - (ttft_ms or 0.0)) / 1000.0)
@@ -379,8 +381,10 @@ async def forward_inference(
             "Cache-Control": "no-cache",
             "X-Accel-Buffering": "no",
         }
-        return StreamingResponse(
+        return LeaseGuardedStreamingResponse(
             _stream_body(),
+            lease=final_lease,
+            upstream=final_upstream,
             status_code=final_upstream.status_code,
             media_type=media_type,
             headers=stream_headers,

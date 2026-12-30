@@ -3,6 +3,16 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.86.0] - 2026-12-29
+
+### Cross-Engine API Protocol Conformance Suite & Streaming Reliability Fixes
+- **CONF-1 — Cross-Engine API Protocol Conformance Suite (`tests/test_api_conformance.py`):**
+  - Added 31 spec-first protocol conformance tests (zero internal mocks) running real `backend.router.app:app` → real loopback `uvicorn` `backend.agent.main:app` (Ed25519 `req3:` auth) → real loopback engine stubs across `llama-server` (`/engine/proxy/*`), `strata` (`/strata/proxy/*`), and `mlx-lm` (`/mlx/proxy/*`).
+  - Covers `/v1/models`, `/v1/chat/completions` (JSON + SSE + multi-round tools + `json_object`/`json_schema` + multimodal `image_url`/`image`/`input_image`), `/v1/responses` (JSON + SSE), `/v1/messages` (`claude-*` mapping, JSON + full Anthropic SSE lifecycle + multi-round `tool_use`/`tool_result`), `/v1/messages/count_tokens`, `/v1/completions`, `/v1/embeddings`, `/infill`, upstream error propagation (`400`/`429`/`500`), and mid-stream cancellation.
+- **CONF-2 — Fix Streaming Anthropic Error Propagation & Mid-Stream GPU Lease Leak (`backend/router/anthropic_api.py`, `backend/router/proxy.py`, `backend/router/http_utils.py`, `tests/test_api_conformance.py`):**
+  - Fixed `POST /v1/messages` (`stream=True`) silently converting upstream `400`/`429`/`500` errors into fake `200 OK` empty Anthropic SSE streams; upstream `>= 400` responses now propagate status + body, record trace, and release `GpuSlotLease`.
+  - Added `LeaseGuardedStreamingResponse` in `backend/router/http_utils.py` (wired into both `anthropic_api.py` and `proxy.py`) so mid-stream client disconnects deterministically release `GpuSlotLease` (`active_model_slots`, `reserved_vram_mb`, `in_flight`) and close the async iterator and upstream socket in `__call__`'s `finally:`.
+
 ## [0.85.0] - 2026-12-29
 
 ### Docs & Visual Parity, Hold-on-`dev` Policy & Zero-Duplicate CI

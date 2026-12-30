@@ -24,8 +24,9 @@ from typing import Any
 
 import httpx
 from fastapi import HTTPException, Request
-from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.responses import JSONResponse, Response
 
+from backend.router.http_utils import LeaseGuardedStreamingResponse
 from backend.router.policy import (
     RouteDecision,
     estimate_node_model_vram_mb,
@@ -595,6 +596,11 @@ async def handle_anthropic_messages(request: Request, state: ClusterState) -> Re
                 upstream_iter = cand_upstream.aiter_lines()
                 break
 
+            if cand_upstream.status_code >= 400:
+                upstream = cand_upstream
+                upstream_iter = cand_upstream.aiter_lines()
+                break
+
             cand_iter = cand_upstream.aiter_lines()
             peeked: str | None = None
             async for raw_line in cand_iter:
@@ -671,6 +677,45 @@ async def handle_anthropic_messages(request: Request, state: ClusterState) -> Re
     final_lease = active_lease
     final_est_mb = active_est_mb
     final_attempts = attempts_used
+
+    if final_upstream.status_code >= 400:
+        err_body = b""
+        try:
+            err_body = await final_upstream.aread()
+        finally:
+            final_decision.node.last_splitch_work_ts = time.time()
+            if final_lease is not None:
+                final_lease.release()
+            with contextlib.suppress(BaseException):
+                await final_upstream.aclose()
+        elapsed_ms = round((time.perf_counter() - started) * 1000.0, 1)
+        spawn_bg(
+            state.record_trace(
+                TraceEntry(
+                    id=trace_id,
+                    timestamp=time.time(),
+                    endpoint="/v1/messages",
+                    requested_model=raw_requested_model,
+                    resolved_node=final_decision.node.node_id,
+                    resolved_model=final_decision.target_model,
+                    fallback_reason=final_decision.fallback_reason,
+                    status_code=final_upstream.status_code,
+                    stream=True,
+                    duration_ms=elapsed_ms,
+                    attempts=final_attempts,
+                    est_vram_mb=final_est_mb or None,
+                    route_latency_ms=route_latency_ms,
+                    skip_reasons=skip_reasons_to_map(skip_reasons),
+                    error=err_body.decode("utf-8", errors="replace")[:300],
+                )
+            )
+        )
+        return Response(
+            content=err_body,
+            status_code=final_upstream.status_code,
+            media_type=final_upstream.headers.get("content-type", "application/json"),
+            headers=extra_headers,
+        )
 
     async def _stream_anthropic() -> AsyncGenerator[bytes, None]:
         msg_id = f"msg_{uuid.uuid4().hex[:20]}"
@@ -875,10 +920,11 @@ async def handle_anthropic_messages(request: Request, state: ClusterState) -> Re
         except (httpx.HTTPError, OSError) as exc:
             err_msg = str(exc)
         finally:
-            await final_upstream.aclose()
             final_decision.node.last_splitch_work_ts = time.time()
             if final_lease is not None:
                 final_lease.release()
+            with contextlib.suppress(BaseException):
+                await final_upstream.aclose()
             elapsed_ms = round((time.perf_counter() - started) * 1000.0, 1)
             gen_s = max(0.001, (elapsed_ms - (ttft_ms or 0.0)) / 1000.0)
             tps = round(out_tokens / gen_s, 1) if out_tokens > 0 else None
@@ -908,8 +954,10 @@ async def handle_anthropic_messages(request: Request, state: ClusterState) -> Re
                 )
             )
 
-    return StreamingResponse(
+    return LeaseGuardedStreamingResponse(
         _stream_anthropic(),
+        lease=final_lease,
+        upstream=final_upstream,
         status_code=200,
         media_type="text/event-stream",
         headers={
