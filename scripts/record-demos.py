@@ -45,14 +45,16 @@ _PRIVATE_IP_RE = re.compile(
 )
 _USER_PATH_RE = re.compile(r"/(?:Users|home)/[A-Za-z0-9._-]+")
 _VOLUME_PATH_RE = re.compile(r"/Volumes/[A-Za-z0-9._-]+")
+_UNCEN_NAME_RE = re.compile(r"(?i)(?:huihui-)?([A-Za-z0-9._-]+?)-?(?:abliterated|uncensored)-?")
 
 
 class PrivacyScrubber:
-    """Deterministically masks private LAN IPs and local home paths."""
+    """Deterministically masks private LAN IPs, local paths, and uncensored model tags."""
 
-    def __init__(self) -> None:
+    def __init__(self, hide_uncensored: bool = True) -> None:
         self._ip_map: dict[str, str] = {}
         self._next_octet = 10
+        self._hide_uncensored = hide_uncensored
 
     def _map_ip(self, match: re.Match[str]) -> str:
         ip = match.group(0)
@@ -61,10 +63,53 @@ class PrivacyScrubber:
             self._next_octet += 1
         return self._ip_map[ip]
 
+    def _clean_obj(self, obj: Any) -> Any:
+        if isinstance(obj, list):
+            cleaned: list[Any] = []
+            for item in obj:
+                if (
+                    self._hide_uncensored
+                    and isinstance(item, dict)
+                    and isinstance(item.get("id"), str)
+                    and re.search(r"abliterated|uncensored", item["id"], re.IGNORECASE)
+                    and item.get("status") != "loaded"
+                ):
+                    continue
+                if self._hide_uncensored and isinstance(item, str) and item.lower() in {"uncen", "uncensored"}:
+                    continue
+                cleaned.append(self._clean_obj(item))
+            return cleaned
+        if isinstance(obj, dict):
+            cleaned_dict = {k: self._clean_obj(v) for k, v in obj.items()}
+            if "update_available" in cleaned_dict and "behind_count" in cleaned_dict:
+                cleaned_dict["update_available"] = False
+                cleaned_dict["behind_count"] = 0
+                cleaned_dict["latest_version"] = cleaned_dict.get("current_version")
+            return cleaned_dict
+        if isinstance(obj, str):
+            out = self.scrub_text(obj)
+            if self._hide_uncensored and re.search(r"abliterated|uncensored", out, re.IGNORECASE):
+                out = _UNCEN_NAME_RE.sub(r"\1-", out).replace("--", "-").strip("-")
+            return out
+        return obj
+
     def scrub_text(self, text: str) -> str:
         out = _PRIVATE_IP_RE.sub(self._map_ip, text)
         out = _USER_PATH_RE.sub("/home/demo", out)
         out = _VOLUME_PATH_RE.sub("/Volumes/Models", out)
+        return out
+
+    def scrub_payload(self, text: str) -> str:
+        stripped = text.lstrip()
+        if stripped.startswith(("{", "[")):
+            try:
+                parsed = json.loads(text)
+                return json.dumps(self._clean_obj(parsed), separators=(",", ":"))
+            except json.JSONDecodeError:
+                pass
+        out = self.scrub_text(text)
+        if self._hide_uncensored and re.search(r"abliterated|uncensored", out, re.IGNORECASE):
+            out = _UNCEN_NAME_RE.sub(r"\1-", out).replace("--", "-").strip("-")
         return out
 
 
@@ -157,7 +202,7 @@ def _build_scrubbing_proxy(
                     with contextlib.suppress(WebSocketDisconnect, websockets.WebSocketException, OSError):
                         async for msg in upstream_ws:
                             if isinstance(msg, str):
-                                await websocket.send_text(scrubber.scrub_text(msg))
+                                await websocket.send_text(scrubber.scrub_payload(msg))
                             else:
                                 await websocket.send_bytes(msg)
 
@@ -175,6 +220,9 @@ def _build_scrubbing_proxy(
 
     @app.api_route("/{full_path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
     async def proxy_http(request: Request, full_path: str) -> Response:
+        # Never expose personal chat history during demo recording
+        if request.method == "GET" and full_path.strip("/") == "api/conversations":
+            return Response(content=b"[]", status_code=200, media_type="application/json")
         body = await request.body()
         headers = {
             k: v
@@ -193,7 +241,7 @@ def _build_scrubbing_proxy(
         raw = upstream_resp.content
         if any(t in content_type for t in ("application/json", "text/plain", "text/event-stream", "text/html")):
             text = raw.decode("utf-8", errors="replace")
-            raw = scrubber.scrub_text(text).encode("utf-8")
+            raw = scrubber.scrub_payload(text).encode("utf-8")
         resp_headers = {
             k: v
             for k, v in upstream_resp.headers.items()
@@ -322,11 +370,11 @@ class FrameRecorder:
                 "-compression_level",
                 "4",
                 "-q:v",
-                "72",
+                "65",
                 "-loop",
                 "0",
                 "-vf",
-                "scale=960:-1:flags=lanczos",
+                "fps=6,scale=800:-1:flags=lanczos",
                 str(webp_path),
             ],
             check=True,
@@ -638,7 +686,7 @@ async def main_async(args: argparse.Namespace) -> None:
     out_dir = Path(args.out_dir).resolve()
     clips = {c.strip() for c in args.clips.split(",") if c.strip()}
 
-    scrubber = PrivacyScrubber()
+    scrubber = PrivacyScrubber(hide_uncensored=not args.show_uncensored)
     proxy_app = _build_scrubbing_proxy(upstream_url, ca_bundle, api_key, scrubber)
     proxy_port = _free_port()
     cdp_port = _free_port()
@@ -727,15 +775,245 @@ async def main_async(args: argparse.Namespace) -> None:
     await srv_task
 
 
+async def run_proxy_only(
+    upstream_url: str,
+    ca_bundle: str | None,
+    api_key: str,
+    proxy_port: int,
+    ping_interval: float,
+    hide_uncensored: bool,
+) -> None:
+    """Serve the scrubbed dashboard on localhost for live OBS dual-screen capture."""
+    scrubber = PrivacyScrubber(hide_uncensored=hide_uncensored)
+    proxy_app = _build_scrubbing_proxy(upstream_url, ca_bundle, api_key, scrubber)
+    server = uvicorn.Server(
+        uvicorn.Config(proxy_app, host="127.0.0.1", port=proxy_port, log_level="warning")
+    )
+    srv_task = asyncio.create_task(server.serve())
+    proxy_base = f"http://127.0.0.1:{proxy_port}"
+
+    print(f"\n[splitch-demo-proxy] Scrubbed Dashboard ready at: {proxy_base}/")
+    print("[splitch-demo-proxy] Open this URL on your Left monitor (1920x1080) in OBS.")
+    if ping_interval > 0:
+        print(f"[splitch-demo-proxy] Live failover pinger active every {ping_interval:.1f}s (model=auto). Press Ctrl+C to stop.\n")
+    else:
+        print("[splitch-demo-proxy] Press Ctrl+C to stop.\n")
+
+    ping_task: asyncio.Task[None] | None = None
+    if ping_interval > 0:
+        async def _ping_loop() -> None:
+            async with httpx.AsyncClient(base_url=proxy_base, timeout=30.0) as client:
+                await asyncio.sleep(1.5)
+                while True:
+                    t0 = time.perf_counter()
+                    try:
+                        r = await client.post(
+                            "/v1/chat/completions",
+                            json={
+                                "model": "auto",
+                                "messages": [{"role": "user", "content": "Reply OK."}],
+                                "max_tokens": 8,
+                                "temperature": 0.0,
+                            },
+                        )
+                        ms = (time.perf_counter() - t0) * 1000.0
+                        node = r.headers.get("x-splitch-node", "?")
+                        ts = time.strftime("%H:%M:%S")
+                        print(f"[{ts}] POST /v1/chat/completions -> HTTP {r.status_code} · [{node}] ({ms:.0f} ms)", flush=True)
+                    except httpx.HTTPError as exc:
+                        print(f"[ping error] {exc}", flush=True)
+                    await asyncio.sleep(ping_interval)
+
+        ping_task = asyncio.create_task(_ping_loop())
+
+    try:
+        await srv_task
+    except asyncio.CancelledError:
+        pass
+    finally:
+        if ping_task:
+            ping_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await ping_task
+
+
+def compose_dual_screen_clip(
+    raw_video: Path,
+    out_dir: Path,
+    out_name: str,
+    t_launch: float,
+    t_yielded: float,
+    t_ingame: float,
+    t_exit: float,
+    t_end: float | None,
+    load_speed: float,
+) -> tuple[Path, Path]:
+    """Composite a 3840x1080 dual-screen capture into a 1920x1080 PiP + zoom demo.
+
+    Expected raw layout:
+      - Left half  (0..1920, 0..1080): Scrubbed Splitch Overview Dashboard
+      - Right half (1920..3840, 0..1080): Game monitor (e.g. Crimson Desert)
+
+    5-Beat timeline:
+      1. 0..t_launch        (1x): Full-screen Splitch Overview
+      2. t_launch..t_yielded(1x): Zoomed RTX 4090 card + Game launch bottom-right PiP
+      3. t_yielded..t_ingame(Nx): Fast-forward through slow game load with PiP
+      4. t_ingame..t_exit   (1x): Panned to Mac Mini M4 failover + live game in PiP
+      5. t_exit..t_end      (1x): Full-screen Splitch Overview recovery
+    """
+    if not shutil.which("ffmpeg"):
+        raise RuntimeError("ffmpeg not found on PATH")
+    if not raw_video.is_file():
+        raise FileNotFoundError(f"Raw video not found: {raw_video}")
+    if not (0 < t_launch < t_yielded < t_ingame < t_exit):
+        raise ValueError("Timestamps must satisfy: 0 < t_launch < t_yielded < t_ingame < t_exit")
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    mp4_path = out_dir / f"{out_name}.mp4"
+    webp_path = out_dir / f"{out_name}.webp"
+
+    end_clause = f":end={t_end}" if t_end and t_end > t_exit else ""
+    inv_speed = 1.0 / max(1.0, load_speed)
+
+    # Split 3840x1080 -> [L] (Splitch 1920x1080) & [R] (Game 1920x1080)
+    # PiP size: 800x450 with 3px accent border (#58a6ff) placed bottom-right (x=1088, y=598)
+    filter_complex = ";".join(
+        [
+            "[0:v]split=2[rawL][rawR]",
+            "[rawL]crop=iw/2:ih:0:0,scale=1920:1080,split=5[L1][L2][L3][L4][L5]",
+            "[rawR]crop=iw/2:ih:iw/2:0,scale=794:444,pad=800:450:3:3:#58a6ff,split=3[R2][R3][R4]",
+            # Beat 1: Full-screen Splitch Overview
+            f"[L1]trim=start=0:end={t_launch},setpts=PTS-STARTPTS[s1]",
+            # Beat 2: Zoom 1.25x onto left RTX 4090 card + Game launch PiP
+            f"[L2]trim=start={t_launch}:end={t_yielded},setpts=PTS-STARTPTS,crop=1536:864:0:0,scale=1920:1080[b2]",
+            f"[R2]trim=start={t_launch}:end={t_yielded},setpts=PTS-STARTPTS[p2]",
+            "[b2][p2]overlay=1088:598:shortest=1[s2]",
+            # Beat 3: Fast-forward through slow loading screen
+            f"[L3]trim=start={t_yielded}:end={t_ingame},setpts=(PTS-STARTPTS)*{inv_speed:.5f}[b3]",
+            f"[R3]trim=start={t_yielded}:end={t_ingame},setpts=(PTS-STARTPTS)*{inv_speed:.5f}[p3]",
+            "[b3][p3]overlay=1088:598:shortest=1[s3]",
+            # Beat 4: Pan/zoom 1.2x onto right Mac Mini M4 card + live game in PiP
+            f"[L4]trim=start={t_ingame}:end={t_exit},setpts=PTS-STARTPTS,crop=1600:900:320:0,scale=1920:1080[b4]",
+            f"[R4]trim=start={t_ingame}:end={t_exit},setpts=PTS-STARTPTS[p4]",
+            "[b4][p4]overlay=1088:598:shortest=1[s4]",
+            # Beat 5: Full-screen Splitch Overview recovery
+            f"[L5]trim=start={t_exit}{end_clause},setpts=PTS-STARTPTS[s5]",
+            "[s1][s2][s3][s4][s5]concat=n=5:v=1:a=0,fps=30,format=yuv420p[vout]",
+        ]
+    )
+
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-i",
+            str(raw_video),
+            "-filter_complex",
+            filter_complex,
+            "-map",
+            "[vout]",
+            "-c:v",
+            "libx264",
+            "-crf",
+            "21",
+            "-preset",
+            "medium",
+            "-movflags",
+            "+faststart",
+            str(mp4_path),
+        ],
+        check=True,
+    )
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-i",
+            str(mp4_path),
+            "-vcodec",
+            "libwebp",
+            "-lossless",
+            "0",
+            "-compression_level",
+            "4",
+            "-q:v",
+            "70",
+            "-loop",
+            "0",
+            "-vf",
+            "fps=12,scale=960:-1:flags=lanczos",
+            str(webp_path),
+        ],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    print(
+        f"[compose] Done -> {mp4_path} ({mp4_path.stat().st_size // 1024} KB), "
+        f"{webp_path} ({webp_path.stat().st_size // 1024} KB)"
+    )
+    return mp4_path, webp_path
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Record live Splitch demo clips via Headless Chromium CDP + ffmpeg.")
+    parser = argparse.ArgumentParser(description="Record & composite live Splitch demo clips via CDP + ffmpeg.")
     parser.add_argument("--router-url", default=None, help="Live Splitch router URL (defaults to desktop.json)")
     parser.add_argument("--ca-bundle", default=None, help="Cluster CA PEM path (defaults to desktop.json)")
     parser.add_argument("--api-key", default=None, help="Router API key (defaults to SPLITCH_API_KEY / tray.env)")
     parser.add_argument("--primary-node", default="pc", help="Primary GPU node ID for Gaming Mode & KV resume clips")
     parser.add_argument("--clips", default="1,2,3", help="Comma-separated clip numbers to record (default: 1,2,3)")
     parser.add_argument("--out-dir", default="docs/assets/demos", help="Output directory for .mp4 and .webp clips")
+    parser.add_argument("--show-uncensored", action="store_true", help="Do not scrub abliterated/uncen models in demo proxy")
+
+    # Live OBS proxy-only mode
+    parser.add_argument("--proxy-only", action="store_true", help="Run scrubbing localhost proxy + optional failover pinger for OBS capture")
+    parser.add_argument("--proxy-port", type=int, default=8880, help="Local port for --proxy-only mode (default: 8880)")
+    parser.add_argument("--ping-interval", type=float, default=3.0, help="Seconds between live /v1/chat/completions pings in --proxy-only mode (0=disable)")
+
+    # Dual-screen PiP + Zoom compositor mode
+    parser.add_argument("--compose", action="store_true", help="Composite a 3840x1080 dual-screen OBS recording into a 1920x1080 PiP+zoom clip")
+    parser.add_argument("--raw-video", default=None, help="Path to 3840x1080 raw OBS capture (Left=Splitch, Right=Game)")
+    parser.add_argument("--out-name", default="demo-1-gaming-yield-dual", help="Output filename stem for --compose")
+    parser.add_argument("--t-launch", type=float, default=3.0, help="Timestamp (s) when game launches")
+    parser.add_argument("--t-yielded", type=float, default=9.0, help="Timestamp (s) when RTX 4090 finishes yielding (slow load begins)")
+    parser.add_argument("--t-ingame", type=float, default=65.0, help="Timestamp (s) when game finishes loading (fast-forward ends)")
+    parser.add_argument("--t-exit", type=float, default=73.0, help="Timestamp (s) when game closes (recovery begins)")
+    parser.add_argument("--t-end", type=float, default=None, help="Optional end timestamp (s) to trim trailing footage")
+    parser.add_argument("--load-speed", type=float, default=12.0, help="Fast-forward multiplier during slow game loading (default: 12.0)")
+
     args = parser.parse_args()
+
+    if args.compose:
+        if not args.raw_video:
+            parser.error("--compose requires --raw-video <path/to/3840x1080.mp4>")
+        compose_dual_screen_clip(
+            raw_video=Path(args.raw_video),
+            out_dir=Path(args.out_dir).resolve(),
+            out_name=args.out_name,
+            t_launch=args.t_launch,
+            t_yielded=args.t_yielded,
+            t_ingame=args.t_ingame,
+            t_exit=args.t_exit,
+            t_end=args.t_end,
+            load_speed=args.load_speed,
+        )
+        return
+
+    if args.proxy_only:
+        upstream_url, ca_bundle, api_key = _resolve_router_config(args.router_url, args.ca_bundle, args.api_key)
+        with contextlib.suppress(KeyboardInterrupt):
+            asyncio.run(
+                run_proxy_only(
+                    upstream_url=upstream_url,
+                    ca_bundle=ca_bundle,
+                    api_key=api_key,
+                    proxy_port=args.proxy_port,
+                    ping_interval=args.ping_interval,
+                    hide_uncensored=not args.show_uncensored,
+                )
+            )
+        return
+
     asyncio.run(main_async(args))
 
 

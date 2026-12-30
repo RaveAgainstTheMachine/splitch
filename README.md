@@ -4,7 +4,7 @@
 
 <p align="center">
   <strong>An intelligent control plane for your local AI infrastructure.</strong><br />
-  Splitch routes local AI requests across your home machines (hand-tested on Linux NVIDIA, macOS Apple Silicon, and Windows 11 Intel iGPU; Windows CUDA &amp; Linux ROCm in preview) with automatic GPU yielding when you launch a game and KV-cache save/restore for long chats.<br />
+  Splitch routes local AI requests across your home machines (hand-tested on Linux NVIDIA, Windows 11 NVIDIA CUDA, macOS Apple Silicon, and Windows 11 Intel iGPU; Linux discrete AMD ROCm in preview) with automatic GPU yielding when you launch a game and KV-cache save/restore for long chats.<br />
   Unlike <code>llama-swap</code>, LiteLLM, GPUStack, LocalAI, or Ollama, it monitors live GPU usage to step out of the way for 3D apps and moves new requests to a standby node automatically.
 </p>
 
@@ -18,6 +18,7 @@
 <p align="center">
   <a href="#quickstart">Quickstart</a> •
   <a href="#status">What Works</a> •
+  <a href="#demos">Live Demos</a> •
   <a href="#benchmarks">Benchmarks</a> •
   <a href="#screenshots">Screenshots</a> •
   <a href="#security">Security</a> •
@@ -64,6 +65,33 @@ Methodology, raw tables, and reproduction scripts: [Benchmarks](docs/wiki/Benchm
 
 ---
 
+<a id="demos"></a>
+
+## Live Demos (`v0.90.0`)
+
+Captured live against a 2-node cluster (**RTX 4090 24 GB** + **Apple M4 12 GB**) with `scripts/record-demos.py`:
+
+| Demo | What It Shows | Video |
+| :--- | :--- | :--- |
+| **1. Real Gaming-Mode Auto-Yield (Dual-Screen)** | Launching **Crimson Desert Enhanced** automatically evicts 20 GB LLM from RTX 4090 (`GPU YIELDED` at 99% game util) → live `/v1/chat/completions` auto-routes to Apple M4 → VRAM freed on exit | [MP4](docs/assets/demos/demo-1-gaming-yield.mp4) |
+| **2. KV-Prefix Resume** | Cold `~6k`-token prefill (`4,615 ms` TTFT) vs disk KV save/restore (`201 ms`) → warm resume (`527 ms`, **`8.8×` faster**) | [MP4](docs/assets/demos/demo-2-kv-resume.mp4) |
+| **3. One API for Every Tool** | Live Routing Traces for Claude Code (`/v1/messages`), Codex CLI (`/v1/responses`), and OpenCode (`/v1/chat/completions`) | [MP4](docs/assets/demos/demo-3-unified-api.mp4) |
+
+<details open>
+<summary>Watch inline previews (Gaming-Mode Yield · KV-Prefix Resume · Unified API Traces)</summary>
+<p align="center">
+  <img src="docs/assets/demos/demo-1-gaming-yield.webp" alt="Gaming-Mode Auto-Yield and Failover Demo" width="100%" loading="lazy" />
+</p>
+<p align="center">
+  <img src="docs/assets/demos/demo-2-kv-resume.webp" alt="KV-Prefix Resume Speedup Demo" width="100%" loading="lazy" />
+</p>
+<p align="center">
+  <img src="docs/assets/demos/demo-3-unified-api.webp" alt="Unified OpenAI and Anthropic API Live Traces Demo" width="100%" loading="lazy" />
+</p>
+</details>
+
+---
+
 <a id="screenshots"></a>
 
 ## Screenshots
@@ -106,11 +134,11 @@ No preinstalled Git, Python, Node.js, VC++ Redistributable, or inference engine 
 
 ```bash
 # macOS & Linux (pinned release tag)
-curl -fsSLO https://raw.githubusercontent.com/RaveAgainstTheMachine/splitch/v0.89.4/install.sh
-SPLITCH_REF=v0.89.4 sh install.sh
+curl -fsSLO https://raw.githubusercontent.com/RaveAgainstTheMachine/splitch/v0.90.0/install.sh
+SPLITCH_REF=v0.90.0 sh install.sh
 
 # Windows (PowerShell — works on fresh Windows 11)
-irm https://raw.githubusercontent.com/RaveAgainstTheMachine/splitch/v0.89.4/install.ps1 | iex
+irm https://raw.githubusercontent.com/RaveAgainstTheMachine/splitch/v0.90.0/install.ps1 | iex
 ```
 
 Windows GUI installer (`Splitch-Setup-vX.Y.Z-win-x64.exe`) and portable zip are on [GitHub Releases](https://github.com/RaveAgainstTheMachine/splitch/releases/latest) (currently unsigned; verify against `SHA256SUMS-win-x64.txt`).

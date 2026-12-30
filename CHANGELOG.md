@@ -3,6 +3,17 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.90.0] - 2026-12-30
+
+### Public Beta Release — Cross-Platform Hardware Validation, WDDM Telemetry Fixes & Live Demos
+- **WIN-1 — Windows 11 WDDM PDH `DWORD` `restype` & Per-Process VRAM Merge (`backend/shared/gpu_probe.py`, `tests/test_windows_parity_v3.py`, `docs/wiki/Support-Matrix.md`):**
+  - Fixed `pdh.dll` `ctypes` return-type sign-extension (`wintypes.DWORD`) so `PDH_MORE_DATA` (`0x800007D2`) succeeds reliably on 64-bit Windows 11.
+  - Added `_merge_windows_pdh_processes()` to backfill real Win32 PDH per-process VRAM onto WDDM `nvidia-smi pmon` rows (`reclaimable_llm_mb` and `non_llm_vram_mb` accurate under WDDM).
+  - Promoted **Windows 11 (x64) NVIDIA (CUDA)** to **`hand-tested`** in `docs/wiki/Support-Matrix.md` after empirical 7-tier validation (`install.ps1` cold install, mixed RTX 4090 + AMD Radeon 610M detection, CUDA `13.5` `llama-server` loopback proxy, OpenAI/Anthropic/Responses streaming + tool calls, Gaming-Mode yield/recovery, and Win32 AppContainer + Job Object isolation).
+- **DEMO-2 — Dual-Screen PiP+Zoom Demo Pipeline & Uncensored-Model Scrubber (`scripts/record-demos.py`, `docs/assets/demos/`, `README.md`):**
+  - Extended `scripts/record-demos.py` with `abliterated`/`uncen` scrubbing, `--proxy-only` live OBS capture mode with continuous failover pinging, and `--compose` 5-beat `1920x1080` PiP + zoom + fast-forward compositor.
+  - Published live `v0.90.0` demos (real dual-screen Gaming-Mode Auto-Yield, KV-Prefix Resume speedup, and Unified OpenAI/Anthropic live routing traces) in `README.md`.
+
 ## [0.89.4] - 2026-12-30
 
 ### Overview NodeCard Polish & Automated Live Demo Recorder
