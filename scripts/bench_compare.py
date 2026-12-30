@@ -278,6 +278,131 @@ async def _measure_gaming_yield(
     return out
 
 
+async def _run_strategy(
+    client: httpx.AsyncClient,
+    base_url: str,
+    headers: dict[str, str],
+    label: str,
+    model_name: str,
+    concurrencies: list[int],
+) -> dict[str, Any]:
+    runs: list[dict[str, Any]] = []
+    for item in WORKLOAD:
+        runs.append(await _run_single_stream(client, base_url, headers, model_name, item))
+    conc_results: list[dict[str, Any]] = []
+    for conc in concurrencies:
+        if conc <= 1:
+            continue
+        t0 = time.perf_counter()
+        batch = await asyncio.gather(
+            *(
+                _run_single_stream(client, base_url, headers, model_name, WORKLOAD[0])
+                for _ in range(conc)
+            )
+        )
+        wall_s = max(0.001, time.perf_counter() - t0)
+        total_toks = sum(int(b.get("completion_tokens") or 0) for b in batch if b.get("ok"))
+        ttfts = [float(b["ttft_ms"]) for b in batch if b.get("ttft_ms") is not None]
+        conc_results.append(
+            {
+                "concurrency": conc,
+                "aggregate_tok_s": round(total_toks / wall_s, 2),
+                "avg_ttft_ms": round(sum(ttfts) / len(ttfts), 1) if ttfts else None,
+                "wall_s": round(wall_s, 2),
+                "ok_count": sum(1 for b in batch if b.get("ok")),
+            }
+        )
+    ok_runs = [r for r in runs if r.get("ok")]
+    ttfts = [float(r["ttft_ms"]) for r in ok_runs if r.get("ttft_ms") is not None]
+    tps_vals = [float(r["tokens_per_sec"]) for r in ok_runs if r.get("tokens_per_sec") is not None]
+    tool_res = next((r.get("check_passed") for r in runs if r.get("check_kind") == "tool"), None)
+    json_res = next((r.get("check_passed") for r in runs if r.get("check_kind") == "json"), None)
+    return {
+        "strategy": label,
+        "alias": model_name,
+        "ok_count": len(ok_runs),
+        "total_count": len(runs),
+        "avg_ttft_ms": round(sum(ttfts) / len(ttfts), 1) if ttfts else None,
+        "avg_tok_s": round(sum(tps_vals) / len(tps_vals), 2) if tps_vals else None,
+        "tool_eval_passed": tool_res,
+        "json_eval_passed": json_res,
+        "concurrency": conc_results,
+        "runs": runs,
+    }
+
+
+async def _discover_raw_model(
+    client: httpx.AsyncClient,
+    raw_url: str,
+    raw_headers: dict[str, str],
+    strategies: list[dict[str, Any]],
+) -> str:
+    try:
+        r = await client.get(f"{raw_url}/v1/models", headers=raw_headers)
+        if r.status_code == 200:
+            data = r.json().get("data") or []
+            if isinstance(data, list) and data and isinstance(data[0], dict):
+                mid = str(data[0].get("id") or "").strip()
+                if mid:
+                    return mid
+    except (httpx.HTTPError, ValueError):
+        pass
+    for strat in strategies:
+        if strat.get("alias") == "heavy":
+            for run in strat.get("runs") or []:
+                rm = str(run.get("resolved_model") or "").strip()
+                if rm:
+                    return rm
+    return "default"
+
+
+def _compute_router_overhead(
+    strategies: list[dict[str, Any]],
+    raw_baseline: dict[str, Any],
+) -> dict[str, Any]:
+    raw_model = str(raw_baseline.get("alias") or "")
+    chosen: dict[str, Any] | None = None
+    for strat in strategies:
+        if any(str(r.get("resolved_model") or "") == raw_model for r in strat.get("runs") or []):
+            chosen = strat
+            break
+    if chosen is None:
+        chosen = next((s for s in strategies if s.get("alias") == "heavy"), None)
+    if chosen is None and strategies:
+        chosen = strategies[0]
+
+    s_ttft = chosen.get("avg_ttft_ms") if chosen else None
+    r_ttft = raw_baseline.get("avg_ttft_ms")
+    s_tps = chosen.get("avg_tok_s") if chosen else None
+    r_tps = raw_baseline.get("avg_tok_s")
+
+    ttft_delta_ms = round(s_ttft - r_ttft, 1) if (s_ttft is not None and r_ttft is not None) else None
+    ttft_overhead_pct = (
+        round(((s_ttft - r_ttft) / r_ttft) * 100.0, 2)
+        if (s_ttft is not None and r_ttft is not None and r_ttft > 0)
+        else None
+    )
+    tok_s_delta = round(s_tps - r_tps, 2) if (s_tps is not None and r_tps is not None) else None
+    tok_s_delta_pct = (
+        round(((s_tps - r_tps) / r_tps) * 100.0, 2)
+        if (s_tps is not None and r_tps is not None and r_tps > 0)
+        else None
+    )
+    return {
+        "compared_strategy": chosen.get("strategy") if chosen else "",
+        "compared_alias": chosen.get("alias") if chosen else "",
+        "raw_model": raw_model,
+        "splitch_avg_ttft_ms": s_ttft,
+        "raw_avg_ttft_ms": r_ttft,
+        "ttft_delta_ms": ttft_delta_ms,
+        "ttft_overhead_pct": ttft_overhead_pct,
+        "splitch_avg_tok_s": s_tps,
+        "raw_avg_tok_s": r_tps,
+        "tok_s_delta": tok_s_delta,
+        "tok_s_delta_pct": tok_s_delta_pct,
+    }
+
+
 async def run_benchmark(args: argparse.Namespace) -> dict[str, Any]:
     url = args.url.rstrip("/")
     headers = _headers(args.api_key)
@@ -286,12 +411,16 @@ async def run_benchmark(args: argparse.Namespace) -> dict[str, Any]:
     if not concurrencies:
         concurrencies = [1]
 
+    raw_url = str(getattr(args, "raw_engine_url", "") or "").strip().rstrip("/")
     report: dict[str, Any] = {
         "timestamp": time.time(),
         "router_url": url,
+        "raw_engine_url": raw_url or None,
         "version": "",
         "nodes": [],
         "strategies": [],
+        "raw_baseline": None,
+        "router_overhead": None,
         "gaming_yield": None,
     }
 
@@ -317,62 +446,35 @@ async def run_benchmark(args: argparse.Namespace) -> dict[str, Any]:
         except httpx.HTTPError as exc:
             report["status_error"] = str(exc)
 
+        warmup_item = {
+            "id": "warmup",
+            "label": "Warmup",
+            "messages": [{"role": "user", "content": "Reply with OK."}],
+            "max_tokens": 8,
+        }
         if not getattr(args, "no_warmup", False):
-            warmup_item = {
-                "id": "warmup",
-                "label": "Warmup",
-                "messages": [{"role": "user", "content": "Reply with OK."}],
-                "max_tokens": 8,
-            }
             for warm_alias in ("heavy", "fast"):
                 await _run_single_stream(client, url, headers, warm_alias, warmup_item)
 
         for label, model_alias in STRATEGIES:
-            runs: list[dict[str, Any]] = []
-            for item in WORKLOAD:
-                runs.append(await _run_single_stream(client, url, headers, model_alias, item))
-            conc_results: list[dict[str, Any]] = []
-            for conc in concurrencies:
-                if conc <= 1:
-                    continue
-                t0 = time.perf_counter()
-                batch = await asyncio.gather(
-                    *(
-                        _run_single_stream(client, url, headers, model_alias, WORKLOAD[0])
-                        for _ in range(conc)
-                    )
-                )
-                wall_s = max(0.001, time.perf_counter() - t0)
-                total_toks = sum(int(b.get("completion_tokens") or 0) for b in batch if b.get("ok"))
-                ttfts = [float(b["ttft_ms"]) for b in batch if b.get("ttft_ms") is not None]
-                conc_results.append(
-                    {
-                        "concurrency": conc,
-                        "aggregate_tok_s": round(total_toks / wall_s, 2),
-                        "avg_ttft_ms": round(sum(ttfts) / len(ttfts), 1) if ttfts else None,
-                        "wall_s": round(wall_s, 2),
-                        "ok_count": sum(1 for b in batch if b.get("ok")),
-                    }
-                )
-            ok_runs = [r for r in runs if r.get("ok")]
-            ttfts = [float(r["ttft_ms"]) for r in ok_runs if r.get("ttft_ms") is not None]
-            tps_vals = [float(r["tokens_per_sec"]) for r in ok_runs if r.get("tokens_per_sec") is not None]
-            tool_res = next((r.get("check_passed") for r in runs if r.get("check_kind") == "tool"), None)
-            json_res = next((r.get("check_passed") for r in runs if r.get("check_kind") == "json"), None)
             report["strategies"].append(
-                {
-                    "strategy": label,
-                    "alias": model_alias,
-                    "ok_count": len(ok_runs),
-                    "total_count": len(runs),
-                    "avg_ttft_ms": round(sum(ttfts) / len(ttfts), 1) if ttfts else None,
-                    "avg_tok_s": round(sum(tps_vals) / len(tps_vals), 2) if tps_vals else None,
-                    "tool_eval_passed": tool_res,
-                    "json_eval_passed": json_res,
-                    "concurrency": conc_results,
-                    "runs": runs,
-                }
+                await _run_strategy(client, url, headers, label, model_alias, concurrencies)
             )
+
+        if raw_url:
+            raw_headers = _headers(str(getattr(args, "raw_api_key", "") or ""))
+            raw_model = str(getattr(args, "raw_model", "") or "").strip()
+            if not raw_model:
+                raw_model = await _discover_raw_model(
+                    client, raw_url, raw_headers, report["strategies"]
+                )
+            if not getattr(args, "no_warmup", False):
+                await _run_single_stream(client, raw_url, raw_headers, raw_model, warmup_item)
+            raw_res = await _run_strategy(
+                client, raw_url, raw_headers, "Raw Engine (Direct)", raw_model, concurrencies
+            )
+            report["raw_baseline"] = raw_res
+            report["router_overhead"] = _compute_router_overhead(report["strategies"], raw_res)
 
         if args.include_gaming_yield:
             report["gaming_yield"] = await _measure_gaming_yield(client, url, headers)
@@ -426,6 +528,46 @@ def render_markdown(report: dict[str, Any]) -> str:
                 *conc_rows,
             ]
         )
+    if report.get("raw_baseline"):
+        rb = report["raw_baseline"]
+        ov = report.get("router_overhead") or {}
+        rb_ttft = f"{rb['avg_ttft_ms']:.1f} ms" if rb.get("avg_ttft_ms") is not None else "-"
+        rb_tps = f"{rb['avg_tok_s']:.2f} tok/s" if rb.get("avg_tok_s") is not None else "-"
+        ttft_delta = (
+            f"{ov['ttft_delta_ms']:+.1f} ms ({ov['ttft_overhead_pct']:+.2f}%)"
+            if ov.get("ttft_delta_ms") is not None and ov.get("ttft_overhead_pct") is not None
+            else (f"{ov['ttft_delta_ms']:+.1f} ms" if ov.get("ttft_delta_ms") is not None else "-")
+        )
+        tps_delta = (
+            f"{ov['tok_s_delta']:+.2f} tok/s ({ov['tok_s_delta_pct']:+.2f}%)"
+            if ov.get("tok_s_delta") is not None and ov.get("tok_s_delta_pct") is not None
+            else (f"{ov['tok_s_delta']:+.2f} tok/s" if ov.get("tok_s_delta") is not None else "-")
+        )
+        sp_ttft = (
+            f"{ov['splitch_avg_ttft_ms']:.1f} ms"
+            if ov.get("splitch_avg_ttft_ms") is not None
+            else "-"
+        )
+        sp_tps = (
+            f"{ov['splitch_avg_tok_s']:.2f} tok/s"
+            if ov.get("splitch_avg_tok_s") is not None
+            else "-"
+        )
+        lines.extend(
+            [
+                "",
+                "### Raw Engine Baseline & Router Overhead",
+                "",
+                "| Path | Model | OK | Avg TTFT | Avg Speed | Overhead vs Raw |",
+                "| :--- | :---: | :---: | ---: | ---: | :--- |",
+                f"| **Raw Engine (Direct)** | `{rb['alias']}` | {rb['ok_count']}/{rb['total_count']} | {rb_ttft} | {rb_tps} | baseline |",
+                (
+                    f"| **Splitch ({ov.get('compared_strategy') or '-'})** | `{ov.get('compared_alias') or '-'}` | - | "
+                    f"{sp_ttft} | {sp_tps} | TTFT `{ttft_delta}` · Speed `{tps_delta}` |"
+                ),
+            ]
+        )
+
     if report.get("gaming_yield"):
         gy = report["gaming_yield"]
         lines.extend(
@@ -443,6 +585,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Compare Splitch Auto vs Always-Largest vs Always-Fastest.")
     p.add_argument("--url", default=os.getenv("SPLITCH_URL", "https://127.0.0.1:8080"))
     p.add_argument("--api-key", default=os.getenv("SPLITCH_API_KEY", ""))
+    p.add_argument("--raw-engine-url", default="", help="Optional direct engine URL to measure raw baseline & router overhead")
+    p.add_argument("--raw-model", default="", help="Model ID for --raw-engine-url (auto-discovered from /v1/models if omitted)")
+    p.add_argument("--raw-api-key", default="", help="Optional Bearer token for --raw-engine-url")
     p.add_argument("--ca-bundle", default=os.getenv("SPLITCH_CA_BUNDLE", ""))
     p.add_argument("--insecure", action="store_true", help="Disable TLS verification for self-signed certs")
     p.add_argument("--concurrency", default="1", help="Comma-separated concurrency levels (e.g. 1,2,4)")

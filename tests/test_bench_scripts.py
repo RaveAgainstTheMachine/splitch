@@ -765,3 +765,58 @@ def test_bench_compare_concurrency_scaling_markdown(tmp_path: Path) -> None:
         )
     assert proc_single.returncode == 0, f"stderr={proc_single.stderr}\nstdout={proc_single.stdout}"
     assert "### Concurrency Scaling" not in out_md_single.read_text(encoding="utf-8")
+
+
+def test_bench_compare_raw_engine_baseline_and_overhead(tmp_path: Path) -> None:
+    out_json = tmp_path / "raw_compare.json"
+    out_md = tmp_path / "raw_compare.md"
+
+    with _running_server() as router_srv, _running_server() as raw_srv:
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(REPO_ROOT / "scripts" / "bench_compare.py"),
+                "--url",
+                router_srv.url,
+                "--raw-engine-url",
+                raw_srv.url,
+                "--raw-model",
+                "qwen3-27b",
+                "--no-warmup",
+                "--concurrency",
+                "1,2",
+                "--out",
+                str(out_json),
+                "--md-out",
+                str(out_md),
+            ],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    assert proc.returncode == 0, f"stderr={proc.stderr}\nstdout={proc.stdout}"
+    data = json.loads(out_json.read_text(encoding="utf-8"))
+    assert data["raw_engine_url"] == raw_srv.url
+    rb = data["raw_baseline"]
+    assert rb is not None
+    assert rb["strategy"] == "Raw Engine (Direct)"
+    assert rb["alias"] == "qwen3-27b"
+    assert rb["ok_count"] == rb["total_count"] == 5
+    assert rb["avg_ttft_ms"] is not None
+    assert rb["avg_tok_s"] is not None
+    assert len(rb["concurrency"]) == 1 and rb["concurrency"][0]["concurrency"] == 2
+
+    ov = data["router_overhead"]
+    assert ov is not None
+    assert ov["raw_model"] == "qwen3-27b"
+    assert ov["splitch_avg_ttft_ms"] is not None
+    assert ov["raw_avg_ttft_ms"] is not None
+    assert ov["ttft_delta_ms"] == round(ov["splitch_avg_ttft_ms"] - ov["raw_avg_ttft_ms"], 1)
+    assert ov["tok_s_delta"] == round(ov["splitch_avg_tok_s"] - ov["raw_avg_tok_s"], 2)
+
+    md = out_md.read_text(encoding="utf-8")
+    assert "### Raw Engine Baseline & Router Overhead" in md
+    assert "| **Raw Engine (Direct)** | `qwen3-27b` | 5/5 |" in md
+    assert "Overhead vs Raw" in md

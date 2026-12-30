@@ -3,6 +3,13 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.88.0] - 2026-12-29
+
+### Reproducible Raw-Engine Baseline & Router Overhead Benchmarking
+- **BENCH-1 — Direct Raw-Engine Baseline & Overhead Deltas (`scripts/bench_compare.py`, `tests/test_bench_scripts.py`):**
+  - Added `--raw-engine-url`, `--raw-model` (with automatic `/v1/models` discovery fallback), and `--raw-api-key` to `scripts/bench_compare.py` so users can measure the exact same workload + concurrency matrix directly against an underlying inference engine alongside Splitch.
+  - Added `raw_baseline` and `router_overhead` (`ttft_delta_ms`, `ttft_overhead_pct`, `tok_s_delta`, `tok_s_delta_pct`) to JSON output and a `### Raw Engine Baseline & Router Overhead` comparison table to Markdown output, verified by `tests/test_bench_scripts.py`.
+
 ## [0.87.0] - 2026-12-29
 
 ### Heterogeneous Cluster Chaos & Recovery Verification Suite
