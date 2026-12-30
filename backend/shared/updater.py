@@ -261,12 +261,17 @@ def _detect_accelerator(installed_engines: list[Any] | None = None) -> DoctorChe
                 summary=f"NVIDIA CUDA ({first})",
                 detail="Live Gaming-Mode VRAM preemption supported via nvidia-smi pmon",
             )
-    if shutil.which("rocm-smi"):
+    from backend.shared.gpu_probe import _find_rocm_bin, probe_linux_drm_sysfs
+
+    amd_smi_path = _find_rocm_bin("amd-smi")
+    rocm_smi_path = _find_rocm_bin("rocm-smi")
+    if amd_smi_path or rocm_smi_path:
+        tool_name = "amd-smi" if amd_smi_path else "rocm-smi"
         return DoctorCheck(
             name="accelerator",
             status="ok",
             summary="AMD ROCm GPU detected",
-            detail="Telemetry supported via rocm-smi",
+            detail=f"Telemetry supported via {tool_name} ({amd_smi_path or rocm_smi_path})",
         )
     for eng in installed_engines or ():
         backend = str(getattr(eng, "backend", "") or "").strip().lower()
@@ -283,6 +288,31 @@ def _detect_accelerator(installed_engines: list[Any] | None = None) -> DoctorChe
                 status="info",
                 summary="Intel SYCL GPU / iGPU accelerator configured",
                 detail="Detected via managed inference engine backend (sycl)",
+            )
+    if sys.platform.startswith("linux"):
+        drm_gpus = probe_linux_drm_sysfs()
+        amd_drm = [g for g in drm_gpus if g.vendor == "amd"]
+        if amd_drm:
+            icd_dir = Path("/usr/share/vulkan/icd.d")
+            has_radeon_icd = icd_dir.is_dir() and any(
+                "radeon" in p.name.lower() for p in icd_dir.iterdir()
+            )
+            if shutil.which("pacman"):
+                install_hint = "sudo pacman -S --needed vulkan-radeon rocm-smi-lib rocminfo"
+            elif shutil.which("apt-get"):
+                install_hint = "sudo apt install mesa-vulkan-drivers rocm-smi"
+            elif shutil.which("dnf"):
+                install_hint = "sudo dnf install mesa-vulkan-drivers rocm-smi"
+            else:
+                install_hint = "Install Mesa Radeon Vulkan ICD (vulkan-radeon) and amd-smi/rocm-smi"
+            missing = ["amd-smi/rocm-smi"]
+            if not has_radeon_icd:
+                missing.append("Radeon Vulkan ICD")
+            return DoctorCheck(
+                name="accelerator",
+                status="warn",
+                summary=f"AMD GPU detected via DRM ({amd_drm[0].name}), missing {', '.join(missing)}",
+                detail=f"Basic sysfs telemetry works; for full Vulkan/ROCm support run: {install_hint}",
             )
     return DoctorCheck(
         name="accelerator",

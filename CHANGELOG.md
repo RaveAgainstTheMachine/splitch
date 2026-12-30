@@ -3,6 +3,15 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.89.2] - 2026-12-30
+
+### ROCm 10.2 Telemetry Hardening, AMD Linux Doctor Hints & Windows CI Fix
+- **AMD-1 — ROCm 10.2 `rocm-smi` Discovery, Deprecation-Prefix Stripping & `doctor` Remediation (`backend/shared/gpu_probe.py`, `backend/shared/updater.py`, `docs/wiki/Support-Matrix.md`, `tests/test_live_hardening_v0891.py`):**
+  - Added `_find_rocm_bin()` checking both `$PATH` and `/opt/rocm/bin/{amd-smi,rocm-smi}` so systemd services on Arch/CachyOS/Ubuntu detect ROCm tools reliably.
+  - Updated `parse_rocm_json()` to strip ROCm 10.1+ `WARNING:` stdout prefixes before JSON parsing and mark integrated APUs (`Card SKU: RAPHAEL`, `<= 1024 MiB`) as `is_unified=True` so mixed NVIDIA dGPU + AMD iGPU hosts retain `cuda`.
+  - Updated `run_doctor()` (`_detect_accelerator()`) to fall back to `probe_linux_drm_sysfs()` on Linux and surface actionable distro-matched install commands (`pacman` / `apt` / `dnf`) when an AMD GPU is present without `amd-smi`/`rocm-smi` or a Radeon Vulkan ICD.
+  - Fixed Windows `Path.home()` portability in `tests/test_live_hardening_v0891.py`.
+
 ## [0.89.1] - 2026-12-30
 
 ### Live Cluster Bugfixes & `v0.89.0` Benchmark Refresh

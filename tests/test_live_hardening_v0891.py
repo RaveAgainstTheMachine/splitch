@@ -86,6 +86,8 @@ def test_reconcile_os_services_migrates_linux_systemd_dropin_to_loopback(
     )
 
     monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.setenv("USERPROFILE", str(fake_home))
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
     monkeypatch.setattr(sys, "platform", "linux")
 
     changes = reconcile_os_services(data_root=tmp_path / "data")
@@ -129,3 +131,22 @@ def test_mixed_nvidia_rtx_and_amd_radeon_610m_igpu_keeps_cuda_backend(
     assert by_vendor["amd"].is_unified is True
     assert by_vendor["nvidia"].is_unified is False
     assert recommend_backend_from_gpus(gpus, os_name="Linux", arch="x86_64") == "cuda"
+
+
+def test_parse_rocm_json_tolerates_rocm10_warning_prefix_and_marks_raphael_unified() -> None:
+    from backend.shared.gpu_probe import parse_rocm_json
+
+    raw_stdout = (
+        "WARNING: ROCm-SMI is fully deprecated as of ROCm 10.1. Please switch to AMD-SMI.\n"
+        '{"card0": {"Temperature (Sensor edge) (C)": "34.0", "GPU use (%)": "0", '
+        '"PCI Bus": "0000:0F:00.0", "VRAM Total Memory (B)": "536870912", '
+        '"VRAM Total Used Memory (B)": "20889600", '
+        '"Card Series": "AMD Ryzen 7 7800X3D 8-Core Processor", '
+        '"Card SKU": "RAPHAEL", "GFX Version": "gfx1036"}}\n'
+    )
+    gpus = parse_rocm_json(raw_stdout)
+    assert len(gpus) == 1
+    assert gpus[0].vendor == "amd"
+    assert gpus[0].bus_id == "0000:0f:00.0"
+    assert gpus[0].is_unified is True
+    assert gpus[0].temp_c == 34.0

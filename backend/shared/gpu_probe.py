@@ -241,12 +241,27 @@ def parse_nvidia_csv(
     return gpus, procs
 
 
+def _find_rocm_bin(name: str) -> str | None:
+    """Locate `amd-smi` or `rocm-smi` on PATH or under standard `/opt/rocm/bin` install prefix."""
+    hit = shutil.which(name)
+    if hit:
+        return hit
+    try:
+        return shutil.which(name, path="/opt/rocm/bin")
+    except TypeError:
+        return None
+
+
 def parse_rocm_json(raw_json: str) -> list[GpuDevice]:
-    """Parse ALL AMD ROCm cards from `rocm-smi ... --json` output."""
+    """Parse ALL AMD ROCm cards from `rocm-smi ... --json` output (tolerates ROCm 10+ WARNING prefixes)."""
     if not raw_json:
         return []
+    cleaned = raw_json.strip()
+    brace_idx = cleaned.find("{")
+    if brace_idx > 0:
+        cleaned = cleaned[brace_idx:]
     try:
-        data = json.loads(raw_json)
+        data = json.loads(cleaned)
     except ValueError:
         return []
     if not isinstance(data, dict):
@@ -262,6 +277,7 @@ def parse_rocm_json(raw_json: str) -> list[GpuDevice]:
             or card.get("Card Model")
             or f"AMD GPU ({card_key})"
         )
+        sku = str(card.get("Card SKU") or "")
         bus_id = normalize_bus_id(
             str(card.get("PCI Bus") or card.get("Bus") or card.get("PCI ID") or "")
         )
@@ -285,6 +301,7 @@ def parse_rocm_json(raw_json: str) -> list[GpuDevice]:
             temp = float(temp_raw) if temp_raw is not None else None
         except (ValueError, TypeError):
             temp = None
+        is_unified = _is_amd_igpu(f"{name} {sku}".strip(), total_mb)
 
         gpus.append(
             GpuDevice(
@@ -298,7 +315,7 @@ def parse_rocm_json(raw_json: str) -> list[GpuDevice]:
                 util_percent=round(util, 1),
                 temp_c=temp,
                 non_llm_vram_mb=0.0,
-                is_unified=False,
+                is_unified=is_unified,
                 backend_hint="rocm",
             )
         )
@@ -852,7 +869,7 @@ def recommend_backend_from_gpus(
     if sole == "nvidia":
         return "cuda"
     if sole == "amd":
-        if shutil.which("amd-smi") or shutil.which("rocm-smi") or Path("/dev/kfd").exists():
+        if _find_rocm_bin("amd-smi") or _find_rocm_bin("rocm-smi") or Path("/dev/kfd").exists():
             return "rocm"
         return "vulkan"
     if sole == "apple":
@@ -956,19 +973,21 @@ async def _collect_nvidia_async(
 
 
 async def _collect_rocm_async() -> list[GpuDevice]:
-    if shutil.which("amd-smi"):
+    amd_smi_bin = _find_rocm_bin("amd-smi")
+    if amd_smi_bin:
         rc, out = await _run_async(
-            ["amd-smi", "metric", "--usage", "--mem-usage", "--temperature", "--json"]
+            [amd_smi_bin, "metric", "--usage", "--mem-usage", "--temperature", "--json"]
         )
         if rc == 0:
             parsed = parse_amd_smi_json(out)
             if parsed:
                 return parsed
-    if not shutil.which("rocm-smi"):
+    rocm_smi_bin = _find_rocm_bin("rocm-smi")
+    if not rocm_smi_bin:
         return []
     rc, out = await _run_async(
         [
-            "rocm-smi",
+            rocm_smi_bin,
             "--showproductname",
             "--showbus",
             "--showmeminfo",

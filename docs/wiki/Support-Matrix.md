@@ -14,7 +14,7 @@ Status legend:
 | OS | GPU Vendor | `llama.cpp` | `ollama` | `mlx-lm` | `sd.cpp` | `strata` | Notes |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :--- |
 | **Linux (x86_64)** | NVIDIA (CUDA) | hand-tested | hand-tested | n/a | hand-tested | hand-tested | Primary cluster node OS; full telemetry & gaming yield. |
-| **Linux (x86_64)** | AMD (ROCm) | untested | untested | n/a | untested | untested | **GPU detection** (`rocm-smi` / sysfs) implemented; full ROCm inference build not yet hand-tested. |
+| **Linux (x86_64)** | AMD (ROCm / Vulkan) | untested | untested | n/a | untested | untested | **Mixed-GPU DRM/sysfs, `vulkan-radeon`, & `rocm-smi` 10.2 JSON telemetry** hand-tested on Radeon 610M (`gfx1036`) + RTX 4090 (`v0.89.2`); discrete AMD ROCm inference build still untested. |
 | **Linux (x86_64)** | Intel / CPU | CI-tested | untested | n/a | untested | untested | Core router & CPU fallback tested in CI. |
 | **macOS (arm64)** | Apple Silicon (Metal) | hand-tested | untested | hand-tested | untested | untested | Unified memory telemetry (`unified` role) verified on M-series Mac. |
 | **Windows 11 (x64)** | NVIDIA (CUDA) | CI-tested | untested | n/a | untested | untested | Hybrid laptop CUDA detection, `install.ps1` + Inno Setup `.exe`, Win32 AppContainer + NTFS ACLs & pytest CI-tested; live CUDA inference pending hand-test. |
