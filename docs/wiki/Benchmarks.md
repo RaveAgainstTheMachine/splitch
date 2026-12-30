@@ -1,53 +1,49 @@
-# Live Multi-Node Benchmarks (`v0.63.0`)
+# Live Multi-Node Benchmarks (`v0.89.0`)
 
-All numbers below were measured empirically on a live, warmed-up two-node **Splitch `v0.63.0`** cluster over CA-verified HTTPS (`llama.cpp b13547` + concurrent Apple Silicon `mlx-lm` sidecar). Zero synthetic or mocked numbers.
+All numbers below were measured empirically on a live, warmed-up two-node **Splitch `v0.89.0`** cluster over CA-verified HTTPS with loopback-only `llama-server` (`127.0.0.1:8081`) proxied via Ed25519 `req3:` `/engine/proxy/*` (`--slot-save-path`, `--parallel 1` on Node A) + concurrent Apple Silicon `mlx-lm` sidecar on Node B. Zero synthetic or mocked numbers.
 
 ## Testbed Hardware
 
 | Role | Hardware | Memory | Engine | Served Model |
 | :--- | :--- | :--- | :--- | :--- |
-| **Node A (Primary GPU)** | NVIDIA GeForce RTX 4090 | 24,564 MB VRAM | `llama-server` (`--slot-save-path`) | `Qwen3.8-27B-UD-Q4_K_XL` |
+| **Node A (Primary GPU)** | NVIDIA GeForce RTX 4090 | 24,564 MB VRAM | `llama-server` (loopback via `/engine/proxy/*`) | `Qwen3.8-27B-UD-Q4_K_XL` |
 | **Node B (Standby / Fast)** | Apple M4 | 12,288 MB Unified | `mlx-lm` sidecar (concurrent with `llama-server`) | `lmstudio-community/Qwen3.5-9B-MLX-8bit` |
-| **Router Control Plane** | `splitch-router v0.63.0` | — | FastAPI + HTTP/2 | Cluster Root CA HTTPS + Alias Policy |
+| **Router Control Plane** | `splitch-router v0.89.0` | — | FastAPI + HTTP/2 | Cluster Root CA HTTPS + Ed25519 `req3:` |
 
 ---
 
-## 1. KV-Prefix Resume (`scripts/bench_kv_resume.py`, Node A RTX 4090)
+## 1. Raw Engine Baseline vs Splitch Router Overhead (`scripts/bench_compare.py --raw-engine-url`)
 
-Measured on `Node A` (RTX 4090 24 GB) with `Qwen3.8-27B-UD-Q4_K_XL` and `--slot-save-path` enabled:
+Measured on `Node A` (RTX 4090 24 GB, `Qwen3.8-27B-UD-Q4_K_XL`) comparing direct loopback `http://127.0.0.1:8081` against the full cluster path (CA-HTTPS → Router → Ed25519 `req3:` signed `/engine/proxy/*` → loopback `llama-server`):
 
-| Context (tok) | Cold Prefill TTFT | Warm Resume TTFT | Speedup | Trim-Branch TTFT | Status |
-| ---: | ---: | ---: | ---: | ---: | :---: |
-| **8,192** | 4,637.6 ms | **164.7 ms** | **28.2×** | 126.7 ms | OK |
-| **32,768** | 17,001.1 ms | **207.6 ms** | **81.9×** | 179.2 ms | OK |
+| Path | Model | Completed | Avg TTFT | Avg Speed | Delta vs Raw |
+| :--- | :--- | :---: | ---: | ---: | :--- |
+| **Raw Engine (Direct `127.0.0.1:8081`)** | `Qwen3.8-27B-UD-Q4_K_XL` | 5/5 | 1,149.4 ms | 44.56 tok/s | baseline |
+| **Splitch (`heavy` via `/engine/proxy/*`)** | `Qwen3.8-27B-UD-Q4_K_XL` | 5/5 | **744.0 ms** | **44.05 tok/s** | Speed `-0.51 tok/s (-1.14%)` |
+
+*Takeaway:* Routing through Splitch's CA-verified HTTPS gateway + Ed25519 `req3:` signed agent proxy adds **~1.1% throughput overhead** (`44.05` vs `44.56 tok/s`), proving loopback-only engine isolation imposes negligible runtime cost.
+
+---
+
+## 2. KV-Prefix Resume (`scripts/bench_kv_resume.py`, Node A RTX 4090)
+
+Measured on `Node A` (RTX 4090 24 GB) with `Qwen3.8-27B-UD-Q4_K_XL`, `--ctx-size 32768`, and `--slot-save-path` enabled (`--contexts 4096,16384` generating ~7k / ~27k real telemetry tokens):
+
+| Target Context | Cold Prefill TTFT | Disk Save | Snapshot Size | Disk Restore | Warm Resume TTFT | Speedup | Trim-Branch TTFT | Status |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |
+| **4,096 (~7k tok)** | 2,712.6 ms | 90.1 ms | 827.13 MB | 68.3 ms | **205.1 ms** | **13.23×** | 188.8 ms | OK |
+| **16,384 (~27k tok)** | 5,753.3 ms | 210.1 ms | 1,656.24 MB | 150.9 ms | **253.2 ms** | **22.72×** | 230.7 ms | OK |
 
 ```mermaid
 xychart-beta
     title "Cold Prefill vs Warm KV Resume TTFT (ms)"
-    x-axis ["8k tokens", "32k tokens"]
+    x-axis ["4096 (~7k tok)", "16384 (~27k tok)"]
     y-axis "TTFT (ms)"
-    bar [4637.6, 17001.1]
-    bar [164.7, 207.6]
+    bar [2712.6, 5753.3]
+    bar [205.1, 253.2]
 ```
 
-*Note:* Measured without `--unload-between` (warm slot KV-prefix reuse + trim-branch). Pass `--unload-between` to additionally time full disk-snapshot reload after model eviction.
-
----
-
-## 2. Same-GPU Concurrency Scaling (`scripts/bench_compare.py --concurrency 1,2,4`)
-
-Measured on warmed-up `Node A` (`heavy`: RTX 4090 24 GB, `Qwen3.8-27B-UD-Q4_K_XL`) and `Node B` (`fast`: Apple M4 12 GB, `Qwen3.5-9B-MLX-8bit`):
-
-| Target | Streams | Completed | Avg TTFT | Aggregate Speed | Wall Time |
-| :--- | :---: | :---: | ---: | ---: | ---: |
-| **Node A (`heavy`, RTX 4090 27B)** | 1 | 5/5 | 824.8 ms | **46.38 tok/s** | — |
-| **Node A (`heavy`, RTX 4090 27B)** | 2 | 2/2 | 465.1 ms | **68.95 tok/s** | 1.86 s |
-| **Node A (`heavy`, RTX 4090 27B)** | 4 | 4/4 | 398.5 ms | **120.71 tok/s** | 2.12 s |
-| **Node B (`fast`, Apple M4 9B MLX)** | 1 | 5/5 | 1,706.0 ms | **9.98 tok/s** | — |
-| **Node B (`fast`, Apple M4 9B MLX)** | 2 | 2/2 | 3,261.5 ms | **9.97 tok/s** | 11.64 s |
-| **Node B (`fast`, Apple M4 9B MLX)** | 4 | 4/4 | 9,188.4 ms | **10.28 tok/s** | 23.63 s |
-
-*Takeaway:* `llama-server` continuous batching on RTX 4090 scales 4 concurrent panes to **120.71 tok/s aggregate** (**2.60×**) at **398.5 ms** avg TTFT, while `mlx-lm` on Apple M4 12 GB serializes cleanly at ~10 tok/s aggregate without OOM.
+*Note:* Pass `--unload-between` to additionally time full disk-snapshot reload after model eviction from VRAM.
 
 ---
 
@@ -57,22 +53,29 @@ Measured via `/api/control` (`gaming_mode` toggle) during `scripts/bench_compare
 
 | Phase | Control API Latency | Resolved Node | Served Model | TTFT |
 | :--- | :---: | :---: | :--- | :---: |
-| **Gaming Mode ON (`yield`)** | **30.4 ms** | Node B (Apple M4) | `Qwen3.5-9B-MLX-8bit` (`mlx-lm`) | **325.6 ms** |
-| **Gaming Mode OFF (`recover`)** | **23.1 ms** | Node A (RTX 4090) | `Qwen3.8-27B-UD-Q4_K_XL` (`llama-server`) | — |
+| **Gaming Mode ON (`yield`)** | **23.6 ms** | Node B (Apple M4) | `Qwen3.5-9B-MLX-8bit` (`mlx-lm`) | **473.9 ms** |
+| **Gaming Mode OFF (`recover`)** | **78.2 ms** | Node A (RTX 4090) | `Qwen3.8-27B-UD-Q4_K_XL` (`llama-server`) | — |
 
 ---
 
-## 4. Routing Strategy Comparison (`Splitch Auto` vs `Always-Largest` vs `Always-Fastest`)
+## 4. Routing Strategy & Concurrency (`scripts/bench_compare.py --concurrency 1,2,4`)
 
-Measured across 5 mixed prompts (Q&A, code, long prompt, tool call, structured JSON) after warming up both nodes:
+Measured across 5 mixed prompts (Q&A, code, long prompt, tool call, structured JSON) with Node A configured at `--parallel 1` (single active slot) and Node B running `mlx-lm`:
 
 | Strategy | Alias | Completed | Avg TTFT | Avg Speed | Tool Eval | JSON Eval |
 | :--- | :---: | :---: | ---: | ---: | :---: | :---: |
-| **Splitch Auto** | `auto` | 5/5 | 2,272.6 ms | 18.45 tok/s | PASS | FAIL |
-| **Always-Largest** | `heavy` | 5/5 | **824.8 ms** | **46.38 tok/s** | **PASS** | **PASS** |
-| **Always-Fastest** | `fast` | 5/5 | 1,706.0 ms | 9.98 tok/s | PASS | FAIL |
+| **Splitch Auto** | `auto` | 5/5 | 2,507.8 ms | 18.13 tok/s | PASS | FAIL |
+| **Always-Largest** | `heavy` | 5/5 | **744.0 ms** | **44.05 tok/s** | **PASS** | **PASS** |
+| **Always-Fastest** | `fast` | 5/5 | 1,625.5 ms | 11.54 tok/s | PASS | FAIL |
 
-*Why `auto` is slower than `heavy` on this specific hardware pair:* Node A's RTX 4090 (`46.38 tok/s`) is 4.6× faster than Node B's Apple M4 (`9.98 tok/s`). `Splitch Auto` deliberately offloads short prompts to Node B to keep the gaming GPU idle and cool, reserving Node A for heavy/code/long prompts. Use `heavy` directly when you want maximum single-prompt speed on your primary GPU.
+| Target | Streams | Completed | Avg TTFT | Aggregate Speed | Wall Time |
+| :--- | :---: | :---: | ---: | ---: | ---: |
+| **Node A (`heavy`, `--parallel 1`)** | 2 | 2/2 | 964.6 ms | 40.23 tok/s | 3.18 s |
+| **Node A (`heavy`, `--parallel 1`)** | 4 | 4/4 | 2,414.4 ms | 41.54 tok/s | 6.16 s |
+| **Node B (`fast`, Apple M4 9B MLX)** | 2 | 2/2 | 3,094.3 ms | 10.66 tok/s | 11.16 s |
+| **Node B (`fast`, Apple M4 9B MLX)** | 4 | 4/4 | 8,685.9 ms | 10.70 tok/s | 22.34 s |
+
+*Note:* Increase `--parallel 4` in **Settings → Engine Runtime Config** to enable continuous multi-stream batching on high-VRAM GPUs (prior `v0.63.0` `--parallel 4` runs reached **120.71 tok/s** aggregate across 4 streams on the same RTX 4090).
 
 ---
 
@@ -81,11 +84,12 @@ Measured across 5 mixed prompts (Q&A, code, long prompt, tool call, structured J
 Pass `--ca-bundle ~/.local/share/splitch/certs/cluster-ca.pem` (or `--insecure` for ad-hoc self-signed tests):
 
 ```bash
-# 1. Routing strategy comparison + concurrency scaling + Gaming-Mode yield (includes auto warm-up)
+# 1. Routing strategy comparison + raw-engine overhead + concurrency + Gaming-Mode yield
 uv run python scripts/bench_compare.py \
   --url https://your-router:8080 \
   --api-key "$SPLITCH_API_KEY" \
   --ca-bundle ~/.local/share/splitch/certs/cluster-ca.pem \
+  --raw-engine-url http://127.0.0.1:8081 \
   --concurrency 1,2,4 \
   --include-gaming-yield \
   --out bench-compare.json
@@ -96,8 +100,8 @@ uv run python scripts/bench_kv_resume.py \
   --api-key "$SPLITCH_API_KEY" \
   --ca-bundle ~/.local/share/splitch/certs/cluster-ca.pem \
   --node <node_id> \
-  --model <model_id> \
-  --contexts 8192,32768 \
+  --model <node_id>/<model_id> \
+  --contexts 4096,16384 \
   --test-trim-branch \
   --out bench-kv-resume.json
 ```

@@ -965,8 +965,14 @@ class ClusterState:
             self.control.gaming_mode = gaming_mode
             if gaming_mode:
                 for node in list(self.nodes.values()):
-                    if node.online and node.yield_on_gaming:
-                        spawn_bg(self._auto_evict_loaded_models(node))
+                    if node.online and node.yield_on_gaming and node.telemetry is not None:
+                        spawn_bg(self._auto_evict_loaded_models(node, node.telemetry))
+            else:
+                for node in list(self.nodes.values()):
+                    if node.yield_on_gaming:
+                        node.yield_until_ts = 0.0
+                        if node.busy_reason in ("gaming_yield", f"{node.node_id}_gpu_cooldown"):
+                            node.busy_reason = None
         if force_node is not None and (force_node == "auto" or force_node in self.nodes):
             self.control.force_node = force_node
         await save_control_state(self.state_path, self.control)

@@ -131,11 +131,17 @@ async def run_kv_benchmark(args: argparse.Namespace) -> dict[str, Any]:
             branch_ttft_ms: float | None = None
             err = cold_err
 
+            node_model = (
+                args.model[len(args.node) + 1 :]
+                if args.model.startswith(f"{args.node}/")
+                else args.model
+            )
+
             if ok_cold:
                 t_save = time.perf_counter()
                 r_save = await client.post(
                     f"{url}/api/kv/nodes/{args.node}/save",
-                    json={"key": key, "model": args.model, "slot_id": args.slot_id},
+                    json={"key": key, "model": node_model, "slot_id": args.slot_id},
                     headers=headers,
                 )
                 save_ms = round((time.perf_counter() - t_save) * 1000.0, 1)
@@ -154,7 +160,7 @@ async def run_kv_benchmark(args: argparse.Namespace) -> dict[str, Any]:
                 if args.unload_between and err is None:
                     await client.post(
                         f"{url}/api/nodes/{args.node}/models/unload",
-                        json={"model": args.model},
+                        json={"model": node_model},
                         headers=headers,
                     )
 
@@ -162,7 +168,7 @@ async def run_kv_benchmark(args: argparse.Namespace) -> dict[str, Any]:
                     t_res = time.perf_counter()
                     r_res = await client.post(
                         f"{url}/api/kv/nodes/{args.node}/restore",
-                        json={"key": key, "model": args.model, "slot_id": args.slot_id},
+                        json={"key": key, "model": node_model, "slot_id": args.slot_id},
                         headers=headers,
                     )
                     restore_ms = round((time.perf_counter() - t_res) * 1000.0, 1)

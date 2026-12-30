@@ -379,6 +379,8 @@ def parse_amd_smi_json(raw_json: str) -> list[GpuDevice]:
 def _is_amd_igpu(name: str, dedicated_vram_mb: float = 0.0) -> bool:
     """Return True if an AMD GPU name/VRAM signature indicates an integrated APU (shared RAM/GTT)."""
     low = (name or "").lower()
+    if any(tok in low for tok in ("rx ", "radeon rx", "radeon pro", "instinct", "firepro", "w7", "w6")):
+        return False
     if any(
         tok in low
         for tok in (
@@ -390,20 +392,22 @@ def _is_amd_igpu(name: str, dedicated_vram_mb: float = 0.0) -> bool:
             "rembrandt",
             "cezanne",
             "renoir",
-            "radeon 680m",
-            "radeon 780m",
-            "radeon 880m",
-            "radeon 890m",
-            "radeon 8060s",
+            "610m",
+            "680m",
+            "780m",
+            "880m",
+            "890m",
+            "8060s",
             "vega 7",
             "vega 8",
+            "vega",
             "apu",
         )
     ):
-        return True
-    if ("radeon graphics" in low or "amd radeon" in low) and 0.0 < dedicated_vram_mb <= 1024.0:
-        return True
-    return dedicated_vram_mb == 0.0 and "radeon rx" not in low and "instinct" not in low
+        return dedicated_vram_mb <= 4096.0
+    if any(tok in low for tok in ("radeon(tm) graphics", "amd radeon graphics", "radeon graphics", "amd radeon")):
+        return 0.0 <= dedicated_vram_mb <= 4096.0 if "graphics" in low else 0.0 < dedicated_vram_mb <= 1024.0
+    return 0.0 <= dedicated_vram_mb <= 1024.0
 
 
 def _is_intel_igpu(name: str, dedicated_vram_mb: float = 0.0) -> bool:
@@ -454,16 +458,6 @@ def parse_xpu_smi_stats_json(raw_json: str) -> dict[str, float | None]:
         elif "GPU_CORE_TEMPERATURE" in mtype or "GPU_TEMP" in mtype:
             out["temp_c"] = round(float(val), 1)
     return out
-
-
-def _is_amd_igpu(name: str, dedicated_vram_mb: float) -> bool:
-    """Return True when an AMD GPU on Windows is an integrated APU (Radeon Graphics / 680M / 780M / 890M)."""
-    low = (name or "").lower()
-    if any(tok in low for tok in ("rx ", "radeon pro", "instinct", "firepro", "w7", "w6")):
-        return False
-    if any(tok in low for tok in ("radeon(tm) graphics", "amd radeon graphics", "vega", "680m", "780m", "880m", "890m", "8060s")):
-        return dedicated_vram_mb <= 4096.0
-    return 0.0 < dedicated_vram_mb <= 1024.0
 
 
 def _decode_reg_qword(raw: Any) -> int:

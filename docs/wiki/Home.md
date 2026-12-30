@@ -16,7 +16,7 @@ Welcome to the **Splitch** documentation hub. Splitch is a hardware-aware multi-
 6. **[Clients & Integrations](Clients-and-Integrations.md)** — Ready-to-use configs and compatibility matrix for Hermes Agent, Claude Code (`/v1/messages`), Codex CLI (`/v1/responses`), OpenCode, Aider, Goose, OpenHands, Zed, Cline, Roo Code, Continue, Cursor, Open WebUI, LiteLLM, Python/Node/Anthropic SDKs, LangChain, and `curl`.
 7. **[HTTPS & Reverse Proxies](HTTPS-and-Reverse-Proxies.md)** — Native HTTPS with and without Let's Encrypt (`splitch tls init`, `splitch tls letsencrypt`, custom CA/`mkcert`) plus production configs for Nginx, Nginx Proxy Manager, Caddy, Apache, HAProxy, Traefik, and Tailscale Serve.
 8. **[API Reference](API-Reference.md)** — Complete OpenAI `/v1`, Responses `/v1/responses`, Anthropic `/v1/messages`, FIM `/infill`, Media `/v1/images` & `/v1/videos`, Control Plane, System Doctor/Update, Chat/SSE, Models, MCP, Skills, WebSocket, and Node Agent REST reference.
-9. **[Live Benchmarks](Benchmarks.md)** — Empirical `v0.63.0` multi-node benchmarks: 1/2/4 concurrent same-GPU scaling, KV-prefix resume (`28.2×`–`81.9×`), Gaming-Mode auto-yield/recovery, and tool/JSON evals.
+9. **[Live Benchmarks](Benchmarks.md)** — Empirical `v0.89.0` multi-node benchmarks: direct raw-engine vs Splitch overhead (`-1.14%`), KV-prefix resume (`13.2×`–`22.7×`), Gaming-Mode auto-yield/recovery (`23.6 ms`), concurrency, and tool/JSON evals.
 10. **[Security & Troubleshooting](Security-and-Troubleshooting.md)** — Sandboxing guarantees, optional Bearer token auth, rate limiting, strict CSP/HSTS, SSRF & iframe isolation, `splitch doctor` diagnostics, and practical fixes for common setup issues.
 
 ---

@@ -1442,6 +1442,23 @@ def reconcile_os_services(data_root: Path | None = None) -> list[str]:
                     llama_unit.write_text(new_text, encoding="utf-8")
                     if "--host 0.0.0.0" not in text:
                         changes.append("Patched splitch-llama.service (LLAMA_CACHE)")
+        llama_dropin = (
+            Path.home()
+            / ".config"
+            / "systemd"
+            / "user"
+            / "splitch-llama.service.d"
+            / "99-splitch-runtime.conf"
+        )
+        if llama_dropin.is_file():
+            with contextlib.suppress(OSError):
+                dtext = llama_dropin.read_text(encoding="utf-8")
+                if "--host 0.0.0.0" in dtext:
+                    llama_dropin.write_text(
+                        dtext.replace("--host 0.0.0.0", "--host 127.0.0.1"),
+                        encoding="utf-8",
+                    )
+                    changes.append("Migrated splitch-llama.service.d/99-splitch-runtime.conf --host 0.0.0.0 -> 127.0.0.1")
 
     if sys.platform == "win32" and not os.getenv("PYTEST_CURRENT_TEST"):
         with contextlib.suppress(OSError, subprocess.TimeoutExpired):

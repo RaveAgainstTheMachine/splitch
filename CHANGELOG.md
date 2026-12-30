@@ -3,6 +3,19 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.89.1] - 2026-12-30
+
+### Live Cluster Bugfixes & `v0.89.0` Benchmark Refresh
+- **LIVE-1 — Fix Gaming-Mode Toggle `TypeError` & Instant OFF Cooldown Clear (`backend/router/telemetry.py`, `tests/test_live_hardening_v0891.py`):**
+  - Fixed `ClusterState.update_control(gaming_mode=True)` crashing with HTTP 500 `TypeError` (missing `node.telemetry` argument to `_auto_evict_loaded_models`), and cleared `yield_until_ts` / `gaming_yield` / `*_gpu_cooldown` immediately when Gaming Mode is explicitly toggled `False`.
+- **LIVE-2 — Migrate Linux Systemd Drop-In to Loopback (`backend/shared/updater.py`, `tests/test_live_hardening_v0891.py`):**
+  - Extended `reconcile_os_services()` to also migrate `~/.config/systemd/user/splitch-llama.service.d/99-splitch-runtime.conf` from `--host 0.0.0.0` to `--host 127.0.0.1`, ensuring upgraded workers with runtime overrides bind strictly loopback.
+- **LIVE-3 — Unify Duplicate `_is_amd_igpu()` & Add Radeon 610M Support (`backend/shared/gpu_probe.py`, `tests/test_live_hardening_v0891.py`):**
+  - Removed shadowed duplicate `_is_amd_igpu()` definition and unified Linux/Windows APU detection (including `610m` / `raphael`) so mixed NVIDIA dGPU + AMD iGPU hosts retain `cuda` backend recommendation.
+- **LIVE-4 — Refresh Live Cluster Benchmarks & KV Script Fix (`scripts/bench_kv_resume.py`, `docs/wiki/Benchmarks.md`, `README.md`, `docs/wiki/Home.md`):**
+  - Fixed `scripts/bench_kv_resume.py` to strip `<node>/` model prefixes before calling `/api/kv/nodes/{node}/save|restore`.
+  - Refreshed `docs/wiki/Benchmarks.md`, `README.md`, and `docs/wiki/Home.md` with empirical `v0.89.0` measurements including direct raw-engine baseline vs Splitch router overhead (`-1.14%`), KV-prefix resume (`13.2×`–`22.7×`), and Gaming-Mode yield (`23.6 ms`).
+
 ## [0.89.0] - 2026-12-29
 
 ### Full-Surface Security Audit #2 (Execution, Sandbox, Media, KV, Swarm, Agent CSRF & Updater)
