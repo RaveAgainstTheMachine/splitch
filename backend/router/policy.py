@@ -187,6 +187,34 @@ def estimate_node_model_vram_mb(node: NodeStatus, target_model: str) -> float:
     return float(est) if est is not None and est > 0 else 0.0
 
 
+def is_external_vram_busy(node: NodeStatus, guards: GuardConfig) -> bool:
+    """Return True when external (non-LLM) VRAM usage should trigger Gaming-Mode yield.
+
+    Triggers when either:
+    1. Non-LLM VRAM reaches ``guards.non_llm_vram_threshold_mb`` (default 4096 MB), OR
+    2. VRAM-pressure early-yield: ``yield_on_gaming`` is enabled, an LLM is currently
+       loaded on the GPU, non-LLM VRAM exceeds desktop idle (>= min(threshold, 1536 MB)),
+       and free VRAM has dropped below 2048 MB — evicting the LLM *before* a launching
+       3D game spills its initial Vulkan/DX12 heaps over PCIe into system RAM.
+    """
+    if node.role != "gpu" or node.telemetry is None:
+        return False
+    non_llm_mb, _gpu_util, vram_total, vram_free = watched_gpu_metrics(node)
+    if non_llm_mb >= guards.non_llm_vram_threshold_mb:
+        return True
+    if not node.yield_on_gaming or vram_total <= 0:
+        return False
+    t = node.telemetry
+    has_loaded_llm = any(
+        m.status == "loaded"
+        for m in (*t.models, *t.strata_models, *t.mlx_models)
+    )
+    if not has_loaded_llm:
+        return False
+    early_non_llm_mb = min(float(guards.non_llm_vram_threshold_mb), 1536.0)
+    return non_llm_mb >= early_non_llm_mb and vram_free < 2048.0
+
+
 def check_node_eligibility(
     node: NodeStatus | None,
     target_model: str,
@@ -224,8 +252,8 @@ def check_node_eligibility(
     )
 
     if node.role == "gpu":
-        non_llm_mb, gpu_util, vram_total, vram_free = watched_gpu_metrics(node)
-        if non_llm_mb >= guards.non_llm_vram_threshold_mb:
+        _non_llm_mb, gpu_util, vram_total, vram_free = watched_gpu_metrics(node)
+        if is_external_vram_busy(node, guards):
             return f"{node.node_id}_gpu_busy_app"
         if gpu_util >= guards.max_external_gpu_util_percent and not is_splitch_recently_active(node):
             return f"{node.node_id}_gpu_busy"

@@ -6,6 +6,8 @@ This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0
 ## [0.90.0] - 2026-12-30
 
 ### Public Beta Release — Cross-Platform Hardware Validation, WDDM Telemetry Fixes & Live Demos
+- **YIELD-1 — VRAM-Pressure Early-Yield Before PCIe Spill (`backend/router/policy.py`, `backend/router/telemetry.py`, `tests/test_live_hardening_v0891.py`):**
+  - Added `is_external_vram_busy()` early-yield guard: when `yield_on_gaming` is enabled and an LLM is loaded, non-LLM VRAM `>= 1,536 MB` combined with `< 2,048 MB` free VRAM immediately triggers `gpu_busy_app` eviction *before* a launching 3D game exhausts VRAM and spills Vulkan/DX12 heaps over PCIe into system RAM.
 - **WIN-1 — Windows 11 WDDM PDH `DWORD` `restype` & Per-Process VRAM Merge (`backend/shared/gpu_probe.py`, `tests/test_windows_parity_v3.py`, `docs/wiki/Support-Matrix.md`):**
   - Fixed `pdh.dll` `ctypes` return-type sign-extension (`wintypes.DWORD`) so `PDH_MORE_DATA` (`0x800007D2`) succeeds reliably on 64-bit Windows 11.
   - Added `_merge_windows_pdh_processes()` to backfill real Win32 PDH per-process VRAM onto WDDM `nvidia-smi pmon` rows (`reclaimable_llm_mb` and `non_llm_vram_mb` accurate under WDDM).

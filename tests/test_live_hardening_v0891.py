@@ -178,3 +178,56 @@ def test_parse_mac_ioaccelerator_util() -> None:
     sample = '"PerformanceStatistics" = {"Alloc system memory"=10207838208,"Device Utilization %"=42,"In use system memory"=25444352}'
     assert parse_mac_ioaccelerator_util(sample) == 42.0
     assert parse_mac_ioaccelerator_util("") == 0.0
+
+
+def test_vram_pressure_early_yield_prevents_game_pcie_spill() -> None:
+    """When a 20 GB LLM is loaded on a 24 GB GPU, early-yield fires before VRAM exhaustion."""
+    from backend.router.config import GuardConfig
+    from backend.router.policy import check_node_eligibility, is_external_vram_busy
+    from backend.shared.models import ControlState, NodeStatus, NodeTelemetry
+
+    guards = GuardConfig(non_llm_vram_threshold_mb=4096.0)
+    control = ControlState()
+
+    def _make_node(non_llm_mb: float, vram_free_mb: float, loaded: bool) -> NodeStatus:
+        tel = NodeTelemetry(
+            node_id="pc",
+            platform="linux",
+            timestamp=1700000000.0,
+            engine="llama-server",
+            engine_healthy=True,
+            vram_total_mb=24564.0,
+            vram_used_mb=24564.0 - vram_free_mb,
+            vram_free_mb=vram_free_mb,
+            non_llm_vram_mb=non_llm_mb,
+            gpu_util_percent=12.0,
+            models=[{"id": "Qwen3.8-27B", "status": "loaded" if loaded else "unloaded"}],
+        )
+        return NodeStatus(
+            node_id="pc",
+            display_name="PC",
+            role="gpu",
+            agent_url="https://127.0.0.1:8090",
+            engine_url="http://127.0.0.1:8081",
+            yield_on_gaming=True,
+            online=True,
+            telemetry=tel,
+        )
+
+    # 1. Launching 3D game grabs 1.8 GB non-LLM VRAM with only 1.6 GB free -> early-yield fires!
+    launching = _make_node(non_llm_mb=1800.0, vram_free_mb=1600.0, loaded=True)
+    assert is_external_vram_busy(launching, guards) is True
+    assert check_node_eligibility(launching, "Qwen3.8-27B", control, guards) == "pc_gpu_busy_app"
+
+    # 2. Idle desktop (950 MB non-LLM) does NOT falsely yield even when VRAM headroom is tight
+    idle_desktop = _make_node(non_llm_mb=950.0, vram_free_mb=1600.0, loaded=True)
+    assert is_external_vram_busy(idle_desktop, guards) is False
+    assert check_node_eligibility(idle_desktop, "Qwen3.8-27B", control, guards) is None
+
+    # 3. Plenty of free VRAM (3500 MB) does NOT trigger early-yield below 4096 MB threshold
+    plenty_free = _make_node(non_llm_mb=1800.0, vram_free_mb=3500.0, loaded=True)
+    assert is_external_vram_busy(plenty_free, guards) is False
+
+    # 4. No LLM loaded -> early-yield does not fire below standard 4096 MB threshold
+    no_llm = _make_node(non_llm_mb=2200.0, vram_free_mb=1600.0, loaded=False)
+    assert is_external_vram_busy(no_llm, guards) is False

@@ -31,6 +31,7 @@ from backend.router.config import (
 from backend.router.policy import (
     RouteDecision,
     check_node_eligibility,
+    is_external_vram_busy,
     is_splitch_recently_active,
     watched_gpu_metrics,
 )
@@ -821,7 +822,7 @@ class ClusterState:
                 node.last_splitch_work_ts = time.time()
             non_llm_mb, gpu_util, _, _ = watched_gpu_metrics(node)
             is_ext_gpu_busy = node.role == "gpu" and (
-                non_llm_mb >= self.config.guards.non_llm_vram_threshold_mb
+                is_external_vram_busy(node, self.config.guards)
                 or (
                     gpu_util >= self.config.guards.max_external_gpu_util_percent
                     and not is_splitch_recently_active(node)
