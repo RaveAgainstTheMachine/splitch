@@ -1102,6 +1102,44 @@ def parse_windows_pdh_samples(samples: list[dict[str, Any]]) -> dict[str, float]
     }
 
 
+def _merge_windows_pdh_processes(
+    nv_procs: list[GpuProcess],
+    pdh_procs: list[GpuProcess],
+) -> list[GpuProcess]:
+    """Merge Win32 PDH per-process VRAM into `nvidia-smi pmon` rows on Windows WDDM.
+
+    Windows WDDM `nvidia-smi pmon` emits `-` (`vram_mb=0.0`) for DirectX/Vulkan and CUDA
+    processes. When PDH samples are available, backfill `vram_mb` by PID onto `nv_procs`
+    and include any PDH processes (such as `llama-server.exe` or DX12 games) missing from
+    `nv_procs`.
+    """
+    if not nv_procs:
+        return list(pdh_procs)
+    if not pdh_procs:
+        return list(nv_procs)
+    pdh_by_pid = {p.pid: p for p in pdh_procs}
+    merged: list[GpuProcess] = []
+    seen_pids: set[int] = set()
+    for p in nv_procs:
+        seen_pids.add(p.pid)
+        pdh_match = pdh_by_pid.get(p.pid)
+        if pdh_match is not None and p.vram_mb <= 0.0 and pdh_match.vram_mb > 0.0:
+            merged.append(
+                p.model_copy(
+                    update={
+                        "vram_mb": pdh_match.vram_mb,
+                        "is_llm": p.is_llm or pdh_match.is_llm,
+                    }
+                )
+            )
+        else:
+            merged.append(p)
+    for p in pdh_procs:
+        if p.pid not in seen_pids and p.vram_mb > 0.0:
+            merged.append(p)
+    return merged
+
+
 def _default_pid_name_lookup(pid: int) -> str:
     try:
         proc = psutil.Process(pid)
@@ -1187,6 +1225,11 @@ def _collect_windows_pdh_raw_sync() -> tuple[dict[str, float], list[dict[str, An
         from ctypes import wintypes
 
         pdh = ctypes.WinDLL("pdh.dll")
+        pdh.PdhOpenQueryW.restype = wintypes.DWORD
+        pdh.PdhAddEnglishCounterW.restype = wintypes.DWORD
+        pdh.PdhCollectQueryData.restype = wintypes.DWORD
+        pdh.PdhGetFormattedCounterArrayW.restype = wintypes.DWORD
+        pdh.PdhCloseQuery.restype = wintypes.DWORD
         h_query = wintypes.HANDLE()
         if pdh.PdhOpenQueryW(None, 0, ctypes.byref(h_query)) != 0:
             return {}, []
@@ -1463,8 +1506,10 @@ async def collect_all_gpus(
         else base_merged
     )
 
-    # Map NVIDIA pmon process gpu_index onto final merged indices using bus_id when present
-    final_procs = nv_procs if nv_procs else pdh_procs
+    # Map NVIDIA pmon process gpu_index onto final merged indices using bus_id when present.
+    # On Windows 11 WDDM, `nvidia-smi pmon` reports `-` (0.0 MiB) for per-process VRAM, so
+    # backfill real Dedicated/Local VRAM from Win32 PDH (`\GPU Process Memory(*)`) by PID.
+    final_procs = _merge_windows_pdh_processes(nv_procs, pdh_procs)
     bus_to_final = {g.bus_id: g.index for g in merged if g.bus_id}
     for proc in final_procs:
         if proc.gpu_bus_id and proc.gpu_bus_id in bus_to_final:

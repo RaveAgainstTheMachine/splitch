@@ -451,3 +451,34 @@ def test_w2_8_windows_packaging_artifacts() -> None:
 
     workflow_text = (root / ".github" / "workflows" / "release-windows.yml").read_text(encoding="utf-8")
     assert "pyinstaller" in workflow_text.lower()
+
+
+def test_w2_9_merge_windows_pdh_processes_backfills_wddm_vram() -> None:
+    from backend.shared.gpu_probe import _merge_windows_pdh_processes
+    from backend.shared.models import GpuProcess
+
+    # Windows 11 WDDM nvidia-smi pmon reports 0.0 MiB ('-') for all processes
+    nv_procs = [
+        GpuProcess(pid=12396, name="llama-server.ex", vram_mb=0.0, is_llm=True, gpu_index=0, gpu_bus_id="0000:01:00.0"),
+        GpuProcess(pid=2600, name="firefox.exe", vram_mb=0.0, is_llm=False, gpu_index=0, gpu_bus_id="0000:01:00.0"),
+    ]
+    pdh_procs = [
+        GpuProcess(pid=12396, name="llama-server.exe", vram_mb=14756.3, is_llm=True, gpu_index=0),
+        GpuProcess(pid=2600, name="firefox.exe", vram_mb=204.2, is_llm=False, gpu_index=0),
+        GpuProcess(pid=2024, name="dwm.exe", vram_mb=884.9, is_llm=False, gpu_index=0),
+    ]
+
+    merged = _merge_windows_pdh_processes(nv_procs, pdh_procs)
+    by_pid = {p.pid: p for p in merged}
+    assert by_pid[12396].vram_mb == 14756.3
+    assert by_pid[12396].is_llm is True
+    assert by_pid[12396].gpu_bus_id == "0000:01:00.0"
+    assert by_pid[2600].vram_mb == 204.2
+    assert by_pid[2600].is_llm is False
+    assert by_pid[2024].vram_mb == 884.9
+    assert by_pid[2024].is_llm is False
+
+    # Non-zero nvidia-smi VRAM (e.g. Linux TCC/NVML) is preserved verbatim
+    linux_nv = [GpuProcess(pid=99, name="llama-server", vram_mb=12000.0, is_llm=True, gpu_index=0)]
+    assert _merge_windows_pdh_processes(linux_nv, [])[0].vram_mb == 12000.0
+    assert _merge_windows_pdh_processes([], pdh_procs) == pdh_procs
