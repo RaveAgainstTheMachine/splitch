@@ -246,7 +246,11 @@ def test_tray_restart_stamp_roundtrip_and_boundaries(
 
 
 def test_macos_launchctl_service_labels_present_in_updater() -> None:
-    updater_src = (REPO_ROOT / "backend" / "shared" / "updater.py").read_text(encoding="utf-8")
+    import inspect
+
+    from backend.shared.updater import _restart_active_services
+
+    updater_src = inspect.getsource(_restart_active_services)
     for label in (
         "com.splitch.agent",
         "ai.splitch.agent",

@@ -32,10 +32,14 @@ while IFS= read -r f; do
     backend/shared/secrets.py|\
     backend/shared/security.py|\
     backend/shared/updater.py|\
+    backend/shared/updater/*|\
     backend/shared/breadcrumb.py|\
     backend/shared/tls.py|\
     backend/shared/cluster_join.py|\
     backend/shared/engines.py|\
+    backend/shared/engines/*|\
+    backend/cli_commands/tls.py|\
+    backend/cli_commands/secrets.py|\
     backend/shared/archive.py|\
     backend/shared/runtime_manifest.py|\
     backend/router/app.py|\

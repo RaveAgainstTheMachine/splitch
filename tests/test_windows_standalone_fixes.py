@@ -208,15 +208,17 @@ def test_build_local_agent_cmd_preserves_pythonw_on_non_windows(
 
 
 def test_cmd_up_logs_agent_output_and_checks_early_exit() -> None:
-    src = CLI_PY.read_text(encoding="utf-8")
-    tree = ast.parse(src, filename=str(CLI_PY))
+    import inspect
+    import textwrap
+
+    seg = textwrap.dedent(inspect.getsource(cli._cmd_up))
+    tree = ast.parse(seg)
     cmd_up_node = next(
         (n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_cmd_up"),
         None,
     )
-    assert cmd_up_node is not None, "_cmd_up not found in backend/cli.py"
+    assert cmd_up_node is not None, "_cmd_up not found"
 
-    seg = ast.get_source_segment(src, cmd_up_node) or ""
     assert "logs" in seg and "agent.log" in seg, (
         "_cmd_up must open agent.log inside <data_root>/logs/"
     )
@@ -395,14 +397,10 @@ def test_desktop_shortcuts_recreate_endpoint_headless_and_desktop(
 
 
 def test_cmd_up_prefers_cluster_ca_pem_over_leaf_router_crt() -> None:
-    src = CLI_PY.read_text(encoding="utf-8")
-    tree = ast.parse(src, filename=str(CLI_PY))
-    cmd_up_node = next(
-        (n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_cmd_up"),
-        None,
-    )
-    assert cmd_up_node is not None
-    seg = ast.get_source_segment(src, cmd_up_node) or ""
+    import inspect
+    import textwrap
+
+    seg = textwrap.dedent(inspect.getsource(cli._cmd_up))
     assert "cluster-ca.pem" in seg, (
         "_cmd_up must resolve sibling cluster-ca.pem for SPLITCH_CA_BUNDLE instead of leaf router.crt"
     )
@@ -438,19 +436,24 @@ def test_maybe_start_local_llama_server_skips_when_port_already_listening(
 
 
 def test_engines_resets_windows_dir_acls_after_swap_and_cli_catches_oserror() -> None:
-    engines_src = (REPO_ROOT / "backend" / "shared" / "engines.py").read_text(encoding="utf-8")
-    assert "def _reset_windows_dir_acls(" in engines_src
-    assert '"/reset"' in engines_src
-    assert engines_src.count("_reset_windows_dir_acls(managed_dir)") >= 2
+    import inspect
+    import textwrap
 
-    cli_src = CLI_PY.read_text(encoding="utf-8")
-    tree = ast.parse(cli_src, filename=str(CLI_PY))
-    fn = next(
-        (n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_resolve_local_llama_binary"),
-        None,
+    from backend.shared.engines import (
+        _reset_windows_dir_acls,
+        install_llama_from_archives,
+        install_sd_from_archives,
     )
-    assert fn is not None
-    seg = ast.get_source_segment(cli_src, fn) or ""
+
+    reset_src = inspect.getsource(_reset_windows_dir_acls)
+    assert "def _reset_windows_dir_acls(" in reset_src
+    assert '"/reset"' in reset_src
+    llama_src = inspect.getsource(install_llama_from_archives)
+    sd_src = inspect.getsource(install_sd_from_archives)
+    assert "_reset_windows_dir_acls(managed_dir)" in llama_src
+    assert "_reset_windows_dir_acls(managed_dir)" in sd_src
+
+    seg = textwrap.dedent(inspect.getsource(cli._resolve_local_llama_binary))
     assert "except OSError" in seg
 
 

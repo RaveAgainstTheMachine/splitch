@@ -255,12 +255,27 @@ def _calls_named(node: ast.AST, fn_name: str) -> list[ast.Call]:
 
 
 def test_updater_should_build_ui_uses_ignore_scripts() -> None:
-    updater_path = Path(__file__).resolve().parents[1] / "backend" / "shared" / "updater.py"
-    tree = ast.parse(updater_path.read_text(encoding="utf-8"))
+    import inspect
+    import textwrap
+
+    from backend.shared.updater import (
+        _rebuild_dashboard_bundle,
+        fix_doctor_issues,
+        perform_rollback,
+        perform_update,
+    )
+
+    def _fn_ast(fn: object) -> ast.FunctionDef:
+        parsed = ast.parse(textwrap.dedent(inspect.getsource(fn)))
+        node = parsed.body[0]
+        assert isinstance(node, ast.FunctionDef)
+        return node
+
     funcs = {
-        node.name: node
-        for node in tree.body
-        if isinstance(node, ast.FunctionDef)
+        "_rebuild_dashboard_bundle": _fn_ast(_rebuild_dashboard_bundle),
+        "perform_update": _fn_ast(perform_update),
+        "perform_rollback": _fn_ast(perform_rollback),
+        "fix_doctor_issues": _fn_ast(fix_doctor_issues),
     }
 
     rebuild_fn = funcs["_rebuild_dashboard_bundle"]

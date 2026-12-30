@@ -3,6 +3,19 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.91.0] - 2026-12-30
+
+### Backend Modularization — `engines`, `updater`, and `cli_commands` Packages
+- **ARCH-1 — Split `backend/shared/engines.py` into `backend/shared/engines/` (`tests/test_v091_modularization.py`):**
+  - Decomposed the 2,127-line engine monolith into focused single-responsibility submodules (`models.py`, `common.py`, `llama.py`, `service.py`, `sd.py`, `mlx_ollama.py`, `detect.py`, `install.py`) with 100% public & internal symbol parity re-exported from `backend/shared/engines/__init__.py`.
+  - Preserved `mlx_server.py` shim path resolution (`parents[1]`) and `install_llama_service(host="127.0.0.1")` loopback default.
+- **ARCH-2 — Split `backend/shared/updater.py` into `backend/shared/updater/` (`tests/test_v091_modularization.py`):**
+  - Decomposed the 2,474-line updater/doctor monolith into focused submodules (`models.py`, `env.py`, `probes.py`, `doctor.py`, `services.py`, `bundle.py`, `git_ops.py`, `rollback.py`) with 100% symbol parity via `backend/shared/updater/__init__.py`.
+- **ARCH-3 — Modularize `backend/cli.py` into `backend/cli_commands/` (`tests/test_v091_modularization.py`):**
+  - Extracted CLI command handlers into `backend/cli_commands/` (`common.py`, `runtime.py`, `services.py`, `tls.py`, `secrets.py`, `ops.py`, `desktop.py`), retaining `backend/cli.py` as a thin argparse entrypoint + facade compatible with `pyproject.toml` and PyInstaller (`infra/windows/splitch.spec`).
+- **SEC-1 — Release Gate Parity for Split Security Modules (`scripts/check-release-gate.sh`, `tests/test_v091_modularization.py`):**
+  - Extended `scripts/check-release-gate.sh` to guard `backend/shared/updater/*`, `backend/shared/engines/*`, `backend/cli_commands/tls.py`, and `backend/cli_commands/secrets.py` so zero security-sensitive code escapes human/cross-family review gates.
+
 ## [0.90.0] - 2026-12-30
 
 ### Public Beta Release — Cross-Platform Hardware Validation, WDDM Telemetry Fixes & Live Demos
