@@ -150,3 +150,31 @@ def test_parse_rocm_json_tolerates_rocm10_warning_prefix_and_marks_raphael_unifi
     assert gpus[0].bus_id == "0000:0f:00.0"
     assert gpus[0].is_unified is True
     assert gpus[0].temp_c == 34.0
+
+
+def test_mlx_model_manager_auto_unloads_after_idle_timeout(tmp_path: Path) -> None:
+    from backend.shared.mlx_server import MlxModelManager
+
+    mgr = MlxModelManager(tmp_path, idle_timeout_s=60.0)
+    mgr.active_model_id = "qwen-9b-mlx"
+    mgr.model = object()
+    mgr.tokenizer = object()
+    mgr.last_used_ts = 100.0
+
+    # Before idle timeout: stays loaded
+    assert mgr.evict_if_idle(now=130.0) is False
+    assert mgr.active_model_id == "qwen-9b-mlx"
+
+    # Past idle timeout: auto-unloads and drops model/tokenizer refs
+    assert mgr.evict_if_idle(now=161.0) is True
+    assert mgr.active_model_id is None
+    assert mgr.model is None
+    assert mgr.tokenizer is None
+
+
+def test_parse_mac_ioaccelerator_util() -> None:
+    from backend.shared.gpu_probe import parse_mac_ioaccelerator_util
+
+    sample = '"PerformanceStatistics" = {"Alloc system memory"=10207838208,"Device Utilization %"=42,"In use system memory"=25444352}'
+    assert parse_mac_ioaccelerator_util(sample) == 42.0
+    assert parse_mac_ioaccelerator_util("") == 0.0

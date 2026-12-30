@@ -3,6 +3,14 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.89.3] - 2026-12-30
+
+### Apple Silicon MLX Auto-Idle Unload & Live Metal GPU Utilization
+- **MAC-1 — MLX-LM `--sleep-idle-seconds` Auto-Unload Watchdog (`backend/shared/mlx_server.py`, `tests/test_live_hardening_v0891.py`):**
+  - Added `--sleep-idle-seconds` (default `600`s via `SPLITCH_MLX_IDLE_SECONDS`, matching `llama-server`) and non-blocking `MlxModelManager.evict_if_idle()` daemon watchdog so idle MLX models release Metal unified RAM (`gc.collect()` + `mx.clear_cache()`) instead of holding 9+ GB indefinitely in macOS compressed memory.
+- **MAC-2 — Apple Silicon Live Metal GPU Utilization (`backend/shared/gpu_probe.py`, `tests/test_live_hardening_v0891.py`):**
+  - Added `parse_mac_ioaccelerator_util()` querying `ioreg -r -c IOAccelerator -d 2` (`"Device Utilization %"`) inside `_collect_mac_gpu_async()` instead of reporting hardcoded `0.0%`.
+
 ## [0.89.2] - 2026-12-30
 
 ### ROCm 10.2 Telemetry Hardening, AMD Linux Doctor Hints & Windows CI Fix

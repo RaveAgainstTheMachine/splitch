@@ -921,10 +921,29 @@ def summarize_gpus(gpus: list[GpuDevice]) -> dict[str, Any]:
     }
 
 
+def parse_mac_ioaccelerator_util(raw: str) -> float:
+    """Extract Apple Silicon Metal `Device Utilization %` from `ioreg -r -c IOAccelerator -d 2`."""
+    if not raw:
+        return 0.0
+    m = re.search(r'"Device Utilization %"\s*=\s*(\d+(?:\.\d+)?)', raw)
+    if not m:
+        return 0.0
+    try:
+        return round(min(100.0, max(0.0, float(m.group(1)))), 1)
+    except ValueError:
+        return 0.0
+
+
 async def _collect_mac_gpu_async() -> list[GpuDevice]:
     sysctl_bin = "/usr/sbin/sysctl" if Path("/usr/sbin/sysctl").exists() else "sysctl"
     _, brand = await _run_async([sysctl_bin, "-n", "machdep.cpu.brand_string"])
     _, wired_cap = await _run_async([sysctl_bin, "-n", "iogpu.wired_limit_mb"])
+    util_pct = 0.0
+    ioreg_bin = "/usr/sbin/ioreg" if Path("/usr/sbin/ioreg").exists() else shutil.which("ioreg")
+    if ioreg_bin:
+        rc_io, io_out = await _run_async([ioreg_bin, "-r", "-c", "IOAccelerator", "-d", "2"])
+        if rc_io == 0 and io_out:
+            util_pct = parse_mac_ioaccelerator_util(io_out)
     mem = psutil.virtual_memory()
     total_mb = round(mem.total / (1024 * 1024), 1)
     avail_mb = round(mem.available / (1024 * 1024), 1)
@@ -943,7 +962,7 @@ async def _collect_mac_gpu_async() -> list[GpuDevice]:
             vram_total_mb=cap_mb,
             vram_used_mb=vram_used,
             vram_free_mb=vram_free,
-            util_percent=0.0,
+            util_percent=util_pct,
             temp_c=None,
             non_llm_vram_mb=0.0,
             is_unified=True,

@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import gc
 import json
+import os
 import sys
 import threading
 import time
@@ -42,13 +43,20 @@ def discover_mlx_models(models_dir: Path) -> dict[str, Path]:
 class MlxModelManager:
     """Thread-safe single-active-model holder with explicit Apple Unified Memory eviction."""
 
-    def __init__(self, models_dir: Path, kv_bits: int | None = None) -> None:
+    def __init__(
+        self,
+        models_dir: Path,
+        kv_bits: int | None = None,
+        idle_timeout_s: float = 600.0,
+    ) -> None:
         self.models_dir = models_dir
         self.kv_bits = kv_bits
+        self.idle_timeout_s = max(0.0, float(idle_timeout_s))
         self._lock = threading.Lock()
         self.active_model_id: str | None = None
         self.model: Any = None
         self.tokenizer: Any = None
+        self.last_used_ts: float = 0.0
 
     def list_models(self) -> list[dict[str, Any]]:
         discovered = discover_mlx_models(self.models_dir)
@@ -88,6 +96,7 @@ class MlxModelManager:
 
         with self._lock:
             if self.active_model_id == model_id and self.model is not None:
+                self.last_used_ts = time.monotonic()
                 return
             self._unload_unlocked(mx)
             ref = self._resolve_model_ref(model_id)
@@ -95,19 +104,51 @@ class MlxModelManager:
             self.model = model
             self.tokenizer = tokenizer
             self.active_model_id = model_id
+            self.last_used_ts = time.monotonic()
 
-    def _unload_unlocked(self, mx: Any) -> None:
+    def _unload_unlocked(self, mx: Any = None) -> None:
         self.model = None
         self.tokenizer = None
         self.active_model_id = None
+        self.last_used_ts = 0.0
         gc.collect()
-        clear_fn = getattr(mx, "clear_cache", None)
-        if callable(clear_fn):
-            clear_fn()
-        else:
-            metal = getattr(mx, "metal", None)
-            if metal is not None and callable(getattr(metal, "clear_cache", None)):
-                metal.clear_cache()
+        if mx is not None:
+            clear_fn = getattr(mx, "clear_cache", None)
+            if callable(clear_fn):
+                clear_fn()
+            else:
+                metal = getattr(mx, "metal", None)
+                if metal is not None and callable(getattr(metal, "clear_cache", None)):
+                    metal.clear_cache()
+
+    def evict_if_idle(self, now: float | None = None) -> bool:
+        """Unload the active MLX model if idle longer than `idle_timeout_s` (non-blocking)."""
+        if self.idle_timeout_s <= 0.0 or self.active_model_id is None:
+            return False
+        if not self._lock.acquire(blocking=False):
+            return False
+        try:
+            if self.active_model_id is None or self.last_used_ts <= 0.0:
+                return False
+            cur = time.monotonic() if now is None else float(now)
+            if (cur - self.last_used_ts) < self.idle_timeout_s:
+                return False
+            mx: Any = None
+            try:
+                import mlx.core as _mx  # type: ignore[import-not-found]
+
+                mx = _mx
+            except ImportError:
+                mx = None
+            evicted_id = self.active_model_id
+            self._unload_unlocked(mx)
+            sys.stderr.write(
+                f"[splitch-mlx] Auto-unloaded idle model '{evicted_id}' "
+                f"after {self.idle_timeout_s:.0f}s idle\n"
+            )
+            return True
+        finally:
+            self._lock.release()
 
     def unload(self, model_id: str | None = None) -> None:
         import mlx.core as mx  # type: ignore[import-not-found]
@@ -166,7 +207,11 @@ class MlxModelManager:
         with self._lock:
             if self.model is None or self.tokenizer is None:
                 raise RuntimeError("MLX model was unloaded during generation")
-            yield from stream_generate(self.model, self.tokenizer, prompt, **kwargs)
+            self.last_used_ts = time.monotonic()
+            try:
+                yield from stream_generate(self.model, self.tokenizer, prompt, **kwargs)
+            finally:
+                self.last_used_ts = time.monotonic()
 
 
 def _make_handler(manager: MlxModelManager):
@@ -391,23 +436,52 @@ def _make_handler(manager: MlxModelManager):
 
 
 def main(argv: list[str] | None = None) -> int:
+    default_idle = 600
+    try:
+        default_idle = max(0, int(os.environ.get("SPLITCH_MLX_IDLE_SECONDS", "600")))
+    except ValueError:
+        default_idle = 600
+
     parser = argparse.ArgumentParser(description="Splitch managed MLX-LM OpenAI server")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8081)
     parser.add_argument("--models-dir", default=str(Path.home() / "models" / "mlx"))
     parser.add_argument("--kv-bits", type=int, choices=[4, 8], default=None)
+    parser.add_argument("--sleep-idle-seconds", type=int, default=default_idle)
     args = parser.parse_args(argv)
 
     models_dir = Path(args.models_dir).expanduser()
     models_dir.mkdir(parents=True, exist_ok=True)
-    manager = MlxModelManager(models_dir, kv_bits=args.kv_bits)
+    manager = MlxModelManager(
+        models_dir, kv_bits=args.kv_bits, idle_timeout_s=float(args.sleep_idle_seconds)
+    )
+    stop_idle = threading.Event()
+    idle_thread: threading.Thread | None = None
+    if manager.idle_timeout_s > 0.0:
+        poll_s = min(15.0, max(1.0, manager.idle_timeout_s / 4.0))
+
+        def _idle_watchdog() -> None:
+            while not stop_idle.wait(poll_s):
+                manager.evict_if_idle()
+
+        idle_thread = threading.Thread(
+            target=_idle_watchdog, name="splitch-mlx-idle", daemon=True
+        )
+        idle_thread.start()
+
     server = ThreadingHTTPServer((args.host, args.port), _make_handler(manager))
-    print(f"[splitch-mlx] Serving MLX models from {models_dir} on http://{args.host}:{args.port}")
+    print(
+        f"[splitch-mlx] Serving MLX models from {models_dir} on http://{args.host}:{args.port} "
+        f"(idle_unload={int(manager.idle_timeout_s)}s)"
+    )
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         return 0
     finally:
+        stop_idle.set()
+        if idle_thread is not None:
+            idle_thread.join(timeout=1.0)
         server.server_close()
     return 0
 
