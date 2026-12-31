@@ -22,9 +22,9 @@ This roadmap is organized by **milestone and maturity — not calendar dates**. 
 
 ---
 
-## Next — Game-Changing Local-First Capabilities (`v0.9x` → `v1.0`)
+## Next — Multi-Node & Local-First Capabilities (`v0.9x` → `v1.0`)
 
-Features uniquely possible when you own a multi-node local cluster instead of renting stateless cloud APIs:
+Features built specifically for owning a multi-node local cluster instead of renting stateless cloud APIs:
 
 ### 1. Next-Gen Local Agent Harness
 - **Dead-End Rewind (KV + Git Time-Travel):** When an agent hits consecutive test failures or a loop, rewind *both* the raw KV-cache snapshot and an ephemeral git checkpoint back to pre-attempt state — injecting only a 3-line dead-end tombstone so failed attempts never poison context.
