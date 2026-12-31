@@ -194,4 +194,4 @@ Start at the [Wiki Home](docs/wiki/Home.md) ([API Reference](docs/wiki/API-Refer
 ./scripts/preflight.sh   # leak scan, SemVer parity, ruff, Vitest, tsc/vite build, pytest
 ```
 
-Questions or ideas: [GitHub Discussions](https://github.com/RaveAgainstTheMachine/splitch/discussions) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [MIT License](LICENSE)
+Questions or ideas: [GitHub Discussions](https://github.com/RaveAgainstTheMachine/splitch/discussions) · [Roadmap](ROADMAP.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [MIT License](LICENSE)
