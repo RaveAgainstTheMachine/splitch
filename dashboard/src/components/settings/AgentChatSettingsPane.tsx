@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Bell, Plus, Save, ShieldCheck, Trash2 } from "lucide-react";
+import { SettingsSectionHeader } from "./SettingsSectionHeader";
 import type {
   ApprovalPolicy,
   ChatRulesConfig,
@@ -109,6 +110,12 @@ export function AgentChatSettingsPane({
 
   return (
     <div className="settings-stack">
+      <SettingsSectionHeader
+        title="Agent Chat & Memory"
+        description="Tool approval boundaries, shell allow/deny lists, compaction, long-term memory, and web search."
+        scope="cluster"
+        scopeLabel="CLUSTER-WIDE"
+      />
       <form className="settings-stack" onSubmit={handleSaveSettings}>
         <div className="settings-subcard settings-stack">
           <div className="panel-head">
@@ -271,6 +278,36 @@ export function AgentChatSettingsPane({
               placeholder="rm -rf, sudo, git push, mkfs, dd if="
             />
           </label>
+
+          <div className="two-col">
+            <label className="media-field">
+              <span>Web Search Provider</span>
+              <select
+                value={settings.web_search_provider}
+                onChange={(e) =>
+                  setSettings({
+                    ...settings,
+                    web_search_provider: e.target.value as RuntimeSettings["web_search_provider"]
+                  })
+                }
+              >
+                <option value="auto">Auto (SearXNG → Brave → Tavily → Open Web)</option>
+                <option value="searxng">SearXNG Only</option>
+                <option value="brave">Brave Search Only</option>
+                <option value="tavily">Tavily AI Only</option>
+                <option value="off">Disabled</option>
+              </select>
+            </label>
+            <label className="media-field">
+              <span>SearXNG URL</span>
+              <input
+                type="url"
+                value={settings.searxng_url}
+                onChange={(e) => setSettings({ ...settings, searxng_url: e.target.value })}
+                placeholder="http://localhost:8888"
+              />
+            </label>
+          </div>
 
           <div className="row-actions">
             <label className="gaming-toggle">

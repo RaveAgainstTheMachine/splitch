@@ -41,9 +41,10 @@ curl http://localhost:8080/v1/models
 | `POST` | `/api/security/audit` | Run an on-demand supply-chain, OSV.dev CVE (`include_cve=true`), MCP, Skill, and binary integrity audit. |
 | `GET` | `/api/system/engine?check_remote=false&channel=tested` | Hardware accelerator detection, installed engines & managed runtimes (`uv`, `Node.js`), `installed_backend`, `backend_mismatch`, `supported_backends`, and version status against `tested` (CI-verified ceiling) or `latest` channel. |
 | `POST` | `/api/system/engine/install` | Install or switch managed inference/media engine backend (`llama.cpp` / `sd.cpp`, `auto`/`cuda`/`rocm`/`vulkan`/`sycl`/`metal`/`cpu`). |
-| `GET` | `/api/system/logs?target=agent&tail=200` | Read trailing lines (`1..1000`) from `router`, `agent`, `llama`, or `tray` logs (with `journalctl --user` fallback on Linux). Every line is scrubbed via `redact_secrets()` before returning. |
-| `GET` | `/api/system/services` | Inspect persistent background service status (`router`, `agent`, `llama`) across `systemd --user`, `launchd`, and Windows Task Scheduler. |
-| `POST` | `/api/system/services/{target}/restart` | Restart an allowlisted background service (`router`, `agent`, or `llama`); gated by `_assert_ui_update_allowed` and CSRF protection. |
+| `GET` | `/api/system/logs?target=agent&tail=200&node_id=` | Read trailing lines (`1..1000`) from `router`, `agent`, `llama`, or `tray` logs (with `journalctl --user` fallback on Linux). Optional `node_id` proxies to a registered worker agent's `/system/logs`. Every line is scrubbed via `redact_secrets()` on the host before returning. |
+| `GET` | `/api/system/services?node_id=` | Inspect persistent background service status (`router`, `agent`, `llama`) across `systemd --user`, `launchd`, and Windows Task Scheduler. Optional `node_id` proxies to a registered worker agent's `/system/services`. |
+| `POST` | `/api/system/services/{target}/restart?node_id=` | Restart an allowlisted background service (`router`, `agent`, or `llama`); gated by `_assert_ui_update_allowed` and CSRF protection. Optional `node_id` proxies to a registered worker agent (`router` target rejected on agents). |
+| `GET` | `/api/system/posture` | Aggregate sandbox backend and workspace ACL posture across the router host and all registered worker nodes in parallel (`ClusterPostureResponse`). |
 | `GET` | `/api/system/update-status?fetch=false` | Current version, git branch/SHA, dirty status, and upstream commit diff (`fetch=true` runs `git fetch`). |
 | `POST` | `/api/control` | Update `gaming_mode` (`bool`) and/or `force_node` (`"auto"` or node ID). |
 | `POST` | `/api/nodes` | Dynamically register or update a compute node (`NodeRegisterRequest`). |

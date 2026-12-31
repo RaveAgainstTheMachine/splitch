@@ -62,6 +62,8 @@ while IFS= read -r f; do
     backend/agent/workspace_acl.py|\
     backend/agent/engine_config_routes.py|\
     backend/agent/kv_routes.py|\
+    backend/agent/system_ops_routes.py|\
+    backend/shared/system_ops.py|\
     install.sh|\
     install.ps1|\
     scripts/check-release-gate.sh|\

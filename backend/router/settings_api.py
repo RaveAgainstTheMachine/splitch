@@ -10,6 +10,7 @@ import asyncio
 import contextlib
 import json
 import os
+import platform
 import sys
 import time
 from collections import deque
@@ -146,6 +147,10 @@ def apply_persisted_settings(cluster: ClusterState, data_dir: Path) -> None:
         g.auto_evict_on_yield = raw["auto_evict_on_yield"]
     if isinstance(raw.get("poll_interval_s"), (int, float)):
         r.poll_interval_s = max(1.0, float(raw["poll_interval_s"]))
+    if isinstance(raw.get("health_offline_threshold"), int) and not isinstance(raw.get("health_offline_threshold"), bool):
+        r.health_offline_threshold = max(1, min(20, raw["health_offline_threshold"]))
+    if isinstance(raw.get("health_online_threshold"), int) and not isinstance(raw.get("health_online_threshold"), bool):
+        r.health_online_threshold = max(1, min(10, raw["health_online_threshold"]))
     if isinstance(raw.get("auto_heavy_char_threshold"), int):
         r.auto_heavy_char_threshold = max(500, raw["auto_heavy_char_threshold"])
     if isinstance(raw.get("max_traces"), int):
@@ -272,6 +277,10 @@ def build_settings_router(
                 if os.getenv("SPLITCH_ENGINE_CHANNEL", "").strip().lower() == "latest"
                 else "tested"
             ),
+            health_offline_threshold=cluster.config.router.health_offline_threshold,
+            health_online_threshold=cluster.config.router.health_online_threshold,
+            router_host_label=(platform.node() or os.getenv("HOSTNAME", "") or "router").strip(),
+            router_platform=sys.platform,
         )
 
     def _write_settings(payload: dict) -> None:
@@ -314,6 +323,10 @@ def build_settings_router(
             g.auto_evict_on_yield = patch.auto_evict_on_yield
         if patch.poll_interval_s is not None:
             r.poll_interval_s = patch.poll_interval_s
+        if patch.health_offline_threshold is not None:
+            r.health_offline_threshold = patch.health_offline_threshold
+        if patch.health_online_threshold is not None:
+            r.health_online_threshold = patch.health_online_threshold
         if patch.auto_heavy_char_threshold is not None:
             r.auto_heavy_char_threshold = patch.auto_heavy_char_threshold
         if patch.max_traces is not None:
@@ -378,6 +391,8 @@ def build_settings_router(
             "yield_cooldown_s": current.yield_cooldown_s,
             "auto_evict_on_yield": current.auto_evict_on_yield,
             "poll_interval_s": current.poll_interval_s,
+            "health_offline_threshold": current.health_offline_threshold,
+            "health_online_threshold": current.health_online_threshold,
             "auto_heavy_char_threshold": current.auto_heavy_char_threshold,
             "max_traces": current.max_traces,
             "public_url": current.public_url,

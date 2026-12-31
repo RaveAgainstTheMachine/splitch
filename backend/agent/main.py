@@ -137,6 +137,7 @@ from backend.agent.sync import (
 from backend.agent.sync import (
     write_mcp_script,
 )
+from backend.agent.system_ops_routes import build_system_ops_agent_router
 from backend.agent.tools import (
     MUTATING_WORKSPACE_TOOLS as _MUTATING_WORKSPACE_TOOLS,
 )
@@ -1236,6 +1237,7 @@ app.include_router(build_colibri_agent_router(lambda: sys.modules[__name__]))
 app.include_router(build_mlx_agent_router(lambda: sys.modules[__name__]))
 app.include_router(build_jeveration_agent_router(lambda: sys.modules[__name__]))
 app.include_router(build_kv_agent_router(lambda: sys.modules[__name__]))
+app.include_router(build_system_ops_agent_router(lambda: sys.modules[__name__]))
 app.include_router(
     build_engine_config_router(
         get_storage_path=lambda: STORAGE_PATH,

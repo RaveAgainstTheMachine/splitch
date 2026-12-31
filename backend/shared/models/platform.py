@@ -343,6 +343,10 @@ class RuntimeSettings(BaseModel):
     memory_extract_model: str = "fast"
     memory_max_recall_tokens: int = 800
     engine_channel: Literal["tested", "latest"] = "tested"
+    health_offline_threshold: int = 3
+    health_online_threshold: int = 2
+    router_host_label: str = ""
+    router_platform: str = ""
 
 
 class RuntimeSettingsPatch(BaseModel):
@@ -374,6 +378,8 @@ class RuntimeSettingsPatch(BaseModel):
     memory_extract_model: str | None = None
     memory_max_recall_tokens: int | None = Field(default=None, ge=200, le=4000)
     engine_channel: Literal["tested", "latest"] | None = None
+    health_offline_threshold: int | None = Field(default=None, ge=1, le=20)
+    health_online_threshold: int | None = Field(default=None, ge=1, le=10)
 
 
 SecretKeyName = Literal["brave_api_key", "tavily_api_key", "hf_token"]
@@ -732,6 +738,9 @@ class SystemLogResponse(BaseModel):
     total_lines: int = 0
     redacted: bool = True
     source: Literal["file", "journalctl", "missing"] = "file"
+    host_label: str = ""
+    node_id: str | None = None
+    scope: Literal["router", "node"] = "router"
 
 
 class ServiceItemStatus(BaseModel):
@@ -747,12 +756,34 @@ class SystemServicesResponse(BaseModel):
     platform: str
     manager: Literal["systemd", "launchd", "task_scheduler", "none"]
     services: list[ServiceItemStatus] = Field(default_factory=list)
+    host_label: str = ""
+    node_id: str | None = None
+    scope: Literal["router", "node"] = "router"
 
 
 class ServiceRestartResponse(BaseModel):
     ok: bool
     target: str
     message: str
+
+
+class SandboxPosture(BaseModel):
+    node_id: str
+    host_label: str = ""
+    platform: str = ""
+    tools_enabled: bool = False
+    workspace_root: str = ""
+    sandbox_backend: Literal["bwrap", "seatbelt", "appcontainer", "none"] = "none"
+    sandbox_available: bool = False
+    acl_configured: bool = False
+    acl_default: str = "exec"
+    acl_rule_count: int = 0
+    online: bool = True
+    error: str | None = None
+
+
+class ClusterPostureResponse(BaseModel):
+    nodes: list[SandboxPosture] = Field(default_factory=list)
 
 
 # ── Strata Sparse-MoE Engine Schemas ─────────────────────────────────────────

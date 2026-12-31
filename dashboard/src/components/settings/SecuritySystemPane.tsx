@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
+import { AuditSandboxesPane } from "./AuditSandboxesPane";
 import { ClusterUpdatesPane } from "./ClusterUpdatesPane";
 import { SecurityKeysPane } from "./SecurityKeysPane";
+import { SettingsSectionHeader } from "./SettingsSectionHeader";
 import { SystemLogsServicesPane } from "./SystemLogsServicesPane";
 import type {
   AuthStatusResponse,
@@ -16,6 +18,7 @@ import type {
 export { buildReportBugUrl } from "./ClusterUpdatesPane";
 
 export function SecuritySystemPane({
+  mode = "all",
   settings,
   setSettings,
   originsText,
@@ -26,6 +29,7 @@ export function SecuritySystemPane({
   onSavedNotice,
   onLocalError
 }: {
+  mode?: "security" | "updates" | "all";
   settings: RuntimeSettings;
   setSettings: React.Dispatch<React.SetStateAction<RuntimeSettings | null>>;
   originsText: string;
@@ -81,37 +85,24 @@ export function SecuritySystemPane({
   };
 
   useEffect(() => {
-    fetch("/api/auth/status")
-      .then((r) => (r.ok ? (r.json() as Promise<AuthStatusResponse>) : null))
-      .then((data) => {
-        if (data) setAuthStatus(data);
-      })
-      .catch(() => {});
-  }, []);
+    if (mode === "security" || mode === "all") {
+      fetch("/api/auth/status")
+        .then((r) => (r.ok ? (r.json() as Promise<AuthStatusResponse>) : null))
+        .then((data) => {
+          if (data) setAuthStatus(data);
+        })
+        .catch(() => {});
+    }
+  }, [mode]);
 
   useEffect(() => {
-    void loadSystemDiagnostics(false);
-  }, []);
+    if (mode === "updates" || mode === "all") {
+      void loadSystemDiagnostics(false);
+    }
+  }, [mode]);
 
-  return (
-    <div className="settings-stack">
-      <div className="row-actions row-actions--wrap">
-        <span className={`pill ${settings.auth_enabled ? "pill--ok" : "pill--warn"}`}>
-          API Auth: {settings.auth_enabled ? "Enabled" : "Open LAN"}
-        </span>
-        <span className={`pill ${settings.agent_token_enabled ? "pill--ok" : ""}`}>
-          Agent Token: {settings.agent_token_enabled ? "Enabled" : "Unset"}
-        </span>
-        <span className={`pill ${settings.tls_enabled ? "pill--ok" : ""}`}>
-          Native TLS: {settings.tls_enabled ? "Active" : "HTTP"}
-        </span>
-        <span className={`pill ${settings.remote_provision_enabled ? "pill--ok" : ""}`}>
-          SSH Push: {settings.remote_provision_enabled ? "Allowed" : "Locked"}
-        </span>
-        <span className="pill pill--ok">Tool Approval Boundary: Enforced</span>
-        <span className="pill pill--ok">SSRF Guard: Active</span>
-      </div>
-
+  if (mode === "security") {
+    return (
       <SecurityKeysPane
         settings={settings}
         setSettings={setSettings}
@@ -121,9 +112,61 @@ export function SecuritySystemPane({
         saveSettings={saveSettings}
         authStatus={authStatus}
         setAuthStatus={setAuthStatus}
+        routerHostLabel={settings.router_host_label}
         onSavedNotice={onSavedNotice}
         onLocalError={onLocalError}
       />
+    );
+  }
+
+  if (mode === "updates") {
+    return (
+      <div className="settings-stack">
+        <SettingsSectionHeader
+          title="Updates & Doctor"
+          description="Cluster rolling updates, rollbacks, engine update channel, and host Environment Doctor."
+          scope="cluster"
+          scopeLabel="CLUSTER-WIDE"
+        />
+        <ClusterUpdatesPane
+          settings={settings}
+          setSettings={setSettings}
+          snapshot={snapshot}
+          doctor={doctor}
+          engineStatus={engineStatus}
+          updateStatus={updateStatus}
+          desktopCfg={desktopCfg}
+          setDesktopCfg={setDesktopCfg}
+          clusterJob={clusterJob}
+          setClusterJob={setClusterJob}
+          loadingSys={loadingSys}
+          checkingUpdates={checkingUpdates}
+          engineChannel={engineChannel}
+          loadSystemDiagnostics={loadSystemDiagnostics}
+          onSavedNotice={onSavedNotice}
+          onLocalError={onLocalError}
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div className="settings-stack">
+      <SecurityKeysPane
+        settings={settings}
+        setSettings={setSettings}
+        originsText={originsText}
+        setOriginsText={setOriginsText}
+        saving={saving}
+        saveSettings={saveSettings}
+        authStatus={authStatus}
+        setAuthStatus={setAuthStatus}
+        routerHostLabel={settings.router_host_label}
+        onSavedNotice={onSavedNotice}
+        onLocalError={onLocalError}
+      />
+
+      <AuditSandboxesPane onLocalError={onLocalError} />
 
       <ClusterUpdatesPane
         settings={settings}
@@ -144,7 +187,12 @@ export function SecuritySystemPane({
         onLocalError={onLocalError}
       />
 
-      <SystemLogsServicesPane onNotice={onSavedNotice} onError={onLocalError} />
+      <SystemLogsServicesPane
+        snapshot={snapshot}
+        routerHostLabel={settings.router_host_label}
+        onNotice={onSavedNotice}
+        onError={onLocalError}
+      />
     </div>
   );
 }

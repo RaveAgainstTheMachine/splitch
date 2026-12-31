@@ -5,6 +5,15 @@ This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0
 
 ## [0.91.0] - 2026-12-30
 
+### Settings Overhaul — Grouped Scoped Navigation & Remote Node System Ops
+- **SET-1 — Grouped 4-Section / 11-Tab Settings Shell & Scope Clarity (`dashboard/src/components/SettingsDialog.tsx`, `dashboard/src/components/settings/`, `dashboard/src/styles/studio-settings.css`, `tests/test_ui_e2e.py`):**
+  - Widened Settings `<dialog>` to `min(1180px, 94dvw) × min(820px, 88dvh)` with a grouped `224px` left rail (`Cluster & Routing`, `Integrations & Security`, `Host & Operations`, `Preferences`), uniform `SettingsSectionHeader` scope badges (`CLUSTER-WIDE`, `ROUTER HOST · <host>`, `NODE · <host>`, `THIS BROWSER`), 2-column `.settings-row` alignment, and a sticky `SettingsSaveBar` (`Unsaved changes`, Discard, Save & Apply Live).
+  - Split overloaded tabs into focused panes: `RoutingGuardsPane` (adds `health_offline_threshold` & `health_online_threshold` hysteresis controls), `ClientsApiPane`, `VaultSecretsPane` (write-only AES-256-GCM credentials), `AuditSandboxesPane` (moved Supply-Chain & CVE Audit + new **Node Sandbox & Workspace ACL Posture** table), `SecurityKeysPane` (Auth, Keys & TLS), and `SecuritySystemPane` (`mode="security" | "updates" | "all"` for `Updates & Doctor`).
+- **SET-2 — Agent-Proxied Services, Logs & Sandbox Posture (`backend/shared/system_ops.py`, `backend/agent/system_ops_routes.py`, `backend/router/system_ops_api.py`, `backend/router/settings_api.py`, `tests/test_settings_overhaul.py`, `tests/test_ui_e2e.py`):**
+  - Added `GET /system/services`, `GET /system/logs`, `POST /system/services/{target}/restart`, and `GET /system/posture` on `splitch-agent` (behind `_agent_auth_middleware`, redacting secrets on the agent, rejecting `target=router` with HTTP 400/422).
+  - Extended router `GET /api/system/services`, `GET /api/system/logs`, and `POST /api/system/services/{target}/restart` with `?node_id=` proxying (defaulting to Router Host `__router__` with 1-click node switcher pills in `SystemLogsServicesPane`), added `GET /api/system/posture` parallel aggregation, and exposed `host_label`, `node_id`, `scope`, `router_host_label`, and `router_platform` across Pydantic and TypeScript schemas.
+  - Added `backend/agent/system_ops_routes.py` and `backend/shared/system_ops.py` to `scripts/check-release-gate.sh`.
+
 ### Backend Modularization — `engines`, `updater`, and `cli_commands` Packages
 - **ARCH-1 — Split `backend/shared/engines.py` into `backend/shared/engines/` (`tests/test_v091_modularization.py`):**
   - Decomposed the 2,127-line engine monolith into focused single-responsibility submodules (`models.py`, `common.py`, `llama.py`, `service.py`, `sd.py`, `mlx_ollama.py`, `detect.py`, `install.py`) with 100% public & internal symbol parity re-exported from `backend/shared/engines/__init__.py`.

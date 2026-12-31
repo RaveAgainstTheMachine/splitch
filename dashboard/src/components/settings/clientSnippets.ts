@@ -1,23 +1,79 @@
-import { Bot, Gauge, Palette, Server, Shield, Sliders, Terminal } from "lucide-react";
+import {
+  Activity,
+  Bot,
+  Gauge,
+  KeyRound,
+  Lock,
+  Palette,
+  RefreshCw,
+  Server,
+  ShieldCheck,
+  Sliders,
+  Terminal
+} from "lucide-react";
 
 export type SettingsTabId =
-  | "clients"
-  | "agent"
   | "routing"
-  | "benchmarks"
+  | "agent"
   | "nodes"
+  | "clients"
   | "security"
+  | "vault"
+  | "audit"
+  | "services"
+  | "updates"
+  | "benchmarks"
   | "appearance";
 
-export const SETTINGS_TABS: Array<{ id: SettingsTabId; label: string; icon: typeof Terminal }> = [
-  { id: "clients", label: "Connect Clients", icon: Terminal },
-  { id: "agent", label: "Agent & Chat", icon: Bot },
-  { id: "routing", label: "Routing & Guards", icon: Sliders },
-  { id: "benchmarks", label: "Benchmarks", icon: Gauge },
-  { id: "nodes", label: "Install Nodes", icon: Server },
-  { id: "security", label: "Security & System", icon: Shield },
-  { id: "appearance", label: "Appearance", icon: Palette }
+export type SettingsNavItem = {
+  id: SettingsTabId;
+  label: string;
+  icon: typeof Terminal;
+};
+
+export type SettingsNavGroup = {
+  id: string;
+  label: string;
+  items: SettingsNavItem[];
+};
+
+export const SETTINGS_NAV_GROUPS: SettingsNavGroup[] = [
+  {
+    id: "cluster",
+    label: "Cluster & Router",
+    items: [
+      { id: "routing", label: "Routing & GPU Yield", icon: Sliders },
+      { id: "agent", label: "Agent Chat & Memory", icon: Bot },
+      { id: "nodes", label: "Nodes & Runtimes", icon: Server },
+      { id: "clients", label: "Clients & API", icon: Terminal }
+    ]
+  },
+  {
+    id: "security",
+    label: "Security & Secrets",
+    items: [
+      { id: "security", label: "Auth, Keys & TLS", icon: KeyRound },
+      { id: "vault", label: "Encrypted Vault", icon: Lock },
+      { id: "audit", label: "Audit & Sandboxes", icon: ShieldCheck }
+    ]
+  },
+  {
+    id: "system",
+    label: "System & Diagnostics",
+    items: [
+      { id: "services", label: "Services & Logs", icon: Activity },
+      { id: "updates", label: "Updates & Doctor", icon: RefreshCw },
+      { id: "benchmarks", label: "Benchmarks", icon: Gauge }
+    ]
+  },
+  {
+    id: "browser",
+    label: "This Browser",
+    items: [{ id: "appearance", label: "Appearance & Prefs", icon: Palette }]
+  }
 ];
+
+export const SETTINGS_TABS: SettingsNavItem[] = SETTINGS_NAV_GROUPS.flatMap((g) => g.items);
 
 export type ClientId =
   | "hermes"
@@ -28,6 +84,7 @@ export type ClientId =
   | "goose"
   | "zed"
   | "cline"
+  | "splitch_delegate"
   | "python"
   | "curl";
 
@@ -49,6 +106,7 @@ export const CLIENTS: Array<{ id: ClientId; label: string; proto: string }> = [
   { id: "goose", label: "Goose", proto: "OpenAI /v1" },
   { id: "zed", label: "Zed", proto: "OpenAI /v1 + MCP" },
   { id: "cline", label: "Cline / Roo", proto: "OpenAI /v1" },
+  { id: "splitch_delegate", label: "splitch-delegate", proto: "MCP stdio" },
   { id: "python", label: "Python SDK", proto: "OpenAI /v1" },
   { id: "curl", label: "curl", proto: "HTTP" }
 ];
@@ -145,6 +203,26 @@ export function buildClientSnippets(
     case "cline":
       return {
         runCmd: `Provider: OpenAI Compatible  |  Base URL: ${v1}  |  API Key: ${apiKey}  |  Model: ${model}`
+      };
+    case "splitch_delegate":
+      return {
+        runCmd: `python3 ~/.local/share/splitch/dev-tools/splitch_delegate.py smoke`,
+        configTitle: "mcp_config.json",
+        configBody: JSON.stringify(
+          {
+            mcpServers: {
+              "splitch-delegate": {
+                command: "python3",
+                args: ["~/.local/share/splitch/dev-tools/splitch_delegate.py", "mcp"],
+                env: {
+                  SPLITCH_URL: origin
+                }
+              }
+            }
+          },
+          null,
+          2
+        )
       };
     case "python":
       return {

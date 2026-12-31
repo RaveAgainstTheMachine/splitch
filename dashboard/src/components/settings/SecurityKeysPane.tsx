@@ -1,12 +1,12 @@
 import { useState } from "react";
-import { ExternalLink, KeyRound, Save, ShieldAlert, ShieldCheck } from "lucide-react";
+import { KeyRound, Save } from "lucide-react";
+import { SettingsSectionHeader } from "./SettingsSectionHeader";
 import type {
   AuthStatusResponse,
   RotateAgentKeysResponse,
   RotateKeyResponse,
   RotateTlsResponse,
-  RuntimeSettings,
-  SecurityAuditReport
+  RuntimeSettings
 } from "../../types";
 
 export interface SecurityKeysPaneProps {
@@ -18,6 +18,7 @@ export interface SecurityKeysPaneProps {
   saveSettings: (e: React.FormEvent) => Promise<void>;
   authStatus: AuthStatusResponse | null;
   setAuthStatus: React.Dispatch<React.SetStateAction<AuthStatusResponse | null>>;
+  routerHostLabel?: string;
   onSavedNotice?: (msg: string) => void;
   onLocalError?: (msg: string | null) => void;
 }
@@ -31,6 +32,7 @@ export function SecurityKeysPane({
   saveSettings,
   authStatus,
   setAuthStatus,
+  routerHostLabel,
   onSavedNotice,
   onLocalError
 }: SecurityKeysPaneProps) {
@@ -39,60 +41,94 @@ export function SecurityKeysPane({
   const [keyBusy, setKeyBusy] = useState(false);
   const [rotatedApiKey, setRotatedApiKey] = useState<string | null>(null);
   const [keyNotice, setKeyNotice] = useState<string | null>(null);
-  const [auditReport, setAuditReport] = useState<SecurityAuditReport | null>(null);
-  const [auditing, setAuditing] = useState(false);
-  const [includeCve, setIncludeCve] = useState(true);
-
-  const runSupplyChainAudit = async () => {
-    setAuditing(true);
-    try {
-      const res = await fetch("/api/security/audit", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ include_cve: includeCve })
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      setAuditReport((await res.json()) as SecurityAuditReport);
-      onLocalError?.(null);
-    } catch (err) {
-      onLocalError?.(err instanceof Error ? err.message : "Security audit failed");
-    } finally {
-      setAuditing(false);
-    }
-  };
 
   return (
-    <>
+    <div className="settings-stack">
+      <SettingsSectionHeader
+        title="Auth, Keys & TLS"
+        description="API key rotation, Ed25519 agent signing keys, Cluster Root CA, HSTS, CORS, and login limits."
+        scope="router"
+        scopeLabel={`ROUTER HOST · ${routerHostLabel || settings.router_host_label || "router"}`}
+      />
+
+      <div className="row-actions row-actions--wrap">
+        <span className={`pill ${settings.auth_enabled ? "pill--ok" : "pill--warn"}`}>
+          API Auth: {settings.auth_enabled ? "Enabled" : "Open LAN"}
+        </span>
+        <span className={`pill ${settings.agent_token_enabled ? "pill--ok" : ""}`}>
+          Agent Token: {settings.agent_token_enabled ? "Enabled" : "Unset"}
+        </span>
+        <span className={`pill ${settings.tls_enabled ? "pill--ok" : ""}`}>
+          Native TLS: {settings.tls_enabled ? "Active" : "HTTP"}
+        </span>
+        <span className={`pill ${settings.remote_provision_enabled ? "pill--ok" : ""}`}>
+          SSH Push: {settings.remote_provision_enabled ? "Allowed" : "Locked"}
+        </span>
+        <span className="pill pill--ok">SSRF Guard: Active</span>
+      </div>
+
       <form className="settings-stack" onSubmit={saveSettings}>
-        <label className="gaming-toggle">
-          <input
-            type="checkbox"
-            {...({ switch: "" } as Record<string, string>)}
-            checked={settings.hsts_enabled}
-            onChange={(e) => setSettings({ ...settings, hsts_enabled: e.target.checked })}
-          />
-          <span>Send HSTS header on HTTPS / proxied TLS requests</span>
-        </label>
-        <div className="two-col">
-          <label className="media-field">
-            <span>Trusted Reverse Proxy IPs / CIDRs</span>
+        <div className="settings-subcard">
+          <div className="panel-head">
+            <strong>Transport &amp; Access Policy</strong>
+          </div>
+          <div className="settings-row">
+            <div className="settings-row__label">
+              <span>HSTS Header</span>
+              <span className="muted settings-row__hint">
+                Send Strict-Transport-Security on HTTPS / proxied TLS requests.
+              </span>
+            </div>
+            <label className="gaming-toggle settings-row__control">
+              <input
+                type="checkbox"
+                {...({ switch: "" } as Record<string, string>)}
+                checked={settings.hsts_enabled}
+                onChange={(e) => setSettings({ ...settings, hsts_enabled: e.target.checked })}
+              />
+              <span>{settings.hsts_enabled ? "Enabled" : "Off"}</span>
+            </label>
+          </div>
+          <div className="settings-row">
+            <div className="settings-row__label">
+              <span>Trusted Reverse Proxy IPs / CIDRs</span>
+              <span className="muted settings-row__hint">
+                Addresses allowed to supply X-Forwarded-* headers.
+              </span>
+            </div>
             <input
+              className="settings-row__control"
+              aria-label="Trusted Reverse Proxy IPs / CIDRs"
               value={settings.trusted_proxies}
               onChange={(e) => setSettings({ ...settings, trusted_proxies: e.target.value })}
               placeholder="127.0.0.1,::1"
             />
-          </label>
-          <label className="media-field">
-            <span>Allowed CORS Origins (comma-separated)</span>
+          </div>
+          <div className="settings-row">
+            <div className="settings-row__label">
+              <span>Allowed CORS Origins</span>
+              <span className="muted settings-row__hint">
+                Comma-separated list of external browser origins permitted by CSRF/CORS.
+              </span>
+            </div>
             <input
+              className="settings-row__control"
+              aria-label="Allowed CORS Origins"
               value={originsText}
               onChange={(e) => setOriginsText(e.target.value)}
               placeholder="https://ai.example.com"
             />
-          </label>
-          <label className="media-field">
-            <span>Max Failed Login Attempts</span>
+          </div>
+          <div className="settings-row">
+            <div className="settings-row__label">
+              <span>Max Failed Login Attempts</span>
+              <span className="muted settings-row__hint">
+                Failed attempts before temporary IP backoff (1–100).
+              </span>
+            </div>
             <input
+              className="settings-row__control"
+              aria-label="Max Failed Login Attempts"
               type="number"
               min={1}
               max={100}
@@ -101,19 +137,27 @@ export function SecurityKeysPane({
                 setSettings({ ...settings, login_max_attempts: Number(e.target.value) })
               }
             />
-          </label>
-          <label className="media-field">
-            <span>Login Rate-Limit Window (seconds)</span>
+          </div>
+          <div className="settings-row">
+            <div className="settings-row__label">
+              <span>Login Rate-Limit Window (seconds)</span>
+              <span className="muted settings-row__hint">
+                Sliding window for login backoff (5–3600s).
+              </span>
+            </div>
             <input
+              className="settings-row__control"
+              aria-label="Login Rate-Limit Window (seconds)"
               type="number"
               min={5}
               max={3600}
               value={settings.login_window_s}
               onChange={(e) => setSettings({ ...settings, login_window_s: Number(e.target.value) })}
             />
-          </label>
+          </div>
         </div>
-        <div className="modal-actions">
+
+        <div className="row-actions row-actions--wrap">
           <button
             type="button"
             className="btn btn--sm"
@@ -162,7 +206,7 @@ export function SecurityKeysPane({
           >
             Download Cluster CA (.pem)
           </button>
-          <button type="submit" className="btn btn--accent" disabled={saving}>
+          <button type="submit" className="btn btn--accent ms-auto" disabled={saving}>
             <Save size={13} aria-hidden="true" />
             {saving ? "Saving…" : "Save Security Settings"}
           </button>
@@ -170,10 +214,10 @@ export function SecurityKeysPane({
         {tlsNotice && <div className="pill pill--ok sec-tls-notice">{tlsNotice}</div>}
       </form>
 
-      <div className="settings-subcard">
-        <div className="panel-head">
+      <div className="settings-subcard settings-stack">
+        <div className="panel-head panel-head--wrap">
           <strong>
-            <KeyRound size={14} aria-hidden="true" /> Key &amp; Certificate Management
+            <KeyRound size={14} aria-hidden="true" /> Key &amp; Certificate Rotation
           </strong>
           {authStatus && (
             <span
@@ -192,7 +236,7 @@ export function SecurityKeysPane({
             Agent Signing Public Key: <code>{authStatus.agent_public_key}</code>
           </div>
         )}
-        <div className="settings-actions">
+        <div className="row-actions row-actions--wrap">
           <button
             type="button"
             className="btn btn--sm"
@@ -287,104 +331,6 @@ export function SecurityKeysPane({
         )}
         {keyNotice && <div className="pill pill--ok">{keyNotice}</div>}
       </div>
-
-      <div className="settings-subcard settings-stack">
-        <div className="panel-head">
-          <h3>Supply-Chain &amp; CVE Audit</h3>
-          <div className="row-actions">
-            <label className="fit-switch">
-              <input
-                type="checkbox"
-                {...({ switch: "" } as Record<string, string>)}
-                checked={includeCve}
-                onChange={(e) => setIncludeCve(e.target.checked)}
-              />
-              <span>Check OSV.dev CVEs</span>
-            </label>
-            <button
-              type="button"
-              className="btn btn--sm btn--accent"
-              disabled={auditing}
-              onClick={() => void runSupplyChainAudit()}
-            >
-              <ShieldCheck size={12} aria-hidden="true" />
-              {auditing ? "Auditing…" : "Run Security Audit"}
-            </button>
-          </div>
-        </div>
-        <p className="muted">
-          Cross-checks installed Python, dashboard, and MCP packages against OSV.dev advisories
-          (on-demand only), verifies engine binary SHA-256 digests, and flags unpinned MCPs or risky
-          SKILL.md patterns.
-        </p>
-
-        {auditReport && (
-          <>
-            <div className="audit-summary">
-              <span className={auditReport.critical_count > 0 ? "cap-tag cap-tag--warn" : "muted"}>
-                Critical: <strong>{auditReport.critical_count}</strong>
-              </span>
-              <span className={auditReport.high_count > 0 ? "cap-tag cap-tag--warn" : "muted"}>
-                High: <strong>{auditReport.high_count}</strong>
-              </span>
-              <span className="muted">
-                Medium: <strong>{auditReport.medium_count}</strong>
-              </span>
-              <span className="muted">
-                Packages: <strong>{auditReport.packages_checked}</strong>
-              </span>
-              <span className="muted">
-                MCP: <strong>{auditReport.mcp_checked}</strong> · Skills:{" "}
-                <strong>{auditReport.skills_checked}</strong> · Binaries:{" "}
-                <strong>{auditReport.binaries_checked}</strong>
-              </span>
-              <span className="muted">
-                OSV: <strong>{auditReport.osv_status}</strong>
-              </span>
-            </div>
-
-            {auditReport.findings.length === 0 ? (
-              <p className="muted sec-audit-empty">
-                <ShieldCheck size={13} aria-hidden="true" /> No supply-chain, CVE, or binary
-                integrity findings.
-              </p>
-            ) : (
-              <ul className="audit-list">
-                {auditReport.findings.map((f, idx) => (
-                  <li key={`${f.category}:${f.target}:${idx}`} className="audit-row">
-                    <div className="audit-row__head">
-                      <span
-                        className={`cap-tag ${
-                          f.severity === "critical" || f.severity === "high"
-                            ? "cap-tag--warn"
-                            : ""
-                        }`}
-                      >
-                        <ShieldAlert size={11} aria-hidden="true" /> {f.severity}
-                      </span>
-                      <span className="cap-tag">{f.category.toUpperCase()}</span>
-                      <strong>{f.target}</strong>
-                      <span>{f.title}</span>
-                      {f.advisory_url && (
-                        <a
-                          href={f.advisory_url}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="audit-row__link"
-                        >
-                          {f.advisory_id || "Advisory"} <ExternalLink size={11} aria-hidden="true" />
-                        </a>
-                      )}
-                    </div>
-                    {f.detail && <div className="muted audit-row__detail">{f.detail}</div>}
-                    {f.remediation && <div className="audit-row__remediation">{f.remediation}</div>}
-                  </li>
-                ))}
-              </ul>
-            )}
-          </>
-        )}
-      </div>
-    </>
+    </div>
   );
 }

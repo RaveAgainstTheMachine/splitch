@@ -898,10 +898,10 @@ async def test_ui_overview_settings_media_models_memory_e2e(tmp_path: Path) -> N
                     "(document.querySelector('.probe-list')?.textContent || '').includes('HTTP 200')"
                 )
 
-                # Switch to Install Nodes -> Join Token One-Liner -> mint token
+                # Switch to Nodes & Runtimes -> Join Token One-Liner -> mint token
                 await eval_js(
                     "Array.from(document.querySelectorAll('.settings-nav__item'))"
-                    ".find(b => b.textContent.includes('Install Nodes')).click()"
+                    ".find(b => b.textContent.includes('Nodes & Runtimes')).click()"
                 )
                 await wait_until(
                     "Array.from(document.querySelectorAll('.settings-pane button'))"
@@ -942,13 +942,64 @@ async def test_ui_overview_settings_media_models_memory_e2e(tmp_path: Path) -> N
                     "(document.querySelector('link[rel=\"icon\"]')?.getAttribute('href') || '').toLowerCase().includes('%23f59e0b')"
                 )
 
-                # 9b. Switch to Security & System -> uncheck OSV.dev -> Run Security Audit -> verify summary renders
+                # 9b. Verify grouped 4-section / 11-tab nav + zero overflow at 1280x800
+                nav_meta = await eval_js("""(() => {
+                    const dlg = document.querySelector('dialog.settings-dialog');
+                    const groups = document.querySelectorAll('.settings-nav__group').length;
+                    const tabs = document.querySelectorAll('.settings-nav__item').length;
+                    const noOverflow = dlg ? dlg.scrollWidth <= dlg.clientWidth + 1 : false;
+                    return { groups, tabs, noOverflow };
+                })()""")
+                assert nav_meta == {"groups": 4, "tabs": 11, "noOverflow": True}, nav_meta
+
+                # 9c. Switch to Services & Logs -> default Router Host badge
                 await eval_js(
                     "Array.from(document.querySelectorAll('.settings-nav__item'))"
-                    ".find(b => b.textContent.includes('Security')).click()"
+                    ".find(b => b.textContent.includes('Services & Logs')).click()"
+                )
+                await wait_until(
+                    "(document.querySelector('.settings-pane')?.textContent || '').includes('ROUTER HOST')"
+                )
+
+                # 9d. Switch to Routing & GPU Yield -> edit health_offline_threshold -> sticky save bar persists
+                await eval_js(
+                    "Array.from(document.querySelectorAll('.settings-nav__item'))"
+                    ".find(b => b.textContent.includes('Routing & GPU Yield')).click()"
+                )
+                await wait_until(
+                    "Boolean(document.querySelector('[data-testid=\"health-offline-threshold-input\"]'))"
+                )
+                await eval_js("""(() => {
+                    const inp = document.querySelector('[data-testid="health-offline-threshold-input"]');
+                    if (!inp) return;
+                    const desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+                    if (inp._valueTracker) inp._valueTracker.setValue('__prev__');
+                    desc.set.call(inp, '5');
+                    inp.dispatchEvent(new Event('input', { bubbles: true }));
+                    inp.dispatchEvent(new Event('change', { bubbles: true }));
+                })()""")
+                await wait_until(
+                    "(document.querySelector('.settings-save-bar')?.textContent || '').includes('Unsaved changes')"
+                )
+                await eval_js(
+                    "document.querySelector('.settings-save-bar button.btn--accent')?.click()"
+                )
+                await wait_until(
+                    "(document.querySelector('dialog.settings-dialog')?.textContent || '').includes('Saved and applied live')"
+                )
+                persisted_health = (await client.get(f"http://127.0.0.1:{port}/api/settings")).json()
+                assert persisted_health["health_offline_threshold"] == 5
+
+                # 9e. Switch to Audit & Sandboxes -> uncheck OSV.dev -> Run Security Audit -> verify summary renders
+                await eval_js(
+                    "Array.from(document.querySelectorAll('.settings-nav__item'))"
+                    ".find(b => b.textContent.includes('Audit & Sandboxes')).click()"
                 )
                 await wait_until(
                     "(document.querySelector('.settings-pane')?.textContent || '').includes('Supply-Chain & CVE Audit')"
+                )
+                await wait_until(
+                    "(document.querySelector('.settings-pane')?.textContent || '').includes('Node Sandbox & Workspace ACL Posture')"
                 )
                 await eval_js("""(() => {
                     const labels = Array.from(document.querySelectorAll('.settings-pane label.fit-switch'));
@@ -971,7 +1022,14 @@ async def test_ui_overview_settings_media_models_memory_e2e(tmp_path: Path) -> N
                     "Boolean(document.querySelector('.audit-summary')) && "
                     "(document.querySelector('.audit-summary')?.textContent || '').includes('OSV: skipped')"
                 )
-                # Verify unified Settings inputs (no unstyled white browser defaults)
+                # Switch to Auth, Keys & TLS to verify unified Settings inputs (no unstyled white browser defaults)
+                await eval_js(
+                    "Array.from(document.querySelectorAll('.settings-nav__item'))"
+                    ".find(b => b.textContent.includes('Auth, Keys & TLS')).click()"
+                )
+                await wait_until(
+                    "Boolean(Array.from(document.querySelectorAll('button')).find(b => (b.textContent || '').includes('Rotate API Key')))"
+                )
                 inputs_unified = await eval_js("""(() => {
                     const inputs = Array.from(document.querySelectorAll(
                         'dialog.settings-dialog input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"])'
@@ -1373,7 +1431,7 @@ async def test_ui_overview_settings_media_models_memory_e2e(tmp_path: Path) -> N
                 await wait_until("Boolean(document.querySelector('dialog.settings-dialog[open]'))")
                 await eval_js(
                     "Array.from(document.querySelectorAll('.settings-nav__item'))"
-                    ".find(b => (b.textContent || '').includes('Agent & Chat')).click()"
+                    ".find(b => (b.textContent || '').includes('Agent Chat & Memory')).click()"
                 )
                 await wait_until(
                     "Array.from(document.querySelectorAll('.settings-pane label'))"
@@ -1726,15 +1784,15 @@ async def test_ui_swarm_artifacts_composer_and_rules_e2e(tmp_path: Path) -> None
                     "(document.querySelector('.rules-guard-popover')?.textContent || '').includes('HITL Approvals')"
                 )
 
-                # Test Settings -> Security & System -> Key & Certificate Management
+                # Test Settings -> Auth, Keys & TLS -> Key & Certificate Management
                 await eval_js(
                     "document.querySelector('button[aria-label=\"Settings\"], button[title*=\"Settings\"]').click()"
                 )
                 await wait_until(
-                    "Boolean(Array.from(document.querySelectorAll('.settings-nav__item')).find(b => (b.textContent || '').includes('Security')))"
+                    "Boolean(Array.from(document.querySelectorAll('.settings-nav__item')).find(b => (b.textContent || '').includes('Auth, Keys & TLS')))"
                 )
                 await eval_js(
-                    "Array.from(document.querySelectorAll('.settings-nav__item')).find(b => (b.textContent || '').includes('Security')).click()"
+                    "Array.from(document.querySelectorAll('.settings-nav__item')).find(b => (b.textContent || '').includes('Auth, Keys & TLS')).click()"
                 )
                 await wait_until(
                     "Boolean(Array.from(document.querySelectorAll('button')).find(b => (b.textContent || '').includes('Rotate API Key'))) && "
@@ -1774,14 +1832,14 @@ async def test_ui_runtime_checkbox_and_kv_save_path_e2e(tmp_path: Path) -> None:
 
 async def _run_ui_runtime_checkbox_and_kv_save_path_e2e(tmp_path: Path) -> None:
     async with _chromium_session(tmp_path) as (port, client, _cdp, eval_js, wait_until, _app, media_state):
-        # 1. Open Settings -> Security & System and verify updated engines, channel select & runtimes wording
+        # 1. Open Settings -> Updates & Doctor and verify updated engines, channel select & runtimes wording
         await eval_js(
             "document.querySelector('button[aria-label=\"Settings\"], button[title*=\"Settings\"]').click()"
         )
         await wait_until("Boolean(document.querySelector('dialog.settings-dialog[open]'))")
         await eval_js(
             "Array.from(document.querySelectorAll('.settings-nav__item'))"
-            ".find(b => (b.textContent || '').includes('Security')).click()"
+            ".find(b => (b.textContent || '').includes('Updates & Doctor')).click()"
         )
         await wait_until(
             "(document.querySelector('.settings-pane')?.textContent || '')"
@@ -1851,10 +1909,10 @@ async def _run_ui_runtime_checkbox_and_kv_save_path_e2e(tmp_path: Path) -> None:
             ".find(b => (b.textContent || '').trim() === 'Cancel').click()"
         )
 
-        # 2. Switch to Install Nodes -> Engine & Cache -> verify KV Cache Save Path input & persistence
+        # 2. Switch to Nodes & Runtimes -> Engine & Cache -> verify KV Cache Save Path input & persistence
         await eval_js(
             "Array.from(document.querySelectorAll('.settings-nav__item'))"
-            ".find(b => (b.textContent || '').includes('Install Nodes')).click()"
+            ".find(b => (b.textContent || '').includes('Nodes & Runtimes')).click()"
         )
         await wait_until(
             "Boolean(Array.from(document.querySelectorAll('.settings-pane button'))"
@@ -2226,12 +2284,12 @@ async def test_ui_v081_logs_services_shortcuts_and_1280px_fit(tmp_path: Path) ->
         })()""")
         assert focused_after_arrow and focused_after_arrow != "Agent Chat", focused_after_arrow
 
-        # 4. Open Settings -> Security & System and verify Live System Logs & Services UI
+        # 4. Open Settings -> Services & Logs and verify Live System Logs & Services UI
         await eval_js("document.querySelector('button[aria-label=\"Settings\"]')?.click()")
         await wait_until("Boolean(document.querySelector('dialog[open]'))")
         await eval_js("""(() => {
             const tabs = Array.from(document.querySelectorAll('dialog[open] [role="tab"]'));
-            const sec = tabs.find(t => (t.textContent || '').includes('Security'));
+            const sec = tabs.find(t => (t.textContent || '').includes('Services & Logs'));
             sec?.click();
         })()""")
         await wait_until(

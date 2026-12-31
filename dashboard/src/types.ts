@@ -1014,6 +1014,10 @@ export interface RuntimeSettings {
   memory_extract_model: string;
   memory_max_recall_tokens: number;
   engine_channel?: "tested" | "latest";
+  health_offline_threshold?: number;
+  health_online_threshold?: number;
+  router_host_label?: string;
+  router_platform?: string;
 }
 
 export interface DesktopConfigView {
@@ -1635,6 +1639,9 @@ export interface SystemLogResponse {
   total_lines: number;
   redacted: boolean;
   source: "file" | "journalctl" | "missing";
+  host_label?: string;
+  node_id?: string | null;
+  scope?: "router" | "node";
 }
 
 export interface ServiceItemStatus {
@@ -1650,10 +1657,32 @@ export interface SystemServicesResponse {
   platform: string;
   manager: "systemd" | "launchd" | "task_scheduler" | "none";
   services: ServiceItemStatus[];
+  host_label?: string;
+  node_id?: string | null;
+  scope?: "router" | "node";
 }
 
 export interface ServiceRestartResponse {
   ok: boolean;
   target: string;
   message: string;
+}
+
+export interface SandboxPosture {
+  node_id: string;
+  host_label: string;
+  platform: string;
+  tools_enabled: boolean;
+  workspace_root: string;
+  sandbox_backend: "bwrap" | "seatbelt" | "appcontainer" | "none";
+  sandbox_available: boolean;
+  acl_configured: boolean;
+  acl_default: string;
+  acl_rule_count: number;
+  online: boolean;
+  error?: string | null;
+}
+
+export interface ClusterPostureResponse {
+  nodes: SandboxPosture[];
 }

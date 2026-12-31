@@ -1,19 +1,26 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { Check, Copy, Play, Save, Send, X } from "lucide-react";
+import { X } from "lucide-react";
 import { useDialogLightDismiss } from "../utils/dialog";
 import { AppearancePanel } from "./ThemeDialog";
 import { AgentChatSettingsPane } from "./settings/AgentChatSettingsPane";
+import { AuditSandboxesPane } from "./settings/AuditSandboxesPane";
 import { BenchmarksPane } from "./settings/BenchmarksPane";
+import { ClientsApiPane } from "./settings/ClientsApiPane";
 import {
   buildClientSnippets,
-  CLIENTS,
   type ClientId,
   PUSHABLE_CLIENTS,
+  SETTINGS_NAV_GROUPS,
   SETTINGS_TABS,
   type SettingsTabId
 } from "./settings/clientSnippets";
 import { NodesProvisionPane } from "./settings/NodesProvisionPane";
+import { RoutingGuardsPane } from "./settings/RoutingGuardsPane";
 import { SecuritySystemPane } from "./settings/SecuritySystemPane";
+import { SettingsSaveBar } from "./settings/SettingsSaveBar";
+import { SettingsSectionHeader } from "./settings/SettingsSectionHeader";
+import { SystemLogsServicesPane } from "./settings/SystemLogsServicesPane";
+import { VaultSecretsPane } from "./settings/VaultSecretsPane";
 import type {
   ClientProbeResponse,
   ControlState,
@@ -41,15 +48,27 @@ export function SettingsDialog({
   useDialogLightDismiss(dialogRef);
   const titleId = useId();
   const [settings, setSettingsState] = useState<RuntimeSettings | null>(null);
+  const [savedSnapshot, setSavedSnapshot] = useState<RuntimeSettings | null>(null);
+  const [savedOrigins, setSavedOrigins] = useState("");
+  const [dirty, setDirty] = useState(false);
   const dirtyRef = useRef(false);
+
   const setSettings: React.Dispatch<React.SetStateAction<RuntimeSettings | null>> = (next) => {
     dirtyRef.current = true;
+    setDirty(true);
     setSettingsState(next);
   };
+
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
-  const [originsText, setOriginsText] = useState("");
+  const [originsText, setOriginsTextState] = useState("");
+  const setOriginsText = (val: string) => {
+    dirtyRef.current = true;
+    setDirty(true);
+    setOriginsTextState(val);
+  };
+
   const [controlBusy, setControlBusy] = useState(false);
   const [secretInputs, setSecretInputs] = useState<{
     brave_api_key: string;
@@ -91,8 +110,11 @@ export function SettingsDialog({
       if (res.ok && !dirtyRef.current) {
         const data = (await res.json()) as RuntimeSettings;
         if (dirtyRef.current) return;
+        const orig = (data.allowed_origins ?? []).join(", ");
         setSettingsState(data);
-        setOriginsText((data.allowed_origins ?? []).join(", "));
+        setSavedSnapshot(data);
+        setOriginsTextState(orig);
+        setSavedOrigins(orig);
       }
     } catch {
       // ignore transient errors
@@ -105,6 +127,14 @@ export function SettingsDialog({
     }
   }, [activeTab]);
 
+  const discardChanges = () => {
+    dirtyRef.current = false;
+    setDirty(false);
+    setLocalError(null);
+    if (savedSnapshot) setSettingsState(savedSnapshot);
+    setOriginsTextState(savedOrigins);
+  };
+
   const copyText = async (key: string, text: string) => {
     try {
       await navigator.clipboard.writeText(text);
@@ -115,8 +145,7 @@ export function SettingsDialog({
     }
   };
 
-  const saveSettings = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const persistSettings = async () => {
     if (!settings) return;
     setSaving(true);
     setLocalError(null);
@@ -136,6 +165,8 @@ export function SettingsDialog({
           yield_cooldown_s: settings.yield_cooldown_s,
           auto_evict_on_yield: settings.auto_evict_on_yield,
           poll_interval_s: settings.poll_interval_s,
+          health_offline_threshold: settings.health_offline_threshold ?? 3,
+          health_online_threshold: settings.health_online_threshold ?? 2,
           auto_heavy_char_threshold: settings.auto_heavy_char_threshold,
           max_traces: settings.max_traces,
           public_url: settings.public_url,
@@ -164,9 +195,13 @@ export function SettingsDialog({
         throw new Error(body.detail || `HTTP ${res.status}`);
       }
       const updated = (await res.json()) as RuntimeSettings;
+      const orig = (updated.allowed_origins ?? []).join(", ");
       dirtyRef.current = false;
+      setDirty(false);
       setSettingsState(updated);
-      setOriginsText((updated.allowed_origins ?? []).join(", "));
+      setSavedSnapshot(updated);
+      setOriginsTextState(orig);
+      setSavedOrigins(orig);
       showSavedNotice("Saved and applied live");
       await onStatusRefresh();
     } catch (err) {
@@ -174,6 +209,11 @@ export function SettingsDialog({
     } finally {
       setSaving(false);
     }
+  };
+
+  const saveSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await persistSettings();
   };
 
   const saveSecretKey = async (name: "brave_api_key" | "tavily_api_key" | "hf_token") => {
@@ -189,8 +229,11 @@ export function SettingsDialog({
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(body.detail || `HTTP ${res.status}`);
+      const updated = body as RuntimeSettings;
       dirtyRef.current = false;
-      setSettingsState(body as RuntimeSettings);
+      setDirty(false);
+      setSettingsState(updated);
+      setSavedSnapshot(updated);
       setSecretInputs((prev) => ({ ...prev, [name]: "" }));
       showSavedNotice(`Saved ${name} to encrypted Vault`);
     } catch (err) {
@@ -209,8 +252,11 @@ export function SettingsDialog({
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(body.detail || `HTTP ${res.status}`);
+      const updated = body as RuntimeSettings;
       dirtyRef.current = false;
-      setSettingsState(body as RuntimeSettings);
+      setDirty(false);
+      setSettingsState(updated);
+      setSavedSnapshot(updated);
       showSavedNotice(`Cleared ${name} from Vault`);
     } catch (err) {
       setLocalError(err instanceof Error ? err.message : "Failed to remove secret");
@@ -303,10 +349,11 @@ export function SettingsDialog({
     return list;
   }, [snapshot]);
 
-  const effectiveOrigin = (customBaseUrl.trim() || settings?.public_url || window.location.origin).replace(
-    /\/+$/,
-    ""
-  );
+  const effectiveOrigin = (
+    customBaseUrl.trim() ||
+    settings?.public_url ||
+    window.location.origin
+  ).replace(/\/+$/, "");
   const apiKeySnippet = settings?.auth_enabled ? "$SPLITCH_API_KEY" : "splitch-local";
   const snippet = useMemo(
     () => buildClientSnippets(clientId, effectiveOrigin, clientModel, apiKeySnippet),
@@ -314,8 +361,11 @@ export function SettingsDialog({
   );
 
   const tabBtnRefs = useRef<Partial<Record<SettingsTabId, HTMLButtonElement | null>>>({});
+  const routerHostLabel = settings?.router_host_label || "router";
 
-  const handleTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, idx: number) => {
+  const handleTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, currentId: SettingsTabId) => {
+    const idx = SETTINGS_TABS.findIndex((t) => t.id === currentId);
+    if (idx < 0) return;
     let next = -1;
     if (e.key === "ArrowDown" || e.key === "ArrowRight") next = (idx + 1) % SETTINGS_TABS.length;
     else if (e.key === "ArrowUp" || e.key === "ArrowLeft")
@@ -339,7 +389,12 @@ export function SettingsDialog({
     >
       <div className="settings-modal">
         <header className="settings-modal__header">
-          <h2 id={titleId}>Settings</h2>
+          <div className="row-actions row-actions--tight">
+            <h2 id={titleId}>Settings</h2>
+            <span className="settings-scope-badge settings-scope-badge--router">
+              ROUTER · {routerHostLabel}
+            </span>
+          </div>
           <div className="row-actions">
             {savedNotice && <span className="pill pill--ok">{savedNotice}</span>}
             <button
@@ -354,7 +409,7 @@ export function SettingsDialog({
         </header>
 
         {localError && (
-          <div role="alert" className="banner banner--error" style={{ margin: "0 1rem" }}>
+          <div role="alert" className="banner banner--error settings-error-banner">
             {localError}
           </div>
         )}
@@ -366,30 +421,47 @@ export function SettingsDialog({
             aria-label="Settings sections"
             aria-orientation="vertical"
           >
-            {SETTINGS_TABS.map(({ id, label, icon: Icon }, idx) => (
-              <button
-                key={id}
-                ref={(el) => {
-                  tabBtnRefs.current[id] = el;
-                }}
-                type="button"
-                role="tab"
-                aria-selected={activeTab === id}
-                tabIndex={activeTab === id ? 0 : -1}
-                className="settings-nav__item"
-                onClick={() => {
-                  setLocalError(null);
-                  onTabChange(id);
-                }}
-                onKeyDown={(e) => handleTabKeyDown(e, idx)}
-              >
-                <Icon size={14} aria-hidden="true" />
-                <span>{label}</span>
-              </button>
+            {SETTINGS_NAV_GROUPS.map((group) => (
+              <div key={group.id} className="settings-nav__group">
+                <div className="settings-nav__group-label">{group.label}</div>
+                {group.items.map(({ id, label, icon: Icon }) => (
+                  <button
+                    key={id}
+                    ref={(el) => {
+                      tabBtnRefs.current[id] = el;
+                    }}
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === id}
+                    tabIndex={activeTab === id ? 0 : -1}
+                    className="settings-nav__item"
+                    onClick={() => {
+                      setLocalError(null);
+                      onTabChange(id);
+                    }}
+                    onKeyDown={(e) => handleTabKeyDown(e, id)}
+                  >
+                    <Icon size={14} aria-hidden="true" />
+                    <span>{label}</span>
+                  </button>
+                ))}
+              </div>
             ))}
           </nav>
 
           <div className="settings-pane" role="tabpanel">
+            {activeTab === "routing" && settings && (
+              <RoutingGuardsPane
+                settings={settings}
+                setSettings={setSettings}
+                snapshot={snapshot}
+                controlBusy={controlBusy}
+                patchClusterControl={patchClusterControl}
+                saving={saving}
+                saveSettings={saveSettings}
+              />
+            )}
+
             {activeTab === "agent" && settings && (
               <AgentChatSettingsPane
                 settings={settings}
@@ -401,462 +473,56 @@ export function SettingsDialog({
               />
             )}
 
-            {activeTab === "clients" && (
+            {activeTab === "nodes" && (
               <div className="settings-stack">
-                <div className="two-col">
-                  <label className="media-field">
-                    <span>Model / Alias</span>
-                    <select value={clientModel} onChange={(e) => setClientModel(e.target.value)}>
-                      {availableModels.map((m) => (
-                        <option key={m} value={m}>
-                          {m}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="media-field">
-                    <span>Base URL Override</span>
-                    <input
-                      type="url"
-                      value={customBaseUrl}
-                      onChange={(e) => setCustomBaseUrl(e.target.value)}
-                      placeholder={settings?.public_url || window.location.origin}
-                    />
-                  </label>
-                </div>
-
-                <div className="client-pill-row" role="group" aria-label="CLI and IDE clients">
-                  {CLIENTS.map((c) => (
-                    <button
-                      key={c.id}
-                      type="button"
-                      className={`btn btn--sm ${clientId === c.id ? "btn--accent" : ""}`}
-                      aria-pressed={clientId === c.id}
-                      onClick={() => {
-                        setClientId(c.id);
-                        setPushResult(null);
-                      }}
-                    >
-                      {c.label}
-                    </button>
-                  ))}
-                </div>
-
-                <div className="snippet-card">
-                  <div className="snippet-card__head">
-                    <span className="muted">
-                      Command · {CLIENTS.find((c) => c.id === clientId)?.proto}
-                    </span>
-                    <button
-                      type="button"
-                      className="btn btn--sm"
-                      onClick={() => void copyText("run", snippet.runCmd)}
-                    >
-                      {copiedKey === "run" ? <Check size={12} /> : <Copy size={12} />}
-                      {copiedKey === "run" ? "Copied" : "Copy"}
-                    </button>
-                  </div>
-                  <pre className="snippet-pre">
-                    <code>{snippet.runCmd}</code>
-                  </pre>
-                </div>
-
-                {snippet.configBody && (
-                  <div className="snippet-card">
-                    <div className="snippet-card__head">
-                      <code>{snippet.configTitle}</code>
-                      <button
-                        type="button"
-                        className="btn btn--sm"
-                        onClick={() => void copyText("cfg", snippet.configBody ?? "")}
-                      >
-                        {copiedKey === "cfg" ? <Check size={12} /> : <Copy size={12} />}
-                        {copiedKey === "cfg" ? "Copied" : "Copy"}
-                      </button>
-                    </div>
-                    <pre className="snippet-pre">
-                      <code>{snippet.configBody}</code>
-                    </pre>
-                  </div>
-                )}
-
-                {PUSHABLE_CLIENTS.has(clientId) && onlineNodes.length > 0 && (
-                  <div className="settings-subcard">
-                    <div className="panel-head">
-                      <strong>Push Config to Node</strong>
-                      <div className="row-actions">
-                        <select
-                          aria-label="Target node for config push"
-                          value={pushNodeId}
-                          onChange={(e) => setPushNodeId(e.target.value)}
-                        >
-                          {onlineNodes.map((n) => (
-                            <option key={n.node_id} value={n.node_id}>
-                              {n.display_name} ({n.node_id})
-                            </option>
-                          ))}
-                        </select>
-                        <button
-                          type="button"
-                          className="btn btn--sm btn--accent"
-                          disabled={pushing}
-                          onClick={() => void pushClientConfig()}
-                        >
-                          <Send size={12} aria-hidden="true" />
-                          {pushing ? "Pushing…" : `Write to ${pushNodeId}`}
-                        </button>
-                      </div>
-                    </div>
-                    {pushResult && <p className="pill pill--ok">{pushResult}</p>}
-                  </div>
-                )}
-
-                {clientId === "claude_code" && (
-                  <p className="muted" style={{ margin: 0, fontSize: "0.78rem" }}>
-                    Native Anthropic <code>/v1/messages</code> &amp;{" "}
-                    <code>/v1/messages/count_tokens</code> adapter translates streaming, thinking
-                    blocks, and tool calls to any local engine. Standard <code>claude-sonnet-*</code>{" "}
-                    / <code>claude-opus-*</code> requests map automatically to <code>heavy</code>,
-                    and <code>claude-haiku-*</code> maps to <code>fast</code>.
-                  </p>
-                )}
-
-                <div className="settings-subcard">
-                  <div className="panel-head">
-                    <strong>Live Protocol Probe</strong>
-                    <div className="row-actions" style={{ flexWrap: "wrap" }}>
-                      {(
-                        [
-                          { id: "models", label: "/v1/models" },
-                          { id: "openai_chat", label: "/v1/chat/completions" },
-                          { id: "openai_responses", label: "/v1/responses" },
-                          { id: "anthropic_messages", label: "/v1/messages" },
-                          { id: "anthropic_count_tokens", label: "/v1/messages/count_tokens" }
-                        ] as const
-                      ).map((p) => (
-                        <button
-                          key={p.id}
-                          type="button"
-                          className="btn btn--sm"
-                          disabled={probeBusy !== null}
-                          onClick={() => void runProbe(p.id)}
-                        >
-                          <Play size={11} aria-hidden="true" />
-                          {probeBusy === p.id ? "Testing…" : p.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                  {Object.values(probeResults).length > 0 && (
-                    <div className="probe-list">
-                      {Object.values(probeResults).map((pr) => (
-                        <div key={pr.protocol} className="probe-row">
-                          <code>{pr.endpoint}</code>
-                          <span className={`pill ${pr.ok ? "pill--ok" : "pill--err"}`}>
-                            HTTP {pr.status_code} · {pr.latency_ms}ms
-                          </span>
-                          <span className="muted probe-row__snippet">
-                            {pr.ok
-                              ? `${pr.resolved_model}${pr.snippet ? ` — ${pr.snippet}` : ""}`
-                              : pr.error}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
+                <SettingsSectionHeader
+                  title="Nodes & Runtimes"
+                  description="Manage registered compute nodes, engine runtime tuning, storage, provisioning, and worker join."
+                  scope="cluster"
+                  scopeLabel="CLUSTER-WIDE"
+                />
+                <NodesProvisionPane
+                  settings={settings}
+                  snapshot={snapshot}
+                  copiedKey={copiedKey}
+                  copyText={copyText}
+                  onStatusRefresh={onStatusRefresh}
+                  onSavedNotice={showSavedNotice}
+                  onLocalError={setLocalError}
+                  onParentError={onError}
+                />
               </div>
             )}
 
-            {activeTab === "routing" && settings && (
-              <form className="settings-stack" onSubmit={saveSettings}>
-                <div className="settings-subcard">
-                  <div className="panel-head">
-                    <strong>Live Cluster Overrides</strong>
-                    <div className="row-actions">
-                      <span className="pill pill--ok">Model-Aware VRAM Fit</span>
-                      <span className="pill pill--ok">Pre-Stream Failover</span>
-                    </div>
-                  </div>
-                  <div className="two-col">
-                    <label className="gaming-toggle">
-                      <input
-                        type="checkbox"
-                        {...({ switch: "" } as Record<string, string>)}
-                        disabled={controlBusy}
-                        checked={Boolean(snapshot?.control.gaming_mode)}
-                        onChange={(e) => void patchClusterControl({ gaming_mode: e.target.checked })}
-                      />
-                      <span>Manual Gaming Mode (yield all gaming GPUs)</span>
-                    </label>
-                    <label className="media-field">
-                      <span>Force Routing Target</span>
-                      <select
-                        disabled={controlBusy}
-                        value={snapshot?.control.force_node ?? "auto"}
-                        onChange={(e) => void patchClusterControl({ force_node: e.target.value })}
-                      >
-                        <option value="auto">Auto Split (Hardware-Aware)</option>
-                        {(snapshot?.nodes ?? []).map((n) => (
-                          <option key={n.node_id} value={n.node_id}>
-                            Force {n.display_name} ({n.node_id})
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  </div>
-                </div>
-
-                <h3>GPU Auto-Yield &amp; VRAM Guards</h3>
-                <div className="two-col">
-                  <label className="media-field">
-                    <span>Non-LLM VRAM Yield Threshold (MB)</span>
-                    <input
-                      type="number"
-                      min={256}
-                      max={262144}
-                      value={settings.non_llm_vram_threshold_mb}
-                      onChange={(e) =>
-                        setSettings({ ...settings, non_llm_vram_threshold_mb: Number(e.target.value) })
-                      }
-                    />
-                  </label>
-                  <label className="media-field">
-                    <span>Min Free VRAM Guard (MB)</span>
-                    <input
-                      type="number"
-                      min={0}
-                      max={262144}
-                      value={settings.min_vram_free_mb}
-                      onChange={(e) =>
-                        setSettings({ ...settings, min_vram_free_mb: Number(e.target.value) })
-                      }
-                    />
-                  </label>
-                  <label className="media-field">
-                    <span>Max External GPU Util (%)</span>
-                    <input
-                      type="number"
-                      min={10}
-                      max={100}
-                      value={settings.max_external_gpu_util_percent}
-                      onChange={(e) =>
-                        setSettings({
-                          ...settings,
-                          max_external_gpu_util_percent: Number(e.target.value)
-                        })
-                      }
-                    />
-                  </label>
-                  <label className="media-field">
-                    <span>Yield Cooldown (seconds)</span>
-                    <input
-                      type="number"
-                      min={0}
-                      max={3600}
-                      value={settings.yield_cooldown_s}
-                      onChange={(e) =>
-                        setSettings({ ...settings, yield_cooldown_s: Number(e.target.value) })
-                      }
-                    />
-                  </label>
-                </div>
-                <label className="gaming-toggle">
-                  <input
-                    type="checkbox"
-                    {...({ switch: "" } as Record<string, string>)}
-                    checked={settings.auto_evict_on_yield}
-                    onChange={(e) =>
-                      setSettings({ ...settings, auto_evict_on_yield: e.target.checked })
-                    }
-                  />
-                  <span>Auto-evict loaded LLM models from GPU VRAM when yielding</span>
-                </label>
-
-                <h3>Router &amp; Web Search</h3>
-                <div className="two-col">
-                  <label className="media-field">
-                    <span>Poll Interval (seconds)</span>
-                    <input
-                      type="number"
-                      step={0.5}
-                      min={1}
-                      max={60}
-                      value={settings.poll_interval_s}
-                      onChange={(e) =>
-                        setSettings({ ...settings, poll_interval_s: Number(e.target.value) })
-                      }
-                    />
-                  </label>
-                  <label className="media-field">
-                    <span>Auto-Heavy Char Threshold</span>
-                    <input
-                      type="number"
-                      min={500}
-                      max={500000}
-                      value={settings.auto_heavy_char_threshold}
-                      onChange={(e) =>
-                        setSettings({
-                          ...settings,
-                          auto_heavy_char_threshold: Number(e.target.value)
-                        })
-                      }
-                    />
-                  </label>
-                  <label className="media-field">
-                    <span>Max Routing Traces</span>
-                    <input
-                      type="number"
-                      min={10}
-                      max={1000}
-                      value={settings.max_traces}
-                      onChange={(e) =>
-                        setSettings({ ...settings, max_traces: Number(e.target.value) })
-                      }
-                    />
-                  </label>
-                  <label className="media-field">
-                    <span>Public / Proxy Base URL</span>
-                    <input
-                      type="url"
-                      value={settings.public_url}
-                      onChange={(e) => setSettings({ ...settings, public_url: e.target.value })}
-                      placeholder="https://ai.example.com"
-                    />
-                  </label>
-                </div>
-
-                <div className="two-col">
-                  <label className="media-field">
-                    <span>Web Search Provider</span>
-                    <select
-                      value={settings.web_search_provider}
-                      onChange={(e) =>
-                        setSettings({
-                          ...settings,
-                          web_search_provider: e.target.value as RuntimeSettings["web_search_provider"]
-                        })
-                      }
-                    >
-                      <option value="auto">Auto (SearXNG → Brave → Tavily → Open Web)</option>
-                      <option value="searxng">SearXNG Only</option>
-                      <option value="brave">Brave Search Only</option>
-                      <option value="tavily">Tavily AI Only</option>
-                      <option value="off">Disabled</option>
-                    </select>
-                  </label>
-                  <label className="media-field">
-                    <span>SearXNG URL</span>
-                    <input
-                      type="url"
-                      value={settings.searxng_url}
-                      onChange={(e) => setSettings({ ...settings, searxng_url: e.target.value })}
-                      placeholder="http://localhost:8888"
-                    />
-                  </label>
-                </div>
-
-                <h3>Encrypted Vault Keys (Write-Only)</h3>
-                <div className="settings-subcard settings-stack">
-                  {(
-                    [
-                      {
-                        name: "hf_token" as const,
-                        label: "Hugging Face Token (HF_TOKEN — gated pulls)",
-                        isSet: settings.hf_token_set,
-                        placeholder: "hf_..."
-                      },
-                      {
-                        name: "brave_api_key" as const,
-                        label: "Brave Search API Key",
-                        isSet: settings.brave_api_key_set,
-                        placeholder: "BSA..."
-                      },
-                      {
-                        name: "tavily_api_key" as const,
-                        label: "Tavily API Key",
-                        isSet: settings.tavily_api_key_set,
-                        placeholder: "tvly-..."
-                      }
-                    ] as const
-                  ).map((item) => (
-                    <div key={item.name} className="probe-row" style={{ gap: "0.5rem", flexWrap: "wrap" }}>
-                      <span className={`pill ${item.isSet ? "pill--ok" : ""}`}>
-                        {item.isSet ? "Set" : "Unset"}
-                      </span>
-                      <span style={{ minWidth: "14rem", fontSize: "0.82rem" }}>{item.label}</span>
-                      <input
-                        type="password"
-                        autoComplete="off"
-                        value={secretInputs[item.name]}
-                        onChange={(e) =>
-                          setSecretInputs((prev) => ({ ...prev, [item.name]: e.target.value }))
-                        }
-                        placeholder={item.isSet ? "•••••••• (replace)" : item.placeholder}
-                        style={{ flex: "1 1 12rem" }}
-                      />
-                      <button
-                        type="button"
-                        className="btn btn--sm btn--accent"
-                        disabled={secretBusy !== null || !secretInputs[item.name].trim()}
-                        onClick={() => void saveSecretKey(item.name)}
-                      >
-                        Save Key
-                      </button>
-                      {item.isSet && (
-                        <button
-                          type="button"
-                          className="btn btn--sm btn--danger"
-                          disabled={secretBusy !== null}
-                          onClick={() => void clearSecretKey(item.name)}
-                        >
-                          Clear
-                        </button>
-                      )}
-                    </div>
-                  ))}
-                </div>
-
-                <div className="row-actions">
-                  <button
-                    type="submit"
-                    className="btn btn--accent"
-                    style={{ marginInlineStart: "auto" }}
-                    disabled={saving}
-                  >
-                    <Save size={13} aria-hidden="true" />
-                    {saving ? "Saving…" : "Save Settings"}
-                  </button>
-                </div>
-              </form>
-            )}
-
-            {activeTab === "benchmarks" && (
-              <BenchmarksPane
-                availableModels={availableModels}
-                effectiveOrigin={effectiveOrigin}
-                copiedKey={copiedKey}
-                copyText={copyText}
-                onStatusRefresh={onStatusRefresh}
-                onLocalError={setLocalError}
-              />
-            )}
-
-            {activeTab === "nodes" && (
-              <NodesProvisionPane
+            {activeTab === "clients" && (
+              <ClientsApiPane
                 settings={settings}
-                snapshot={snapshot}
+                clientId={clientId}
+                setClientId={setClientId}
+                clientModel={clientModel}
+                setClientModel={setClientModel}
+                customBaseUrl={customBaseUrl}
+                setCustomBaseUrl={setCustomBaseUrl}
+                availableModels={availableModels}
+                snippet={snippet}
                 copiedKey={copiedKey}
                 copyText={copyText}
-                onStatusRefresh={onStatusRefresh}
-                onSavedNotice={showSavedNotice}
-                onLocalError={setLocalError}
-                onParentError={onError}
+                onlineNodes={onlineNodes}
+                pushNodeId={pushNodeId}
+                setPushNodeId={setPushNodeId}
+                pushing={pushing}
+                pushResult={pushResult}
+                setPushResult={setPushResult}
+                pushClientConfig={pushClientConfig}
+                probeBusy={probeBusy}
+                probeResults={probeResults}
+                runProbe={runProbe}
               />
             )}
 
             {activeTab === "security" && settings && (
               <SecuritySystemPane
+                mode="security"
                 settings={settings}
                 setSettings={setSettings}
                 originsText={originsText}
@@ -869,9 +535,83 @@ export function SettingsDialog({
               />
             )}
 
-            {activeTab === "appearance" && <AppearancePanel />}
+            {activeTab === "vault" && settings && (
+              <VaultSecretsPane
+                settings={settings}
+                routerHostLabel={routerHostLabel}
+                secretInputs={secretInputs}
+                setSecretInputs={setSecretInputs}
+                secretBusy={secretBusy}
+                saveSecretKey={saveSecretKey}
+                clearSecretKey={clearSecretKey}
+              />
+            )}
+
+            {activeTab === "audit" && <AuditSandboxesPane onLocalError={setLocalError} />}
+
+            {activeTab === "services" && (
+              <SystemLogsServicesPane
+                snapshot={snapshot}
+                routerHostLabel={routerHostLabel}
+                onNotice={showSavedNotice}
+                onError={setLocalError}
+              />
+            )}
+
+            {activeTab === "updates" && settings && (
+              <SecuritySystemPane
+                mode="updates"
+                settings={settings}
+                setSettings={setSettings}
+                originsText={originsText}
+                setOriginsText={setOriginsText}
+                saving={saving}
+                saveSettings={saveSettings}
+                snapshot={snapshot}
+                onSavedNotice={showSavedNotice}
+                onLocalError={setLocalError}
+              />
+            )}
+
+            {activeTab === "benchmarks" && (
+              <div className="settings-stack">
+                <SettingsSectionHeader
+                  title="Benchmarks"
+                  description="Run TTFT, prompt/generation throughput, concurrency, and tool/JSON eval suites."
+                  scope="cluster"
+                  scopeLabel="CLUSTER-WIDE"
+                />
+                <BenchmarksPane
+                  availableModels={availableModels}
+                  effectiveOrigin={effectiveOrigin}
+                  copiedKey={copiedKey}
+                  copyText={copyText}
+                  onStatusRefresh={onStatusRefresh}
+                  onLocalError={setLocalError}
+                />
+              </div>
+            )}
+
+            {activeTab === "appearance" && (
+              <div className="settings-stack">
+                <SettingsSectionHeader
+                  title="Appearance & Preferences"
+                  description="Theme, surface preset, and accent color stored locally for this browser."
+                  scope="browser"
+                  scopeLabel="THIS BROWSER"
+                />
+                <AppearancePanel />
+              </div>
+            )}
           </div>
         </div>
+
+        <SettingsSaveBar
+          dirty={dirty}
+          saving={saving}
+          onDiscard={discardChanges}
+          onSave={() => void persistSettings()}
+        />
       </div>
     </dialog>
   );

@@ -710,7 +710,7 @@ _schedule_runner = ScheduleRunner(
 from backend.router.system_ops_api import build_system_ops_router
 
 app.include_router(build_schedule_router(_schedule_store, _schedule_runner, cluster))
-app.include_router(build_system_ops_router(lambda req: _assert_ui_update_allowed(req)))
+app.include_router(build_system_ops_router(lambda req: _assert_ui_update_allowed(req), cluster=cluster))
 app.include_router(build_memory_router(DATA_DIR, store=_memory_store, cluster=cluster))
 app.include_router(build_models_router(cluster, DATA_DIR))
 app.include_router(build_strata_router(cluster))
