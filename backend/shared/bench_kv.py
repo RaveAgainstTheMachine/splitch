@@ -288,6 +288,7 @@ async def _stream_completion(
         "temperature": 0.0,
         "stream": True,
         "stream_options": {"include_usage": True},
+        "chat_template_kwargs": {"enable_thinking": False},
     }
     if slot_id is not None:
         payload["id_slot"] = slot_id
@@ -444,8 +445,10 @@ async def run_kv_bench_stream(
         },
     }
 
-    async def _wait_for_engine_ready(timeout_s: float = 20.0) -> None:
-        """Wait for the node's engine to report healthy after a service restart."""
+    async def _wait_for_engine_ready(
+        timeout_s: float = 20.0, *, min_ctx: int = 0
+    ) -> None:
+        """Wait for the node's engine to report healthy (and updated context_length) after restart."""
         await asyncio.sleep(0.8)
         deadline = time.monotonic() + timeout_s
         while time.monotonic() < deadline:
@@ -458,9 +461,12 @@ async def run_kv_bench_stream(
                     for n in payload.get("nodes") or []:
                         if n.get("node_id") == req.node_id:
                             tel = n.get("telemetry") or {}
-                            if n.get("online") and (
-                                tel.get("engine_healthy") or tel.get("mlx_healthy")
-                            ):
+                            healthy = bool(
+                                n.get("online")
+                                and (tel.get("engine_healthy") or tel.get("mlx_healthy"))
+                            )
+                            cur_ctx = int(tel.get("context_length") or 0)
+                            if healthy and (min_ctx <= 0 or cur_ctx == 0 or cur_ctx >= min_ctx):
                                 return
             await asyncio.sleep(0.5)
 
@@ -485,14 +491,14 @@ async def run_kv_bench_stream(
                     break
 
                 if req.allow_engine_reconfigure and original_cfg is not None and recipe_label != "current":
-                    desired_ctx = max(original_cfg.ctx_size, max(contexts))
+                    start_ctx = max(original_cfg.ctx_size, min(contexts))
                     next_cfg = original_cfg.model_copy(
                         update={
                             "cache_type_k": recipe.cache_type_k,
                             "cache_type_v": recipe.cache_type_v,
                             "kv_offload": recipe.kv_offload,
                             "mlx_kv_bits": recipe.mlx_kv_bits,
-                            "ctx_size": desired_ctx,
+                            "ctx_size": start_ctx,
                             "apply_restart": True,
                         }
                     )
@@ -507,7 +513,7 @@ async def run_kv_bench_stream(
                     if needs_restart:
                         yield {
                             "event": "phase",
-                            "data": _mark("reconfigure_engine", model=bare_model, recipe=recipe_label),
+                            "data": _mark("reconfigure_engine", model=bare_model, recipe=recipe_label, ctx=start_ctx),
                         }
                         with contextlib.suppress(httpx.HTTPError):
                             await client.post(
@@ -517,7 +523,7 @@ async def run_kv_bench_stream(
                             )
                             reconfigured = True
                             active_cfg = next_cfg
-                        await _wait_for_engine_ready()
+                        await _wait_for_engine_ready(min_ctx=start_ctx)
 
                 chars_per_token = 4.0
                 baseline_tg: float | None = None
@@ -528,6 +534,36 @@ async def run_kv_bench_stream(
                         break
                     if stop_higher_rungs:
                         break
+
+                    # Step --ctx-size up rung-by-rung when allow_engine_reconfigure is enabled
+                    # (works for both preset="ceiling" / "current" and "compression-shootout",
+                    # and avoids jumping straight to 1M before measuring 8k/32k/64k/128k).
+                    if (
+                        req.allow_engine_reconfigure
+                        and active_cfg is not None
+                        and ctx_toks > active_cfg.ctx_size
+                    ):
+                        step_cfg = active_cfg.model_copy(
+                            update={"ctx_size": ctx_toks, "apply_restart": True}
+                        )
+                        yield {
+                            "event": "phase",
+                            "data": _mark(
+                                "reconfigure_engine",
+                                model=bare_model,
+                                recipe=recipe_label,
+                                ctx=ctx_toks,
+                            ),
+                        }
+                        with contextlib.suppress(httpx.HTTPError):
+                            await client.post(
+                                f"{base}/api/nodes/{req.node_id}/engine-config",
+                                json=step_cfg.model_dump(mode="json"),
+                                headers=headers,
+                            )
+                            reconfigured = True
+                            active_cfg = step_cfg
+                        await _wait_for_engine_ready(min_ctx=ctx_toks)
 
                     cur_info = node_info_getter(req.node_id)
                     eff_ctx_limit = int(cur_info.get("context_length") or node_ctx_len or 0)
@@ -738,7 +774,7 @@ async def run_kv_bench_stream(
                             headers,
                             qualified_model,
                             followup_msgs,
-                            max_tokens=96,
+                            max_tokens=192,
                             slot_id=0,
                         )
                         if warm["ok"]:
@@ -826,6 +862,7 @@ async def run_kv_bench_stream(
                     json=restore_cfg.model_dump(mode="json"),
                     headers=headers,
                 )
+            await _wait_for_engine_ready(timeout_s=15.0)
 
     profiles, recommended = synthesize_profiles(rungs)
     report = KvBenchReport(

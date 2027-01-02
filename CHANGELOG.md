@@ -3,6 +3,13 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.92.2] - 2027-01-02
+
+### Long-Context Ceiling Sweep Stepping & Gaming-Mode Pause
+- **KV-3 — Per-Rung `--ctx-size` Stepping & Mid-Bench Gaming-Mode Pause (`backend/shared/bench_kv.py`, `backend/router/bench_api.py`, `tests/test_long_context_bench.py`):**
+  - Fixed `allow_engine_reconfigure=True` on `preset="ceiling"` (`recipe_label == "current"`): `run_kv_bench_stream` now steps `--ctx-size` up rung-by-rung (`8k → 32k → 64k → 128k → 256k → 512k → 1M`) instead of skipping reconfiguration or jumping straight to `1M`, and waits for `/api/status` telemetry to report the updated `context_length` before starting the next rung.
+  - Temporarily paused `node.yield_on_gaming` (and cleared cooldown) on the benchmarked node inside `POST /api/bench/kv/stream` (restored in `finally:`) so Gaming-Mode VRAM-pressure auto-yield never evicts the benchmark's own model mid-sweep.
+
 ## [0.92.1] - 2027-01-02
 
 ### Long-Context Benchmark Reliability & UI/UX Polish

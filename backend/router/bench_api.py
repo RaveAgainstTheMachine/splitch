@@ -130,6 +130,9 @@ def build_bench_router(
         async def _sse_gen() -> AsyncIterator[bytes]:
             run_id_seen = ""
             node_locks[req.node_id] = "starting"
+            orig_yield = node.yield_on_gaming
+            node.yield_on_gaming = False
+            node.yield_until_ts = 0.0
             transport = StreamingASGITransport(app=app_getter())
             try:
                 async with httpx.AsyncClient(
@@ -165,6 +168,7 @@ def build_bench_router(
                                 await cluster.trace_store.upsert_bench_profile(prof)
                         yield _format_sse(ev_name, ev_data)
             finally:
+                node.yield_on_gaming = orig_yield
                 node_locks.pop(req.node_id, None)
                 if run_id_seen:
                     active_runs.pop(run_id_seen, None)
