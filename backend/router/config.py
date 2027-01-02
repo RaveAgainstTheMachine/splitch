@@ -21,6 +21,7 @@ from backend.shared.models import (
     ControlState,
     NodeRole,
     ThinkingDisplay,
+    UpdateBranch,
 )
 
 
@@ -71,6 +72,7 @@ class RouterSettings(BaseModel):
     memory_auto_extract: bool = True
     memory_extract_model: str = "fast"
     memory_max_recall_tokens: int = 800
+    update_branch: UpdateBranch = "main"
 
 
 class TlsSettings(BaseModel):

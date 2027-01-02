@@ -185,9 +185,11 @@ def check_update(
         return status
 
     _, cur_branch, _ = _run([git_bin, "rev-parse", "--abbrev-ref", "HEAD"], cwd=resolved)
+    cur_branch = (cur_branch or "").strip()
     target_branch = (branch or str(meta.get("branch") or "") or cur_branch or "main").strip()
     if target_branch == "HEAD":
         target_branch = "main"
+    switching_branch = bool(cur_branch and cur_branch != "HEAD" and target_branch != cur_branch)
     _, local_sha, _ = _run([git_bin, "rev-parse", "--short", "HEAD"], cwd=resolved)
     dirty_lines = _dirty_entries(resolved, git_bin)
     is_managed = str(meta.get("mode") or "") == "managed"
@@ -240,20 +242,23 @@ def check_update(
         if len(parts) == 2:
             status.ahead_count = int(parts[0])
             status.behind_count = int(parts[1])
-            status.update_available = status.behind_count > 0
+            status.update_available = status.behind_count > 0 or (
+                switching_branch and status.ahead_count > 0
+            )
 
-    if status.behind_count > 0:
+    if status.update_available:
         rc_rv, rv_out, _ = _run([git_bin, "show", f"{ref}:backend/version.py"], cwd=resolved)
         if rc_rv == 0 and rv_out:
             m_rv = re.search(r'__version__\s*=\s*"([^"]+)"', rv_out)
             if m_rv:
                 status.remote_version = m_rv.group(1).strip()
-        _, log_out, _ = _run(
-            [git_bin, "log", "--oneline", "-n", "10", f"HEAD..{ref}"],
-            cwd=resolved,
-        )
-        if log_out:
-            status.recent_remote_commits = log_out.splitlines()
+        if status.behind_count > 0:
+            _, log_out, _ = _run(
+                [git_bin, "log", "--oneline", "-n", "10", f"HEAD..{ref}"],
+                cwd=resolved,
+            )
+            if log_out:
+                status.recent_remote_commits = log_out.splitlines()
 
     return status
 
@@ -333,6 +338,11 @@ def perform_update(
     remote_name, _ = _resolve_update_remote(resolved, git_bin, meta)
     remote_name = remote_name or "origin"
     old_sha = status.local_sha
+    _, cur_branch_now, _ = _run([git_bin, "rev-parse", "--abbrev-ref", "HEAD"], cwd=resolved)
+    cur_branch_now = (cur_branch_now or "").strip()
+    branch_switched = bool(
+        cur_branch_now and cur_branch_now != "HEAD" and status.branch != cur_branch_now
+    )
     _, prev_full_sha, _ = _run([git_bin, "rev-parse", "HEAD"], cwd=resolved)
     new_full_sha = prev_full_sha
     dashboard_changed = False
@@ -341,8 +351,10 @@ def perform_update(
     def _fail_with_rollback(err_msg: str) -> UpdateResult:
         result.ok = False
         result.error = err_msg
-        if pulled_new_commit and prev_full_sha:
+        if (pulled_new_commit or branch_switched) and prev_full_sha:
             with step_ctx(f"Rolling back failed update to {old_sha}"):
+                if branch_switched and cur_branch_now and cur_branch_now != "HEAD":
+                    _run([git_bin, "checkout", "-B", cur_branch_now, prev_full_sha], cwd=resolved)
                 rb_ok, rb_steps, rb_err = _rollback_git(
                     resolved, git_bin, prev_full_sha, sync_deps=sync_deps
                 )
@@ -355,7 +367,7 @@ def perform_update(
                 result.error = f"{err_msg} (rollback failed: {rb_err})"
         return result
 
-    if status.update_available:
+    if status.update_available or branch_switched:
         if str(meta.get("mode") or "") == "managed":
             dirty_now = _dirty_entries(resolved, git_bin)
             if dirty_now and _only_benign_drift(resolved, git_bin, dirty_now):
@@ -394,26 +406,43 @@ def perform_update(
         if rc_diff == 0 and any(line.startswith("dashboard/") for line in diff_out.splitlines()):
             dashboard_changed = True
 
-        with step_ctx(f"Fast-forwarding {status.behind_count} commit(s) to {target_sha[:12]}"):
-            rc_pull, _, err_pull = _run(
-                [git_bin, "merge", "--ff-only", target_sha],
-                cwd=resolved,
-                timeout=30.0,
-            )
-        if rc_pull != 0:
-            result.ok = False
-            result.error = f"Fast-forward merge failed: {err_pull}"
-            return result
+        if branch_switched:
+            with step_ctx(f"Switching branch {cur_branch_now} -> {status.branch} ({target_sha[:12]})"):
+                rc_pull, _, err_pull = _run(
+                    [git_bin, "checkout", "-B", status.branch, target_sha],
+                    cwd=resolved,
+                    timeout=30.0,
+                )
+            if rc_pull != 0:
+                result.ok = False
+                result.error = f"Branch switch failed: {err_pull}"
+                return result
+        else:
+            with step_ctx(f"Fast-forwarding {status.behind_count} commit(s) to {target_sha[:12]}"):
+                rc_pull, _, err_pull = _run(
+                    [git_bin, "merge", "--ff-only", target_sha],
+                    cwd=resolved,
+                    timeout=30.0,
+                )
+            if rc_pull != 0:
+                result.ok = False
+                result.error = f"Fast-forward merge failed: {err_pull}"
+                return result
 
         _, new_sha, _ = _run([git_bin, "rev-parse", "--short", "HEAD"], cwd=resolved)
         _, new_full_sha, _ = _run([git_bin, "rev-parse", "HEAD"], cwd=resolved)
         pulled_new_commit = bool(new_full_sha and new_full_sha != prev_full_sha)
-        result.updated = True
+        result.updated = pulled_new_commit or branch_switched
         result.current_sha = new_sha
         result.commits_pulled = status.behind_count
-        result.steps.append(
-            f"Pulled {status.behind_count} commit(s) on {status.branch}: {old_sha} -> {new_sha}"
-        )
+        if branch_switched:
+            result.steps.append(
+                f"Switched branch {cur_branch_now} -> {status.branch}: {old_sha} -> {new_sha}"
+            )
+        else:
+            result.steps.append(
+                f"Pulled {status.behind_count} commit(s) on {status.branch}: {old_sha} -> {new_sha}"
+            )
     else:
         result.steps.append(f"Git already up to date at {status.branch}@{old_sha}")
 
@@ -558,11 +587,13 @@ def perform_update(
         if restarted:
             result.steps.append(f"Restarted active services: {', '.join(restarted)}")
 
-    if meta or pulled_new_commit:
+    if meta or pulled_new_commit or branch_switched:
         if pulled_new_commit and prev_full_sha:
             meta["previous_sha"] = old_sha
             meta["previous_full_sha"] = prev_full_sha
             meta["current_full_sha"] = new_full_sha
+        if status.branch:
+            meta["branch"] = status.branch
         meta["updated_at"] = time.time()
         write_install_meta(meta)
 

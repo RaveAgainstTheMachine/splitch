@@ -45,7 +45,7 @@ curl http://localhost:8080/v1/models
 | `GET` | `/api/system/services?node_id=` | Inspect persistent background service status (`router`, `agent`, `llama`) across `systemd --user`, `launchd`, and Windows Task Scheduler. Optional `node_id` proxies to a registered worker agent's `/system/services`. |
 | `POST` | `/api/system/services/{target}/restart?node_id=` | Restart an allowlisted background service (`router`, `agent`, or `llama`); gated by `_assert_ui_update_allowed` and CSRF protection. Optional `node_id` proxies to a registered worker agent (`router` target rejected on agents). |
 | `GET` | `/api/system/posture` | Aggregate sandbox backend and workspace ACL posture across the router host and all registered worker nodes in parallel (`ClusterPostureResponse`). |
-| `GET` | `/api/system/update-status?fetch=false` | Current version, git branch/SHA, dirty status, and upstream commit diff (`fetch=true` runs `git fetch`). |
+| `GET` | `/api/system/update-status?fetch=false&branch=` | Current version, git branch/SHA, dirty status, and upstream commit diff (`fetch=true` runs `git fetch`; optional `branch=main\|dev` targets that branch). |
 | `POST` | `/api/control` | Update `gaming_mode` (`bool`) and/or `force_node` (`"auto"` or node ID). |
 | `POST` | `/api/nodes` | Dynamically register or update a compute node (`NodeRegisterRequest`). |
 | `DELETE` | `/api/nodes/{node_id}` | Remove a compute node from the cluster registry. |

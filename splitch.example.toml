@@ -7,6 +7,7 @@ port = 8080
 poll_interval_s = 3.0
 health_offline_threshold = 3
 health_online_threshold = 2
+update_branch = "main" # "main" (stable) or "dev" (pre-release beta)
 max_traces = 120
 auto_heavy_char_threshold = 12000
 state_file = ".splitch_state.json"

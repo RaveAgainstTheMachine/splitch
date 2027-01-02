@@ -1052,8 +1052,11 @@ async def post_system_engine_install(
 
 
 @app.get("/api/system/update-status", response_model=UpdateStatus)
-async def get_system_update_status(fetch: bool = False) -> UpdateStatus:
-    res = await asyncio.to_thread(check_update, fetch_remote=fetch)
+async def get_system_update_status(
+    fetch: bool = False,
+    branch: Literal["main", "dev"] | None = None,
+) -> UpdateStatus:
+    res = await asyncio.to_thread(check_update, fetch_remote=fetch, branch=branch)
     if fetch and not res.error:
         prev_eng_avail = bool(
             cluster.update_summary and cluster.update_summary.engine_update_available
@@ -1183,6 +1186,7 @@ async def _run_cluster_update_job(job: ClusterUpdateJob, req: ClusterUpdateReque
                     {
                         "with_engine": req.with_engine,
                         "engine_channel": req.engine_channel,
+                        "branch": req.branch,
                     },
                 )
                 entry.ok = bool(data.get("ok"))
@@ -1250,6 +1254,7 @@ async def _run_cluster_update_job(job: ClusterUpdateJob, req: ClusterUpdateReque
         try:
             res = await asyncio.to_thread(
                 perform_update,
+                branch=req.branch,
                 restart_services=False,
                 with_engine=req.with_engine,
                 engine_channel=req.engine_channel,

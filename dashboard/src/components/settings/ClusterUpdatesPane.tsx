@@ -78,9 +78,11 @@ export interface ClusterUpdatesPaneProps {
   loadingSys: boolean;
   checkingUpdates: boolean;
   engineChannel: "tested" | "latest";
+  updateBranch?: "main" | "dev";
   loadSystemDiagnostics: (
     checkRemote?: boolean,
-    channelOverride?: "tested" | "latest"
+    channelOverride?: "tested" | "latest",
+    branchOverride?: "main" | "dev"
   ) => Promise<void>;
   onSavedNotice?: (msg: string) => void;
   onLocalError?: (msg: string | null) => void;
@@ -100,6 +102,7 @@ export function ClusterUpdatesPane({
   loadingSys,
   checkingUpdates,
   engineChannel,
+  updateBranch = "main",
   loadSystemDiagnostics,
   onSavedNotice,
   onLocalError
@@ -193,7 +196,12 @@ export function ClusterUpdatesPane({
         action === "update" ? "/api/system/update-cluster" : "/api/system/rollback-cluster";
       const payload =
         action === "update"
-          ? { with_engine: withEngine, engine_channel: engineChannel, rollback_on_failure: true }
+          ? {
+              with_engine: withEngine,
+              engine_channel: engineChannel,
+              branch: updateBranch,
+              rollback_on_failure: true
+            }
           : {};
       const res = await fetch(endpoint, {
         method: "POST",
@@ -543,6 +551,30 @@ export function ClusterUpdatesPane({
             </label>
             <label
               className="row-actions sec-channel-field"
+              title="Switch cluster git updates between main (stable releases) and dev (pre-release beta builds)"
+            >
+              <span className="muted">Update branch</span>
+              <select
+                aria-label="Update branch"
+                value={updateBranch}
+                disabled={isJobRunning}
+                onChange={(e) => {
+                  const next: "main" | "dev" = e.target.value === "dev" ? "dev" : "main";
+                  setSettings({ ...settings, update_branch: next });
+                  void fetch("/api/settings", {
+                    method: "PATCH",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ update_branch: next })
+                  }).catch(() => {});
+                  void loadSystemDiagnostics(true, undefined, next);
+                }}
+              >
+                <option value="main">main (stable)</option>
+                <option value="dev">dev (beta)</option>
+              </select>
+            </label>
+            <label
+              className="row-actions sec-channel-field"
               title="Tested pins updates to CI-verified engine releases; Latest tracks upstream releases with post-swap smoke checks and auto-rollback"
             >
               <span className="muted">Engine channel</span>
@@ -597,7 +629,7 @@ export function ClusterUpdatesPane({
               <div className="probe-row">
                 <span>
                   {confirmAction === "update"
-                    ? `Update all online worker nodes first, then the router${withEngine ? ` (including installed engines on ${engineChannel} channel & managed runtimes)` : ""}? Services will briefly restart.`
+                    ? `Update all online worker nodes first, then the router on ${updateBranch} branch${withEngine ? ` (including installed engines on ${engineChannel} channel & managed runtimes)` : ""}? Services will briefly restart.`
                     : "Roll back all online worker nodes and the router to their previous git revision? Services will briefly restart."}
                 </span>
               </div>

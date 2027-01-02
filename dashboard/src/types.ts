@@ -1014,6 +1014,7 @@ export interface RuntimeSettings {
   memory_extract_model: string;
   memory_max_recall_tokens: number;
   engine_channel?: "tested" | "latest";
+  update_branch?: "main" | "dev";
   health_offline_threshold?: number;
   health_online_threshold?: number;
   router_host_label?: string;

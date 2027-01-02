@@ -1896,13 +1896,34 @@ async def _run_ui_runtime_checkbox_and_kv_save_path_e2e(tmp_path: Path) -> None:
         ), f"Expected check_remote=true&channel=latest query, got {new_queries}"
         assert (await client.get(f"http://127.0.0.1:{port}/api/settings")).json()["engine_channel"] == "latest"
 
+        # Switch Update branch select to 'dev' -> persists via PATCH /api/settings and reflects in confirm box
+        default_branch = await eval_js(
+            "document.querySelector('select[aria-label=\"Update branch\"]')?.value || ''"
+        )
+        assert default_branch == "main"
+        await eval_js("""(() => {
+            const sel = document.querySelector('select[aria-label="Update branch"]');
+            const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set;
+            setter.call(sel, 'dev');
+            sel.dispatchEvent(new Event('change', { bubbles: true }));
+        })()""")
+        await wait_until(
+            "document.querySelector('select[aria-label=\"Update branch\"]')?.value === 'dev'"
+        )
+        for _ in range(40):
+            s_resp = await client.get(f"http://127.0.0.1:{port}/api/settings")
+            if s_resp.status_code == 200 and s_resp.json().get("update_branch") == "dev":
+                break
+            await asyncio.sleep(0.05)
+        assert (await client.get(f"http://127.0.0.1:{port}/api/settings")).json()["update_branch"] == "dev"
+
         await eval_js(
             "Array.from(document.querySelectorAll('.settings-pane button'))"
             ".find(b => (b.textContent || '').includes('Update All Nodes')).click()"
         )
         await wait_until(
             "(document.querySelector('.settings-pane')?.textContent || '')"
-            ".includes('(including installed engines on latest channel & managed runtimes)')"
+            ".includes('on dev branch (including installed engines on latest channel & managed runtimes)')"
         )
         await eval_js(
             "Array.from(document.querySelectorAll('.settings-pane button'))"

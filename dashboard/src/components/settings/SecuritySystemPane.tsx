@@ -50,19 +50,23 @@ export function SecuritySystemPane({
   const [checkingUpdates, setCheckingUpdates] = useState(false);
 
   const engineChannel: "tested" | "latest" = settings.engine_channel ?? "tested";
+  const updateBranch: "main" | "dev" =
+    settings.update_branch ?? (updateStatus?.branch === "dev" ? "dev" : "main");
 
   const loadSystemDiagnostics = async (
     checkRemote = false,
-    channelOverride?: "tested" | "latest"
+    channelOverride?: "tested" | "latest",
+    branchOverride?: "main" | "dev"
   ) => {
     const ch = channelOverride ?? engineChannel;
+    const brQuery = branchOverride ? `&branch=${branchOverride}` : "";
     if (checkRemote) setCheckingUpdates(true);
     else setLoadingSys(true);
     try {
       const [docRes, engRes, updRes, jobRes, deskRes, authRes] = await Promise.all([
         fetch(`/api/system/doctor?check_updates=${checkRemote ? "true" : "false"}`),
         fetch(`/api/system/engine?check_remote=${checkRemote ? "true" : "false"}&channel=${ch}`),
-        fetch(`/api/system/update-status?fetch=${checkRemote ? "true" : "false"}`),
+        fetch(`/api/system/update-status?fetch=${checkRemote ? "true" : "false"}${brQuery}`),
         fetch("/api/system/update-cluster/status"),
         fetch("/api/desktop/config"),
         fetch("/api/auth/status")
@@ -142,6 +146,7 @@ export function SecuritySystemPane({
           loadingSys={loadingSys}
           checkingUpdates={checkingUpdates}
           engineChannel={engineChannel}
+          updateBranch={updateBranch}
           loadSystemDiagnostics={loadSystemDiagnostics}
           onSavedNotice={onSavedNotice}
           onLocalError={onLocalError}
@@ -182,6 +187,7 @@ export function SecuritySystemPane({
         loadingSys={loadingSys}
         checkingUpdates={checkingUpdates}
         engineChannel={engineChannel}
+        updateBranch={updateBranch}
         loadSystemDiagnostics={loadSystemDiagnostics}
         onSavedNotice={onSavedNotice}
         onLocalError={onLocalError}

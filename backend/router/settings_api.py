@@ -196,6 +196,8 @@ def apply_persisted_settings(cluster: ClusterState, data_dir: Path) -> None:
         r.memory_max_recall_tokens = max(200, min(4000, raw["memory_max_recall_tokens"]))
     if raw.get("engine_channel") in ("tested", "latest"):
         os.environ["SPLITCH_ENGINE_CHANNEL"] = str(raw["engine_channel"])
+    if raw.get("update_branch") in ("main", "dev"):
+        r.update_branch = raw["update_branch"]
 
 
 def build_settings_router(
@@ -277,6 +279,7 @@ def build_settings_router(
                 if os.getenv("SPLITCH_ENGINE_CHANNEL", "").strip().lower() == "latest"
                 else "tested"
             ),
+            update_branch=cluster.config.router.update_branch,
             health_offline_threshold=cluster.config.router.health_offline_threshold,
             health_online_threshold=cluster.config.router.health_online_threshold,
             router_host_label=(platform.node() or os.getenv("HOSTNAME", "") or "router").strip(),
@@ -382,6 +385,16 @@ def build_settings_router(
             r.memory_max_recall_tokens = patch.memory_max_recall_tokens
         if patch.engine_channel is not None:
             os.environ["SPLITCH_ENGINE_CHANNEL"] = patch.engine_channel
+        if patch.update_branch is not None:
+            r.update_branch = patch.update_branch
+            from backend.shared.updater.env import read_install_meta, write_install_meta
+
+            def _sync_meta_branch(branch_val: str) -> None:
+                meta = read_install_meta()
+                meta["branch"] = branch_val
+                write_install_meta(meta)
+
+            await asyncio.to_thread(_sync_meta_branch, patch.update_branch)
 
         current = _current_settings()
         persist_dict = {
@@ -415,6 +428,7 @@ def build_settings_router(
             "memory_extract_model": current.memory_extract_model,
             "memory_max_recall_tokens": current.memory_max_recall_tokens,
             "engine_channel": current.engine_channel,
+            "update_branch": current.update_branch,
         }
         await asyncio.to_thread(_write_settings, persist_dict)
         await cluster.broadcast_snapshot()

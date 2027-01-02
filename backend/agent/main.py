@@ -1802,6 +1802,7 @@ async def agent_system_update(req: AgentUpdateRequest | None = None) -> UpdateRe
     body = req or AgentUpdateRequest()
     res = await asyncio.to_thread(
         perform_update,
+        branch=body.branch,
         agent_only=True,
         restart_services=False,
         with_engine=body.with_engine,

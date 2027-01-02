@@ -307,6 +307,9 @@ DEFAULT_SHELL_DENYLIST: tuple[str, ...] = (
 
 
 
+UpdateBranch = Literal["main", "dev"]
+
+
 class RuntimeSettings(BaseModel):
     non_llm_vram_threshold_mb: float = 4096.0
     min_vram_free_mb: float = 4096.0
@@ -343,6 +346,7 @@ class RuntimeSettings(BaseModel):
     memory_extract_model: str = "fast"
     memory_max_recall_tokens: int = 800
     engine_channel: Literal["tested", "latest"] = "tested"
+    update_branch: UpdateBranch = "main"
     health_offline_threshold: int = 3
     health_online_threshold: int = 2
     router_host_label: str = ""
@@ -378,6 +382,7 @@ class RuntimeSettingsPatch(BaseModel):
     memory_extract_model: str | None = None
     memory_max_recall_tokens: int | None = Field(default=None, ge=200, le=4000)
     engine_channel: Literal["tested", "latest"] | None = None
+    update_branch: UpdateBranch | None = None
     health_offline_threshold: int | None = Field(default=None, ge=1, le=20)
     health_online_threshold: int | None = Field(default=None, ge=1, le=10)
 
@@ -502,6 +507,7 @@ class NodeSshProvisionRequest(BaseModel):
 class AgentUpdateRequest(BaseModel):
     with_engine: bool = False
     engine_channel: Literal["tested", "latest"] | None = None
+    branch: UpdateBranch | None = None
     force: bool = False
 
 
@@ -528,6 +534,7 @@ class NodeUpdateRunResult(BaseModel):
 class ClusterUpdateRequest(BaseModel):
     with_engine: bool = False
     engine_channel: Literal["tested", "latest"] | None = None
+    branch: UpdateBranch | None = None
     rollback_on_failure: bool = True
 
 
