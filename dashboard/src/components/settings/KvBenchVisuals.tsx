@@ -21,6 +21,25 @@ function statusPillClass(status: KvBenchRungResult["status"]): string {
   return "pill--err";
 }
 
+function statusPillLabel(status: KvBenchRungResult["status"]): string {
+  switch (status) {
+    case "ok":
+      return "OK";
+    case "skipped_ctx_limit":
+      return "CTX LIMIT";
+    case "recall_collapse":
+      return "COLLAPSE";
+    case "truncated":
+      return "TRUNCATED";
+    case "spill":
+      return "RAM SPILL";
+    case "oom":
+      return "OOM";
+    default:
+      return "ERROR";
+  }
+}
+
 export function KvBenchVisuals({
   viewMode,
   phaseLabel,
@@ -38,7 +57,9 @@ export function KvBenchVisuals({
   report: KvBenchReport | null;
   onApplyWinningConfig?: (profile: KvBenchProfileSummary) => void;
 }) {
-  const latestRung = rungs.length > 0 ? rungs[rungs.length - 1] : null;
+  const latestRung =
+    [...rungs].reverse().find((r) => r.status !== "skipped_ctx_limit" && r.exact_prompt_tokens > 0) ??
+    (rungs.length > 0 ? rungs[rungs.length - 1] : null);
 
   if (viewMode === "live") {
     const totalBlocks = 72;
@@ -49,12 +70,23 @@ export function KvBenchVisuals({
         needleIndices.set(idx, { ok: n.matched });
       }
     }
+    const effectiveVramSamples: KvVramSample[] =
+      vramSamples.length > 1
+        ? vramSamples
+        : latestRung && latestRung.vram_peak_mb > 0
+          ? [
+              { t_ms: 0, vram_used_mb: latestRung.vram_floor_mb || latestRung.vram_peak_mb * 0.2, gpu_util_pct: 0, phase: "start" },
+              { t_ms: 1, vram_used_mb: latestRung.vram_peak_mb, gpu_util_pct: 95, phase: "cold_done" },
+              { t_ms: 2, vram_used_mb: latestRung.vram_floor_mb, gpu_util_pct: 0, phase: "evicted" },
+              { t_ms: 3, vram_used_mb: latestRung.vram_peak_mb, gpu_util_pct: 60, phase: "restored" }
+            ]
+          : vramSamples;
     const maxVram = Math.max(
       4096,
-      ...vramSamples.map((s) => s.vram_used_mb),
+      ...effectiveVramSamples.map((s) => s.vram_used_mb),
       latestRung?.vram_peak_mb ?? 0
     );
-    const polyPoints = vramSamples
+    const polyPoints = effectiveVramSamples
       .slice(-80)
       .map((s, i, arr) => {
         const x = arr.length > 1 ? (i / (arr.length - 1)) * 380 + 10 : 10;
@@ -281,6 +313,17 @@ export function KvBenchVisuals({
 
       <div className="table-wrapper table-wrapper--fit">
         <table className="data-table bkv-matrix-table">
+          <colgroup>
+            <col style={{ width: "24%" }} />
+            <col style={{ width: "13%" }} />
+            <col style={{ width: "7%" }} />
+            <col style={{ width: "9%" }} />
+            <col style={{ width: "9%" }} />
+            <col style={{ width: "7%" }} />
+            <col style={{ width: "11%" }} />
+            <col style={{ width: "8%" }} />
+            <col style={{ width: "12%" }} />
+          </colgroup>
           <thead>
             <tr>
               <th scope="col">Model</th>
@@ -322,8 +365,8 @@ export function KvBenchVisuals({
                   <td>
                     {r.needles_total ? `${r.needles_passed}/${r.needles_total}` : "—"}
                   </td>
-                  <td>
-                    <span className={`pill ${statusPillClass(r.status)}`}>{r.status.toUpperCase()}</span>
+                  <td className="bkv-col-status" title={r.error || r.status}>
+                    <span className={`pill ${statusPillClass(r.status)}`}>{statusPillLabel(r.status)}</span>
                   </td>
                 </tr>
               ))

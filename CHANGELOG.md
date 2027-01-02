@@ -3,6 +3,15 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.92.1] - 2027-01-02
+
+### Long-Context Benchmark Reliability & UI/UX Polish
+- **KV-2 — Accurate Haystack Token Calibration & Systemd Restart Hardening (`backend/shared/bench_kv.py`, `backend/agent/engine_config_routes.py`, `tests/test_long_context_bench.py`, `tests/test_settings_phase12.py`):**
+  - Calibrated initial haystack density (`chars_per_token=2.0`) and reserved prompt headroom (`max(384, 3% of target_ctx)`) so `8k` and `32k` rungs fit cleanly inside matching `--ctx-size` limits without 2× overshoot or HTTP `400` rejections.
+  - Added `systemctl --user reset-failed <unit>` before `restart` in `apply_engine_runtime_config` and added `_wait_for_engine_ready()` + redundant-restart suppression in `run_kv_bench_stream` so multi-recipe `compression-shootout` sweeps never trip systemd `start-limit-hit`.
+- **UI-2 — Long-Context Profiler Tab Styling, Badge Fit & Model Filtering (`dashboard/src/styles/bench-kv.css`, `dashboard/src/components/settings/LongContextBenchPane.tsx`, `dashboard/src/components/settings/KvBenchVisuals.tsx`, `tests/test_ui_e2e.py`):**
+  - Styled `.bench-kv-tabs` / `.bench-kv-tab` segmented switcher, removed internal `1 · / 2 · / 4 ·` prefixes from view tabs, filtered diffusion/embedding/mmproj models out of the LLM selector, preserved the last executed rung in Live Telemetry when higher rungs hit `CTX LIMIT`, synthesized VRAM cliff trace for saved receipts, and added `<colgroup>` + concise human status badges (`OK`, `CTX LIMIT`, `OOM`, `RAM SPILL`, `COLLAPSE`, `TRUNCATED`) so badges never clip at `1280px`.
+
 ## [0.92.0] - 2027-01-02
 
 ### Long-Context (8k–1M), Native KV Compression & Anti-Cheat Benchmark Suite

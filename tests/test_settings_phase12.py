@@ -809,6 +809,7 @@ def test_apply_engine_runtime_config_systemd_override_and_endpoints(
     assert r_post.json()["apply_restart"] is False
     assert run_calls == [
         ["systemctl", "--user", "daemon-reload"],
+        ["systemctl", "--user", "reset-failed", "splitch-llama.service"],
         ["systemctl", "--user", "restart", "splitch-llama.service"],
     ]
 

@@ -258,6 +258,12 @@ def apply_engine_runtime_config(
                 check=False,
             )
             run_hidden(
+                ["systemctl", "--user", "reset-failed", name],
+                capture_output=True,
+                timeout=6.0,
+                check=False,
+            )
+            run_hidden(
                 ["systemctl", "--user", "restart", name],
                 capture_output=True,
                 timeout=12.0,

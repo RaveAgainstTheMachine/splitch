@@ -61,6 +61,7 @@ export function LongContextBenchPane({
   }, [onlineNodes, nodeId]);
 
   const activeNode = onlineNodes.find((n) => n.node_id === nodeId) ?? onlineNodes[0];
+  const nonLlmRe = /(flux|z-image|sdxl|sd3|sd-v|stable-diffusion|mmproj|embed|bge-|nomic-embed|whisper|kokoro|piper|tts)/i;
   const nodeModels = (
     activeNode?.telemetry
       ? [
@@ -71,7 +72,7 @@ export function LongContextBenchPane({
       : []
   )
     .map((m) => m.id)
-    .filter((id, idx, arr) => Boolean(id) && arr.indexOf(id) === idx);
+    .filter((id, idx, arr) => Boolean(id) && !nonLlmRe.test(id) && arr.indexOf(id) === idx);
 
   useEffect(() => {
     setSelectedModels((prev) => {
@@ -386,7 +387,7 @@ export function LongContextBenchPane({
             className={`btn btn--sm ${viewMode === "live" ? "btn--accent" : "btn--ghost"}`}
             onClick={() => setViewMode("live")}
           >
-            1 · Live Telemetry &amp; VRAM Cliff
+            Live Telemetry &amp; VRAM Cliff
           </button>
           <button
             type="button"
@@ -395,7 +396,7 @@ export function LongContextBenchPane({
             className={`btn btn--sm ${viewMode === "curves" ? "btn--accent" : "btn--ghost"}`}
             onClick={() => setViewMode("curves")}
           >
-            2 · Scaling &amp; Break-Even Curves
+            Scaling &amp; Break-Even Curves
           </button>
           <button
             type="button"
@@ -404,7 +405,7 @@ export function LongContextBenchPane({
             className={`btn btn--sm ${viewMode === "matrix" ? "btn--accent" : "btn--ghost"}`}
             onClick={() => setViewMode("matrix")}
           >
-            4 · Decision Matrix
+            Decision Matrix
           </button>
         </div>
       </div>

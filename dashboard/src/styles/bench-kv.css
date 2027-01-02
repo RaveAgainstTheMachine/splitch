@@ -1,5 +1,43 @@
 /* Long-Context & KV Compression Benchmark UI (Settings -> Benchmarks) */
 
+.bench-kv-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.25rem;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  align-self: flex-start;
+}
+
+.bench-kv-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  height: 1.85rem;
+  padding: 0 0.75rem;
+  border-radius: 4px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.bench-kv-tab:hover {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.bench-kv-tab.is-active {
+  color: var(--text);
+  background: rgba(var(--accent-rgb, 245, 158, 11), 0.14);
+  border-color: var(--accent);
+}
+
 .bkv-mode-tabs {
   display: inline-flex;
   gap: 0.25rem;
@@ -161,6 +199,10 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.bkv-matrix-table td.bkv-col-status {
+  overflow: visible;
 }
 
 .bkv-winner-bar {

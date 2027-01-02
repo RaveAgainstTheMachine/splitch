@@ -2463,7 +2463,7 @@ async def test_ui_v092_long_context_kv_profiler_e2e(tmp_path: Path) -> None:
             "(document.querySelector('dialog[open]')?.textContent || '').includes('24.9x')"
         )
 
-        for view_label in ("Thermal Depth Matrix", "Cold vs Warm Compare", "Live Console"):
+        for view_label in ("Scaling & Break-Even Curves", "Decision Matrix", "Live Telemetry & VRAM Cliff"):
             await eval_js(f"""(() => {{
                 const tabs = Array.from(document.querySelectorAll('dialog[open] [role="tab"]'));
                 const v = tabs.find(t => (t.textContent || '').includes({json.dumps(view_label)}));

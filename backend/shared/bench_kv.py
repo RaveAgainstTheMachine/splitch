@@ -117,16 +117,31 @@ def build_niah_haystack(
     footer = "\nEnd of archive. Reply with OK in one word."
     budget_chars = max(256, int(target_tokens * max(1.5, chars_per_token)) - len(header) - len(footer))
 
+    _ADJS = (
+        "primary", "secondary", "regional", "distributed", "cached", "buffered",
+        "scheduled", "verified", "isolated", "balanced", "adaptive", "persistent",
+        "standby", "active", "compact", "indexed", "streaming", "parallel",
+    )
+    _ACTIONS = (
+        "checkpoint rotation", "memory compaction", "queue rebalancing",
+        "thermal inspection", "socket verification", "context archival",
+        "tensor alignment", "prefix validation", "cache warming",
+        "snapshot indexing", "stream recovery", "scheduler handoff",
+    )
     lines: list[str] = []
     total_chars = 0
     seq = 0
     while total_chars < budget_chars:
+        adj = _ADJS[rng.randrange(len(_ADJS))]
         noun = _NOUNS[rng.randrange(len(_NOUNS))]
         region = _REGIONS[rng.randrange(len(_REGIONS))]
-        digest = hashlib.blake2b(f"{seed}:{seq}:{run_nonce}".encode(), digest_size=6).hexdigest()
-        lat = rng.randint(11, 989)
-        mem = rng.randint(1024, 24576)
-        ln = f"seq={seq:06d} region={region} comp={noun} hash={digest} lat_ms={lat} mem_mb={mem}\n"
+        action = _ACTIONS[rng.randrange(len(_ACTIONS))]
+        word_tag = _ADJS[(seq + rng.randrange(len(_ADJS))) % len(_ADJS)]
+        slot_idx = rng.randint(0, 7)
+        ln = (
+            f"Entry {seq} in {region}: {adj} {noun} ran {word_tag} {action} "
+            f"on slot {slot_idx} with steady load and nominal heat.\n"
+        )
         lines.append(ln)
         total_chars += len(ln)
         seq += 1
@@ -429,13 +444,35 @@ async def run_kv_bench_stream(
         },
     }
 
+    async def _wait_for_engine_ready(timeout_s: float = 20.0) -> None:
+        """Wait for the node's engine to report healthy after a service restart."""
+        await asyncio.sleep(0.8)
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            if cancel_event and cancel_event.is_set():
+                return
+            with contextlib.suppress(httpx.HTTPError, ValueError):
+                r_st = await client.get(f"{base}/api/status", headers=headers, timeout=5.0)
+                if r_st.status_code == 200:
+                    payload = r_st.json()
+                    for n in payload.get("nodes") or []:
+                        if n.get("node_id") == req.node_id:
+                            tel = n.get("telemetry") or {}
+                            if n.get("online") and (
+                                tel.get("engine_healthy") or tel.get("mlx_healthy")
+                            ):
+                                return
+            await asyncio.sleep(0.5)
+
     original_cfg: EngineRuntimeConfig | None = None
+    active_cfg: EngineRuntimeConfig | None = None
     reconfigured = False
     if req.allow_engine_reconfigure:
         with contextlib.suppress(httpx.HTTPError, ValueError):
             r_cfg = await client.get(f"{base}/api/nodes/{req.node_id}/engine-config", headers=headers)
             if r_cfg.status_code == 200:
                 original_cfg = EngineRuntimeConfig.model_validate(r_cfg.json())
+                active_cfg = original_cfg
 
     try:
         for model_id in models:
@@ -448,27 +485,39 @@ async def run_kv_bench_stream(
                     break
 
                 if req.allow_engine_reconfigure and original_cfg is not None and recipe_label != "current":
+                    desired_ctx = max(original_cfg.ctx_size, max(contexts))
                     next_cfg = original_cfg.model_copy(
                         update={
                             "cache_type_k": recipe.cache_type_k,
                             "cache_type_v": recipe.cache_type_v,
                             "kv_offload": recipe.kv_offload,
                             "mlx_kv_bits": recipe.mlx_kv_bits,
-                            "ctx_size": max(original_cfg.ctx_size, max(contexts)),
+                            "ctx_size": desired_ctx,
                             "apply_restart": True,
                         }
                     )
-                    yield {
-                        "event": "phase",
-                        "data": _mark("reconfigure_engine", model=bare_model, recipe=recipe_label),
-                    }
-                    with contextlib.suppress(httpx.HTTPError):
-                        await client.post(
-                            f"{base}/api/nodes/{req.node_id}/engine-config",
-                            json=next_cfg.model_dump(mode="json"),
-                            headers=headers,
-                        )
-                        reconfigured = True
+                    needs_restart = (
+                        active_cfg is None
+                        or active_cfg.cache_type_k != next_cfg.cache_type_k
+                        or active_cfg.cache_type_v != next_cfg.cache_type_v
+                        or active_cfg.kv_offload != next_cfg.kv_offload
+                        or active_cfg.mlx_kv_bits != next_cfg.mlx_kv_bits
+                        or active_cfg.ctx_size != next_cfg.ctx_size
+                    )
+                    if needs_restart:
+                        yield {
+                            "event": "phase",
+                            "data": _mark("reconfigure_engine", model=bare_model, recipe=recipe_label),
+                        }
+                        with contextlib.suppress(httpx.HTTPError):
+                            await client.post(
+                                f"{base}/api/nodes/{req.node_id}/engine-config",
+                                json=next_cfg.model_dump(mode="json"),
+                                headers=headers,
+                            )
+                            reconfigured = True
+                            active_cfg = next_cfg
+                        await _wait_for_engine_ready()
 
                 chars_per_token = 4.0
                 baseline_tg: float | None = None
@@ -499,8 +548,12 @@ async def run_kv_bench_stream(
 
                     rung_nonce = f"{run_nonce}-{ctx_toks}"
                     seed = int(hashlib.sha256(f"{run_id}:{bare_model}:{recipe_label}:{ctx_toks}".encode()).hexdigest()[:8], 16)
+                    # Reserve headroom for chat template, needle follow-up, and completion tokens
+                    # so a 32k rung fits cleanly inside a 32768-ctx engine without HTTP 400.
+                    headroom = min(512, max(64, int(ctx_toks * 0.06)))
+                    target_prompt_tokens = max(256, ctx_toks - headroom)
                     haystack, needles = build_niah_haystack(
-                        ctx_toks,
+                        target_prompt_tokens,
                         rung_nonce,
                         seed=seed,
                         needles_per_rung=req.needles_per_rung,
