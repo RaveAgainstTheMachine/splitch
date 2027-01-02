@@ -2433,47 +2433,40 @@ async def test_ui_v092_long_context_kv_profiler_e2e(tmp_path: Path) -> None:
         await app.state.cluster.trace_store.save_kv_bench_run(seeded_report)
         await app.state.cluster.trace_store.upsert_bench_profile(seeded_profile)
 
-        # Open Settings -> Benchmarks -> Long-Context & KV Profiler (8k–1M)
-        await eval_js("document.querySelector('button[aria-label=\"Settings\"]')?.click()")
-        await wait_until("Boolean(document.querySelector('dialog[open]'))")
-        await eval_js("""(() => {
-            const tabs = Array.from(document.querySelectorAll('dialog[open] [role="tab"]'));
-            const b = tabs.find(t => (t.textContent || '').includes('Benchmarks'));
-            b?.click();
-        })()""")
+        # Open top-level Benchmarks tab -> Long-Context & KV Profiler (8k–1M)
+        await eval_js("document.querySelector('button[aria-label=\"Benchmarks\"]')?.click()")
         await wait_until(
-            "(document.querySelector('dialog[open]')?.textContent || '').includes('Long-Context & KV Profiler')"
+            "(document.querySelector('section[aria-label=\"Cluster Benchmarks\"]')?.textContent || '').includes('Long-Context & KV Profiler')"
         )
         await eval_js("""(() => {
-            const tabs = Array.from(document.querySelectorAll('dialog[open] [role="tab"]'));
+            const tabs = Array.from(document.querySelectorAll('section[aria-label="Cluster Benchmarks"] [role="tab"]'));
             const kv = tabs.find(t => (t.textContent || '').includes('Long-Context & KV Profiler'));
             kv?.click();
         })()""")
         await wait_until(
-            "(document.querySelector('dialog[open]')?.textContent || '').includes('kvbench-e2e-092')"
+            "(document.querySelector('section[aria-label=\"Cluster Benchmarks\"]')?.textContent || '').includes('kvbench-e2e-092')"
         )
 
-        # Inspect seeded receipt and verify all 3 views (Console, Matrix, Compare)
+        # Inspect seeded receipt and verify all 3 views (Live, Curves, Matrix)
         await eval_js("""(() => {
-            const btns = Array.from(document.querySelectorAll('dialog[open] button'));
+            const btns = Array.from(document.querySelectorAll('section[aria-label="Cluster Benchmarks"] button'));
             const insp = btns.find(b => (b.textContent || '').trim() === 'Inspect');
             insp?.click();
         })()""")
         await wait_until(
-            "(document.querySelector('dialog[open]')?.textContent || '').includes('24.9x')"
+            "(document.querySelector('section[aria-label=\"Cluster Benchmarks\"]')?.textContent || '').includes('24.9x')"
         )
 
         for view_label in ("Scaling & Break-Even Curves", "Decision Matrix", "Live Telemetry & VRAM Cliff"):
             await eval_js(f"""(() => {{
-                const tabs = Array.from(document.querySelectorAll('dialog[open] [role="tab"]'));
+                const tabs = Array.from(document.querySelectorAll('section[aria-label="Cluster Benchmarks"] [role="tab"]'));
                 const v = tabs.find(t => (t.textContent || '').includes({json.dumps(view_label)}));
                 v?.click();
             }})()""")
             await asyncio.sleep(0.1)
 
         overflow = await eval_js("""(() => {
-            const dlg = document.querySelector('dialog[open]');
-            return dlg ? (dlg.scrollWidth - dlg.clientWidth) : 0;
+            return document.documentElement.scrollWidth - document.documentElement.clientWidth;
         })()""")
-        assert overflow <= 2, f"Settings KV Profiler horizontal overflow at 1280px: {overflow}"
+        assert overflow <= 2, f"Benchmarks tab horizontal overflow at 1280px: {overflow}"
 

@@ -3,6 +3,14 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.92.4] - 2027-01-02
+
+### Full-Viewport Benchmarks Tab & 64k–1M Headroom Calibration
+- **KV-5 — Uncapped 4% Prompt Headroom for `64k`–`1M` Rungs (`backend/shared/bench_kv.py`, `tests/test_long_context_bench.py`):**
+  - Removed the `512`-token headroom cap (`headroom = max(64, int(ctx_toks * 0.04))`) so `64k` (`65,536`) targets `~62,915` tokens and higher rungs (`128k`–`1M`) never overshoot `n_ctx_slot` by a few hundred tokens as sequence numbers grow in digit length.
+- **UI-4 — Top-Level Full-Viewport Benchmarks Tab (`dashboard/src/components/BenchmarksTab.tsx`, `dashboard/src/App.tsx`, `tests/test_ui_e2e.py`):**
+  - Promoted **Benchmarks & Long-Context KV Profiler** out of the cramped Settings modal into its own lazy-loaded top-level left-rail tab right under **Models & Aliases** (Overview's `Run Benchmark` button now opens the full-width tab directly).
+
 ## [0.92.3] - 2027-01-02
 
 ### Accurate Multi-Token TG Timing, Spill Guard & Scaling Curve Labels

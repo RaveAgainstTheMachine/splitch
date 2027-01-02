@@ -28,6 +28,9 @@ import { ScrollToTopButton } from "./components/ScrollToTopButton";
 import type { SettingsTabId } from "./components/SettingsDialog";
 import { truncateMiddle } from "./utils/paths";
 
+const BenchmarksTab = lazy(() =>
+  import("./components/BenchmarksTab").then((m) => ({ default: m.BenchmarksTab }))
+);
 const McpTab = lazy(() => import("./components/McpTab").then((m) => ({ default: m.McpTab })));
 const MediaTab = lazy(() => import("./components/MediaTab").then((m) => ({ default: m.MediaTab })));
 const ModelsTab = lazy(() => import("./components/ModelsTab").then((m) => ({ default: m.ModelsTab })));
@@ -55,8 +58,8 @@ import type {
   NodeStatus
 } from "./types";
 
-type TabId = "chat" | "media" | "overview" | "models" | "mcp" | "skills" | "schedules";
-const TAB_ORDER: TabId[] = ["chat", "media", "overview", "models", "mcp", "skills", "schedules"];
+type TabId = "chat" | "media" | "overview" | "models" | "benchmarks" | "mcp" | "skills" | "schedules";
+const TAB_ORDER: TabId[] = ["chat", "media", "overview", "models", "benchmarks", "mcp", "skills", "schedules"];
 
 function fmtGb(mb: number): string {
   return `${(mb / 1024).toFixed(1)} GB`;
@@ -170,6 +173,7 @@ export default function App() {
     media: useId(),
     overview: useId(),
     models: useId(),
+    benchmarks: useId(),
     mcp: useId(),
     skills: useId(),
     schedules: useId()
@@ -601,6 +605,7 @@ export default function App() {
                 { id: "media", label: "Media Studio", icon: Sparkles, dividerAfter: true },
                 { id: "overview", label: "Overview", icon: Activity, dividerAfter: false },
                 { id: "models", label: "Models & Aliases", icon: Layers, dividerAfter: false },
+                { id: "benchmarks", label: "Benchmarks", icon: Gauge, dividerAfter: false },
                 { id: "mcp", label: "MCP Servers", icon: Wrench, dividerAfter: false },
                 { id: "skills", label: "Skills Library", icon: BookOpen, dividerAfter: false },
                 { id: "schedules", label: "Schedules", icon: CalendarClock, dividerAfter: false }
@@ -806,7 +811,7 @@ export default function App() {
                   <button
                     type="button"
                     className="btn btn--sm"
-                    onClick={() => openSettings("benchmarks")}
+                    onClick={() => selectTab("benchmarks")}
                   >
                     <Gauge size={12} aria-hidden="true" /> Run Benchmark
                   </button>
@@ -1159,6 +1164,25 @@ export default function App() {
                       new CustomEvent("splitch:open-conversation", { detail: { id: convId } })
                     );
                   }}
+                />
+              </Suspense>
+            )}
+          </div>
+
+          <div
+            ref={(el) => {
+              panelRefs.current.benchmarks = el;
+            }}
+            role="tabpanel"
+            aria-labelledby={tabIds.benchmarks}
+            hidden={activeTab !== "benchmarks" ? ("until-found" as unknown as boolean) : undefined}
+          >
+            {(activeTab === "benchmarks" || visitedTabs.benchmarks) && (
+              <Suspense fallback={<div className="empty-state">Loading Benchmarks…</div>}>
+                <BenchmarksTab
+                  snapshot={snapshot}
+                  onStatusRefresh={fetchStatus}
+                  onError={setErrorMsg}
                 />
               </Suspense>
             )}

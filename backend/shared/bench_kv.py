@@ -594,9 +594,9 @@ async def run_kv_bench_stream(
 
                     rung_nonce = f"{run_nonce}-{ctx_toks}"
                     seed = int(hashlib.sha256(f"{run_id}:{bare_model}:{recipe_label}:{ctx_toks}".encode()).hexdigest()[:8], 16)
-                    # Reserve headroom for chat template, needle follow-up, and completion tokens
-                    # so a 32k rung fits cleanly inside a 32768-ctx engine without HTTP 400.
-                    headroom = min(512, max(64, int(ctx_toks * 0.06)))
+                    # Reserve 4% headroom for chat template, needle follow-up, completion tokens,
+                    # and BPE drift as sequence numbers add digits (e.g. 64k -> ~62.9k target).
+                    headroom = max(64, int(ctx_toks * 0.04))
                     target_prompt_tokens = max(256, ctx_toks - headroom)
                     haystack, needles = build_niah_haystack(
                         target_prompt_tokens,
