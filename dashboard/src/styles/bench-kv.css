@@ -57,8 +57,34 @@
 
 .bkv-stage {
   display: grid;
-  grid-template-columns: 1.15fr 1fr;
-  gap: 0.85rem;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.9rem;
+}
+
+.bkv-workbench-bottom {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 0.9rem;
+}
+
+@media (min-width: 1560px) {
+  .bkv-workbench-bottom {
+    grid-template-columns: 1.05fr 1.25fr;
+    align-items: start;
+  }
+}
+
+.bkv-config-grid {
+  display: grid;
+  grid-template-columns: minmax(220px, 1fr) minmax(260px, 1.2fr) minmax(240px, 1.1fr);
+  gap: 0.75rem;
+  align-items: end;
+}
+
+@media (max-width: 1100px) {
+  .bkv-config-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 @media (max-width: 960px) {
@@ -154,12 +180,12 @@
 
 .bkv-svg {
   width: 100%;
-  height: 155px;
+  height: 210px;
   display: block;
 }
 
 .bkv-svg--tall {
-  height: 220px;
+  height: 250px;
 }
 
 .bkv-needle-grid {

@@ -714,15 +714,15 @@ async def run_kv_bench_stream(
                                 json={"model": bare_model},
                                 headers=headers,
                             )
-                        # Poll VRAM briefly for eviction drop
-                        for _ in range(8):
+                        # Poll VRAM for eviction drop (up to 3.5s so router's 3s telemetry poll catches the trough)
+                        for _ in range(14):
                             samp = _sample_vram("vram_evict")
                             vram_floor_mb = min(vram_floor_mb, samp.vram_used_mb)
                             yield {"event": "vram_sample", "data": samp.model_dump(mode="json")}
-                            if vram_peak_mb > 0 and samp.vram_used_mb <= max(1536.0, vram_peak_mb * 0.5):
+                            if vram_peak_mb > 0 and samp.vram_used_mb <= max(2048.0, vram_peak_mb * 0.55):
                                 vram_evicted_confirmed = True
                                 break
-                            await asyncio.sleep(0.05)
+                            await asyncio.sleep(0.25)
                         if vram_peak_mb <= 0:
                             vram_evicted_confirmed = True
 

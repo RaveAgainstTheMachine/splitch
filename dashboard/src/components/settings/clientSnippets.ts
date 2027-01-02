@@ -1,7 +1,6 @@
 import {
   Activity,
   Bot,
-  Gauge,
   KeyRound,
   Lock,
   Palette,
@@ -22,7 +21,6 @@ export type SettingsTabId =
   | "audit"
   | "services"
   | "updates"
-  | "benchmarks"
   | "appearance";
 
 export type SettingsNavItem = {
@@ -62,8 +60,7 @@ export const SETTINGS_NAV_GROUPS: SettingsNavGroup[] = [
     label: "System & Diagnostics",
     items: [
       { id: "services", label: "Services & Logs", icon: Activity },
-      { id: "updates", label: "Updates & Doctor", icon: RefreshCw },
-      { id: "benchmarks", label: "Benchmarks", icon: Gauge }
+      { id: "updates", label: "Updates & Doctor", icon: RefreshCw }
     ]
   },
   {

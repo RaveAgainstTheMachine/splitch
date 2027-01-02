@@ -930,14 +930,12 @@ async def test_ui_overview_settings_media_models_memory_e2e(tmp_path: Path) -> N
                     "(document.querySelector('.settings-pane')?.textContent || '').includes('--join-token spj_')"
                 )
 
-                # 8. Switch to Benchmarks tab in Settings and verify interactive harness renders
-                await eval_js(
+                # 8. Benchmarks was promoted out of Settings to a top-level left-rail tab
+                has_settings_bench = await eval_js(
                     "Array.from(document.querySelectorAll('.settings-nav__item'))"
-                    ".find(b => b.textContent.includes('Benchmarks')).click()"
+                    ".some(b => (b.textContent || '').includes('Benchmarks'))"
                 )
-                await wait_until(
-                    "(document.querySelector('.settings-pane')?.textContent || '').includes('Cluster & Model Benchmark Harness')"
-                )
+                assert has_settings_bench is False
 
                 # 9. Switch to Appearance tab -> select Amber (#f59e0b) -> verify <link rel="icon"> updates dynamically
                 await eval_js(
@@ -953,7 +951,7 @@ async def test_ui_overview_settings_media_models_memory_e2e(tmp_path: Path) -> N
                     "(document.querySelector('link[rel=\"icon\"]')?.getAttribute('href') || '').toLowerCase().includes('%23f59e0b')"
                 )
 
-                # 9b. Verify grouped 4-section / 11-tab nav + zero overflow at 1280x800
+                # 9b. Verify grouped 4-section / 10-tab nav + zero overflow at 1280x800
                 nav_meta = await eval_js("""(() => {
                     const dlg = document.querySelector('dialog.settings-dialog');
                     const groups = document.querySelectorAll('.settings-nav__group').length;
@@ -961,7 +959,7 @@ async def test_ui_overview_settings_media_models_memory_e2e(tmp_path: Path) -> N
                     const noOverflow = dlg ? dlg.scrollWidth <= dlg.clientWidth + 1 : false;
                     return { groups, tabs, noOverflow };
                 })()""")
-                assert nav_meta == {"groups": 4, "tabs": 11, "noOverflow": True}, nav_meta
+                assert nav_meta == {"groups": 4, "tabs": 10, "noOverflow": True}, nav_meta
 
                 # 9c. Switch to Services & Logs -> default Router Host badge
                 await eval_js(

@@ -40,8 +40,8 @@ export function LongContextBenchPane({
   const [selectedModels, setSelectedModels] = useState<string[]>([]);
   const [contexts, setContexts] = useState<number[]>([8192, 32768, 65536, 131072]);
   const [coldDisk, setColdDisk] = useState<boolean>(true);
-  const [allowReconfigure, setAllowReconfigure] = useState<boolean>(false);
-  const [viewMode, setViewMode] = useState<KvBenchVisualMode>("live");
+  const [allowReconfigure, setAllowReconfigure] = useState<boolean>(true);
+  const [viewMode, setViewMode] = useState<KvBenchVisualMode>("all");
 
   const [running, setRunning] = useState<boolean>(false);
   const [activeRunId, setActiveRunId] = useState<string>("");
@@ -252,15 +252,18 @@ export function LongContextBenchPane({
   return (
     <div className="settings-stack" data-testid="long-context-bench-pane">
       <div className="settings-subcard">
-        <div className="two-col">
+        <div className="bkv-config-grid">
           <label className="media-field">
             <span>Target Cluster Node</span>
             <select value={nodeId} onChange={(e) => setNodeId(e.target.value)} disabled={running}>
               {onlineNodes.length === 0 && <option value="">No online nodes</option>}
               {onlineNodes.map((n) => (
                 <option key={n.node_id} value={n.node_id}>
-                  {n.display_name} ({n.telemetry?.engine || "engine"} · ctx{" "}
-                  {n.telemetry?.context_length ? `${Math.round(n.telemetry.context_length / 1024)}k` : "?"})
+                  {n.display_name} ({n.telemetry?.engine || "engine"} ·{" "}
+                  {n.telemetry?.context_length
+                    ? `ctx ${Math.round(n.telemetry.context_length / 1024)}k`
+                    : "ready"}
+                  )
                 </option>
               ))}
             </select>
@@ -279,26 +282,25 @@ export function LongContextBenchPane({
               <option value="multi-model">Multi-Model Matrix Comparison</option>
             </select>
           </label>
-        </div>
-
-        <div className="media-field" style={{ marginTop: "0.5rem" }}>
-          <span>Context Ladder (8k → 1M)</span>
-          <div className="bkv-ctx-chips">
-            {CONTEXT_OPTIONS.map((opt) => {
-              const on = contexts.includes(opt.val);
-              return (
-                <button
-                  key={opt.val}
-                  type="button"
-                  disabled={running}
-                  className={`btn btn--sm ${on ? "btn--accent" : ""}`}
-                  aria-pressed={on}
-                  onClick={() => toggleCtx(opt.val)}
-                >
-                  {opt.label}
-                </button>
-              );
-            })}
+          <div className="media-field">
+            <span>Context Ladder (8k → 1M)</span>
+            <div className="bkv-ctx-chips">
+              {CONTEXT_OPTIONS.map((opt) => {
+                const on = contexts.includes(opt.val);
+                return (
+                  <button
+                    key={opt.val}
+                    type="button"
+                    disabled={running}
+                    className={`btn btn--sm ${on ? "btn--accent" : ""}`}
+                    aria-pressed={on}
+                    onClick={() => toggleCtx(opt.val)}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </div>
 
@@ -380,6 +382,15 @@ export function LongContextBenchPane({
 
       <div className="bkv-view-tabs">
         <div className="bkv-mode-tabs" role="tablist" aria-label="Benchmark visual view">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={viewMode === "all"}
+            className={`btn btn--sm ${viewMode === "all" ? "btn--accent" : "btn--ghost"}`}
+            onClick={() => setViewMode("all")}
+          >
+            All Views
+          </button>
           <button
             type="button"
             role="tab"

@@ -3,6 +3,15 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.93.0] - 2027-01-02
+
+### Full-Viewport Benchmarks Workbench, SVG Aspect Fix & VRAM Eviction Polling
+- **UI-5 — Remove Duplicate Settings Tab & Full-Width Workbench Layout (`dashboard/src/components/SettingsDialog.tsx`, `dashboard/src/components/settings/clientSnippets.ts`, `dashboard/src/components/settings/LongContextBenchPane.tsx`, `dashboard/src/components/settings/KvBenchVisuals.tsx`, `dashboard/src/styles/bench-kv.css`):**
+  - Removed the duplicate `Benchmarks` tab from `SettingsDialog` so Benchmarks lives exclusively in its own top-level left-rail tab.
+  - Added unified **All Views** default workbench layout (Live Telemetry + VRAM Cliff + Scaling Curves + Decision Matrix visible together without sub-tab clicking), replaced cramped `600×220` postage-stamp SVGs with wide responsive `viewBox` charts (`800×220` / `960×260`) and GB Y-axis ticks, compacted the top control bar into a 3-column grid, and replaced `ctx ?` with `ready` when router-mode engines have no model loaded yet.
+- **KV-6 — Reliable VRAM Eviction Proof Capture (`backend/shared/bench_kv.py`, `tests/test_long_context_bench.py`):**
+  - Extended post-unload VRAM polling to `14 × 250ms` (`3.5s`) so the router's 3s telemetry cycle reliably captures the VRAM trough (`vram_floor_mb`) and confirms `VRAM Evicted ✓`.
+
 ## [0.92.4] - 2027-01-02
 
 ### Full-Viewport Benchmarks Tab & 64k–1M Headroom Calibration

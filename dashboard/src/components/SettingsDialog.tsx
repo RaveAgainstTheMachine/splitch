@@ -4,7 +4,6 @@ import { useDialogLightDismiss } from "../utils/dialog";
 import { AppearancePanel } from "./ThemeDialog";
 import { AgentChatSettingsPane } from "./settings/AgentChatSettingsPane";
 import { AuditSandboxesPane } from "./settings/AuditSandboxesPane";
-import { BenchmarksPane } from "./settings/BenchmarksPane";
 import { ClientsApiPane } from "./settings/ClientsApiPane";
 import {
   buildClientSnippets,
@@ -571,26 +570,6 @@ export function SettingsDialog({
                 onSavedNotice={showSavedNotice}
                 onLocalError={setLocalError}
               />
-            )}
-
-            {activeTab === "benchmarks" && (
-              <div className="settings-stack">
-                <SettingsSectionHeader
-                  title="Benchmarks"
-                  description="Run TTFT, prompt/generation throughput, concurrency, and tool/JSON eval suites."
-                  scope="cluster"
-                  scopeLabel="CLUSTER-WIDE"
-                />
-                <BenchmarksPane
-                  availableModels={availableModels}
-                  effectiveOrigin={effectiveOrigin}
-                  copiedKey={copiedKey}
-                  copyText={copyText}
-                  onStatusRefresh={onStatusRefresh}
-                  onLocalError={setLocalError}
-                  snapshot={snapshot}
-                />
-              </div>
             )}
 
             {activeTab === "appearance" && (
