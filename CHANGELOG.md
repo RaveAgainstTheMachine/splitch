@@ -3,6 +3,15 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.92.3] - 2027-01-02
+
+### Accurate Multi-Token TG Timing, Spill Guard & Scaling Curve Labels
+- **KV-4 — Fix 1-Token TG Inflation & False `RAM SPILL` Abort (`backend/shared/bench_kv.py`, `tests/test_long_context_bench.py`):**
+  - Read `llama-server`'s exact `timings.predicted_per_second` / `timings.prompt_per_second` when present and prefer multi-token `warm` decode speed over 1-token `"OK"` cold replies so `8k` never records bogus `600+ tok/s` baselines that falsely trigger `RAM SPILL` on `32k` (`49.2 tok/s`) and abort `64k–1M` rungs.
+  - Guarded `RAM SPILL` detection with `tg_tok_s < 15.0` so full-VRAM decode speeds never prematurely stop higher context rungs.
+- **UI-3 — Dual-Axis Labels & Data Markers on Scaling Curves (`dashboard/src/components/settings/KvBenchVisuals.tsx`, `tests/test_ui_e2e.py`):**
+  - Added left latency axis (`ms`/`s`), right decode speed axis (`t/s`), circle point markers, and exact value labels on Scaling & Break-Even Curves, and widened the `Needles` column so headers never clip.
+
 ## [0.92.2] - 2027-01-02
 
 ### Long-Context Ceiling Sweep Stepping & Gaming-Mode Pause

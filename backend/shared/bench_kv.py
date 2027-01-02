@@ -300,6 +300,8 @@ async def _stream_completion(
     prompt_tokens = 0
     completion_tokens = 0
     chunk_tokens = 0
+    timings_pp_s: float | None = None
+    timings_tg_s: float | None = None
 
     try:
         async with client.stream(
@@ -333,6 +335,12 @@ async def _stream_completion(
                         prompt_tokens = int(usage["prompt_tokens"])
                     if isinstance(usage.get("completion_tokens"), int) and usage["completion_tokens"] > 0:
                         completion_tokens = int(usage["completion_tokens"])
+                timings = chunk.get("timings")
+                if isinstance(timings, dict):
+                    if isinstance(timings.get("prompt_per_second"), (int, float)) and timings["prompt_per_second"] > 0:
+                        timings_pp_s = float(timings["prompt_per_second"])
+                    if isinstance(timings.get("predicted_per_second"), (int, float)) and timings["predicted_per_second"] > 0:
+                        timings_tg_s = float(timings["predicted_per_second"])
                 choices = chunk.get("choices") or []
                 if choices and isinstance(choices[0], dict):
                     delta = choices[0].get("delta") or {}
@@ -362,6 +370,8 @@ async def _stream_completion(
         "duration_ms": dur_ms,
         "prompt_tokens": prompt_tokens,
         "completion_tokens": final_comp,
+        "timings_pp_s": timings_pp_s,
+        "timings_tg_s": timings_tg_s,
     }
 
 
@@ -645,11 +655,18 @@ async def run_kv_bench_stream(
                     comp_toks = int(cold.get("completion_tokens") or 1)
                     if exact_ptoks > 0 and len(haystack) > 0:
                         chars_per_token = max(1.8, min(6.5, len(haystack) / exact_ptoks))
-                    pp_tok_s = round((exact_ptoks or ctx_toks) / max(0.001, cold_ttft_ms / 1000.0), 1)
+                    pp_tok_s = (
+                        round(float(cold["timings_pp_s"]), 1)
+                        if cold.get("timings_pp_s")
+                        else round((exact_ptoks or ctx_toks) / max(0.001, cold_ttft_ms / 1000.0), 1)
+                    )
                     gen_ms = max(1.0, cold_dur_ms - cold_ttft_ms)
-                    tg_tok_s = round(comp_toks / (gen_ms / 1000.0), 1)
-                    if baseline_tg is None:
-                        baseline_tg = tg_tok_s
+                    if cold.get("timings_tg_s"):
+                        tg_tok_s = round(float(cold["timings_tg_s"]), 1)
+                    elif comp_toks >= 4 and gen_ms >= 20.0:
+                        tg_tok_s = round((comp_toks - 1) / (gen_ms / 1000.0), 1)
+                    else:
+                        tg_tok_s = round(min(200.0, comp_toks / max(0.015, gen_ms / 1000.0)), 1)
 
                     # Truncation check
                     is_truncated = exact_ptoks > 0 and exact_ptoks < int(ctx_toks * 0.80)
@@ -779,6 +796,13 @@ async def run_kv_bench_stream(
                         )
                         if warm["ok"]:
                             warm_ttft_ms = float(warm["ttft_ms"])
+                            warm_dur_ms = float(warm["duration_ms"])
+                            warm_comp = int(warm.get("completion_tokens") or 1)
+                            warm_gen_ms = max(1.0, warm_dur_ms - warm_ttft_ms)
+                            if warm.get("timings_tg_s"):
+                                tg_tok_s = round(float(warm["timings_tg_s"]), 1)
+                            elif warm_comp >= 4 and warm_gen_ms >= 20.0:
+                                tg_tok_s = round((warm_comp - 1) / (warm_gen_ms / 1000.0), 1)
                             needle_checks = _evaluate_needles(warm["text"], needles)
                             if kv_restore_ms is not None:
                                 total_resume_ms = round(kv_restore_ms + warm_ttft_ms, 2)
@@ -804,6 +828,9 @@ async def run_kv_bench_stream(
                         if rec_res["ok"]:
                             needle_checks = _evaluate_needles(rec_res["text"], needles)
 
+                    if baseline_tg is None and tg_tok_s > 0:
+                        baseline_tg = tg_tok_s
+
                     needles_passed = sum(1 for c in needle_checks if c.matched)
                     needles_total = len(needle_checks)
 
@@ -816,6 +843,7 @@ async def run_kv_bench_stream(
                         recipe.kv_offload != "ram"
                         and baseline_tg is not None
                         and baseline_tg >= 10.0
+                        and tg_tok_s < 15.0
                         and tg_tok_s < max(2.0, baseline_tg * 0.15)
                     ):
                         status = "spill"

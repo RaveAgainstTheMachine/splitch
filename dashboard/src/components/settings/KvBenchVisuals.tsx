@@ -225,21 +225,21 @@ export function KvBenchVisuals({
     const maxTg = Math.max(10, ...valid.map((r) => r.tg_tok_s ?? 0));
     const coldPts = valid
       .map((r, i) => {
-        const x = valid.length > 1 ? 36 + (i / (valid.length - 1)) * 520 : 36;
+        const x = valid.length > 1 ? 56 + (i / (valid.length - 1)) * 484 : 298;
         const y = 185 - ((r.cold_ttft_ms ?? 0) / maxMs) * 155;
         return `${x.toFixed(1)},${y.toFixed(1)}`;
       })
       .join(" ");
     const kvPts = valid
       .map((r, i) => {
-        const x = valid.length > 1 ? 36 + (i / (valid.length - 1)) * 520 : 36;
+        const x = valid.length > 1 ? 56 + (i / (valid.length - 1)) * 484 : 298;
         const y = 185 - ((r.total_resume_ms ?? r.cold_ttft_ms ?? 0) / maxMs) * 155;
         return `${x.toFixed(1)},${y.toFixed(1)}`;
       })
       .join(" ");
     const tgPts = valid
       .map((r, i) => {
-        const x = valid.length > 1 ? 36 + (i / (valid.length - 1)) * 520 : 36;
+        const x = valid.length > 1 ? 56 + (i / (valid.length - 1)) * 484 : 298;
         const y = 185 - ((r.tg_tok_s ?? 0) / maxTg) * 155;
         return `${x.toFixed(1)},${y.toFixed(1)}`;
       })
@@ -256,19 +256,47 @@ export function KvBenchVisuals({
           </span>
         </div>
         <div className="bkv-svg-wrap">
-          <svg viewBox="0 0 600 215" className="bkv-svg bkv-svg--tall" role="img" aria-label="Long-context scaling curve">
-            <line x1="36" y1="30" x2="560" y2="30" stroke="var(--border)" strokeDasharray="3 3" />
-            <line x1="36" y1="108" x2="560" y2="108" stroke="var(--border)" strokeDasharray="3 3" />
-            <line x1="36" y1="185" x2="560" y2="185" stroke="var(--border)" />
+          <svg viewBox="0 0 600 220" className="bkv-svg bkv-svg--tall" role="img" aria-label="Long-context scaling curve">
+            {/* Horizontal grid lines + left latency axis + right TG tok/s axis */}
+            <line x1="48" y1="30" x2="548" y2="30" stroke="var(--border)" strokeDasharray="3 3" />
+            <line x1="48" y1="108" x2="548" y2="108" stroke="var(--border)" strokeDasharray="3 3" />
+            <line x1="48" y1="185" x2="548" y2="185" stroke="var(--border)" />
+            <text x="44" y="33" fill="var(--warn)" fontSize="9" textAnchor="end">{fmtMs(maxMs)}</text>
+            <text x="44" y="111" fill="var(--text-muted)" fontSize="9" textAnchor="end">{fmtMs(maxMs / 2)}</text>
+            <text x="44" y="188" fill="var(--text-muted)" fontSize="9" textAnchor="end">0</text>
+            <text x="552" y="33" fill="var(--accent)" fontSize="9" textAnchor="start">{maxTg.toFixed(0)} t/s</text>
+            <text x="552" y="111" fill="var(--text-muted)" fontSize="9" textAnchor="start">{(maxTg / 2).toFixed(0)} t/s</text>
+            <text x="552" y="188" fill="var(--text-muted)" fontSize="9" textAnchor="start">0 t/s</text>
             {coldPts && <polyline fill="none" stroke="var(--warn)" strokeWidth="2.5" points={coldPts} />}
             {kvPts && <polyline fill="none" stroke="var(--ok)" strokeWidth="2.5" points={kvPts} />}
             {tgPts && <polyline fill="none" stroke="var(--accent)" strokeWidth="1.8" strokeDasharray="5 3" points={tgPts} />}
             {valid.map((r, i) => {
-              const x = valid.length > 1 ? 36 + (i / (valid.length - 1)) * 520 : 36;
+              const x = valid.length > 1 ? 56 + (i / (valid.length - 1)) * 484 : 298;
+              const yCold = 185 - ((r.cold_ttft_ms ?? 0) / maxMs) * 155;
+              const yKv = 185 - ((r.total_resume_ms ?? r.cold_ttft_ms ?? 0) / maxMs) * 155;
+              const yTg = 185 - ((r.tg_tok_s ?? 0) / maxTg) * 155;
               return (
-                <text key={`${r.model}-${r.recipe_label}-${r.target_ctx}-${i}`} x={x} y="204" fill="var(--text-muted)" fontSize="10" textAnchor="middle">
-                  {fmtCtx(r.target_ctx)}
-                </text>
+                <g key={`${r.model}-${r.recipe_label}-${r.target_ctx}-${i}`}>
+                  <circle cx={x} cy={yCold} r="3.5" fill="var(--warn)" />
+                  <text x={x} y={Math.max(14, yCold - 7)} fill="var(--warn)" fontSize="9" textAnchor="middle">
+                    {fmtMs(r.cold_ttft_ms)}
+                  </text>
+                  <circle cx={x} cy={yKv} r="3.5" fill="var(--ok)" />
+                  <text x={x} y={Math.min(180, yKv - 6)} fill="var(--ok)" fontSize="9" textAnchor="middle">
+                    {fmtMs(r.total_resume_ms ?? r.warm_ttft_ms)}
+                  </text>
+                  {r.tg_tok_s !== null && (
+                    <>
+                      <circle cx={x} cy={yTg} r="3" fill="var(--accent)" />
+                      <text x={x} y={Math.max(22, yTg + 12)} fill="var(--accent)" fontSize="9" textAnchor="middle">
+                        {r.tg_tok_s.toFixed(1)} t/s
+                      </text>
+                    </>
+                  )}
+                  <text x={x} y="206" fill="var(--text-muted)" fontSize="10" textAnchor="middle">
+                    {fmtCtx(r.target_ctx)}
+                  </text>
+                </g>
               );
             })}
           </svg>
@@ -314,14 +342,14 @@ export function KvBenchVisuals({
       <div className="table-wrapper table-wrapper--fit">
         <table className="data-table bkv-matrix-table">
           <colgroup>
-            <col style={{ width: "24%" }} />
+            <col style={{ width: "23%" }} />
             <col style={{ width: "13%" }} />
             <col style={{ width: "7%" }} />
             <col style={{ width: "9%" }} />
             <col style={{ width: "9%" }} />
             <col style={{ width: "7%" }} />
             <col style={{ width: "11%" }} />
-            <col style={{ width: "8%" }} />
+            <col style={{ width: "9%" }} />
             <col style={{ width: "12%" }} />
           </colgroup>
           <thead>
