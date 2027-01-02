@@ -408,11 +408,20 @@ class HfRepoDetails(BaseModel):
 
 
 
+LlamaKvCacheType = Literal[
+    "f16", "bf16", "f8_e4m3", "q8_0", "q5_0", "q5_1", "q4_0", "q4_1", "iq4_nl"
+]
+
+
 class EngineRuntimeConfig(BaseModel):
     ctx_size: int = Field(default=32768, ge=1024, le=1048576)
-    cache_type_k: Literal["f16", "q8_0", "q4_0"] = "q8_0"
-    cache_type_v: Literal["f16", "q8_0", "q4_0"] = "q8_0"
+    cache_type_k: LlamaKvCacheType = "q8_0"
+    cache_type_v: LlamaKvCacheType = "q8_0"
     flash_attn: bool = True
+    fit_mode: bool = True
+    kv_offload: Literal["vram", "ram"] = "vram"
+    mlx_kv_bits: Literal[0, 4, 8] = 0
+    mlx_quantized_kv_start: int = Field(default=512, ge=0, le=65536)
     models_max: int = Field(default=1, ge=1, le=16)
     sleep_idle_seconds: int = Field(default=600, ge=0, le=86400)
     parallel: int = Field(default=1, ge=1, le=32)
@@ -472,6 +481,7 @@ class KvSlotRestoreRequest(BaseModel):
     key: str = Field(min_length=1, max_length=128)
     model: str = ""
     slot_id: int = Field(default=0, ge=0, le=64)
+    cold_disk: bool = False
 
 
 class KvSlotForkRequest(BaseModel):
@@ -511,7 +521,111 @@ class KvSlotActionResponse(BaseModel):
     size_bytes: int = 0
     n_tokens: int = 0
     elapsed_ms: float = 0.0
+    cold_disk_applied: bool = False
     detail: str = ""
+
+
+class KvRecipeSpec(BaseModel):
+    label: str = ""
+    cache_type_k: LlamaKvCacheType = "q8_0"
+    cache_type_v: LlamaKvCacheType = "q8_0"
+    kv_offload: Literal["vram", "ram"] = "vram"
+    mlx_kv_bits: Literal[0, 4, 8] = 0
+
+
+class KvBenchRequest(BaseModel):
+    node_id: str = Field(min_length=1, max_length=64)
+    models: list[str] = Field(default_factory=list)
+    preset: Literal["ceiling", "compression-shootout", "multi-model"] = "ceiling"
+    contexts: list[int] = Field(default_factory=lambda: [8192, 32768, 65536])
+    kv_recipes: list[KvRecipeSpec] = Field(default_factory=list)
+    cold_disk: bool = True
+    allow_engine_reconfigure: bool = False
+    keep_snapshots: bool = False
+    needles_per_rung: int = Field(default=3, ge=1, le=5)
+
+
+class KvNeedleCheck(BaseModel):
+    depth_pct: int
+    expected: str
+    matched: bool
+
+
+class KvVramSample(BaseModel):
+    t_ms: float
+    vram_used_mb: float
+    gpu_util_pct: float = 0.0
+    phase: str = ""
+
+
+class KvBenchRungResult(BaseModel):
+    node_id: str
+    engine: str = ""
+    model: str
+    recipe_label: str = ""
+    target_ctx: int
+    exact_prompt_tokens: int = 0
+    status: Literal[
+        "ok",
+        "oom",
+        "spill",
+        "truncated",
+        "recall_collapse",
+        "skipped_ctx_limit",
+        "error",
+    ] = "ok"
+    cold_ttft_ms: float | None = None
+    pp_tok_s: float | None = None
+    tg_tok_s: float | None = None
+    kv_supported: bool = False
+    kv_save_ms: float | None = None
+    kv_restore_ms: float | None = None
+    warm_ttft_ms: float | None = None
+    total_resume_ms: float | None = None
+    speedup_x: float | None = None
+    kv_blob_bytes: int = 0
+    nvme_read_mb_s: float | None = None
+    cold_disk_applied: bool = False
+    vram_peak_mb: float = 0.0
+    vram_floor_mb: float = 0.0
+    vram_evicted_confirmed: bool = False
+    needles: list[KvNeedleCheck] = Field(default_factory=list)
+    needles_passed: int = 0
+    needles_total: int = 0
+    negative_ctrl_passed: bool | None = None
+    error: str | None = None
+
+
+class KvBenchProfileSummary(BaseModel):
+    node_id: str
+    engine: str = ""
+    model: str
+    recipe_label: str = ""
+    max_fit_ctx: int = 0
+    spill_ctx: int | None = None
+    oom_ctx: int | None = None
+    kv_mb_per_1k_tokens: float = 0.0
+    break_even_ctx: int | None = None
+    pp_tok_s: float = 0.0
+    tg_tok_s: float = 0.0
+    peak_vram_mb: float = 0.0
+    recall_pct: float = 0.0
+    updated_at: float = 0.0
+
+
+class KvBenchReport(BaseModel):
+    id: str
+    timestamp: float
+    node_id: str
+    preset: str = "ceiling"
+    run_nonce: str = ""
+    splitch_version: str = ""
+    engine_build: str = ""
+    gpu_name: str = ""
+    rungs: list[KvBenchRungResult] = Field(default_factory=list)
+    profiles: list[KvBenchProfileSummary] = Field(default_factory=list)
+    recommended_recipe: str = ""
+    timeline: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class StorageUsageResponse(BaseModel):

@@ -99,6 +99,19 @@ async def ensure_mlx_sidecar_running(m: Any, *, timeout_s: float = 20.0) -> bool
                     "--port",
                     str(m.MLX_PORT),
                 ]
+                with contextlib.suppress(Exception):
+                    from backend.agent.engine_config_routes import read_engine_runtime_config
+
+                    ecfg = read_engine_runtime_config()
+                    if ecfg.mlx_kv_bits in (4, 8):
+                        cmd.extend(
+                            [
+                                "--kv-bits",
+                                str(ecfg.mlx_kv_bits),
+                                "--quantized-kv-start",
+                                str(ecfg.mlx_quantized_kv_start),
+                            ]
+                        )
                 logger.info("Starting managed mlx-lm sidecar: %s", " ".join(cmd))
                 proc = await asyncio.create_subprocess_exec(
                     *cmd,

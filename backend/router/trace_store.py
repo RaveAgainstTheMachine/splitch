@@ -10,7 +10,13 @@ import time
 from pathlib import Path
 from typing import Any
 
-from backend.shared.models.telemetry import ClusterEvent, TraceEntry, TraceSummary
+from backend.shared.models.telemetry import (
+    ClusterEvent,
+    KvBenchProfileSummary,
+    KvBenchReport,
+    TraceEntry,
+    TraceSummary,
+)
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS traces (
@@ -57,6 +63,33 @@ CREATE TABLE IF NOT EXISTS review_runs (
     payload_json TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_review_runs_ts ON review_runs(timestamp DESC);
+
+CREATE TABLE IF NOT EXISTS bench_kv_runs (
+    id TEXT PRIMARY KEY,
+    timestamp REAL NOT NULL,
+    node_id TEXT NOT NULL,
+    preset TEXT NOT NULL DEFAULT 'ceiling',
+    payload_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_bench_kv_runs_ts ON bench_kv_runs(timestamp DESC);
+
+CREATE TABLE IF NOT EXISTS bench_profiles (
+    node_id TEXT NOT NULL,
+    engine TEXT NOT NULL,
+    model TEXT NOT NULL,
+    recipe_label TEXT NOT NULL,
+    max_fit_ctx INTEGER NOT NULL DEFAULT 0,
+    spill_ctx INTEGER,
+    oom_ctx INTEGER,
+    kv_mb_per_1k_tokens REAL NOT NULL DEFAULT 0.0,
+    break_even_ctx INTEGER,
+    pp_tok_s REAL NOT NULL DEFAULT 0.0,
+    tg_tok_s REAL NOT NULL DEFAULT 0.0,
+    peak_vram_mb REAL NOT NULL DEFAULT 0.0,
+    recall_pct REAL NOT NULL DEFAULT 0.0,
+    updated_at REAL NOT NULL DEFAULT 0.0,
+    PRIMARY KEY (node_id, engine, model, recipe_label)
+);
 """
 
 
@@ -470,3 +503,128 @@ class TraceStore:
 
     async def recent_review_runs(self, limit: int = 20) -> list[dict[str, Any]]:
         return await asyncio.to_thread(self._recent_review_runs_sync, limit)
+
+    def _save_kv_bench_run_sync(self, report: KvBenchReport) -> None:
+        conn = self._connect()
+        try:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO bench_kv_runs (id, timestamp, node_id, preset, payload_json)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    report.id,
+                    float(report.timestamp),
+                    report.node_id,
+                    report.preset,
+                    json.dumps(report.model_dump(mode="json")),
+                ),
+            )
+            conn.execute(
+                "DELETE FROM bench_kv_runs WHERE id NOT IN "
+                "(SELECT id FROM bench_kv_runs ORDER BY timestamp DESC LIMIT 50)"
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def _list_kv_bench_runs_sync(self, limit: int = 25) -> list[KvBenchReport]:
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                "SELECT payload_json FROM bench_kv_runs ORDER BY timestamp DESC LIMIT ?",
+                (max(1, min(limit, 100)),),
+            ).fetchall()
+            out: list[KvBenchReport] = []
+            for r in rows:
+                try:
+                    out.append(KvBenchReport.model_validate(json.loads(r["payload_json"])))
+                except (ValueError, TypeError):
+                    continue
+            return out
+        finally:
+            conn.close()
+
+    def _upsert_bench_profile_sync(self, profile: KvBenchProfileSummary) -> None:
+        conn = self._connect()
+        try:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO bench_profiles (
+                    node_id, engine, model, recipe_label, max_fit_ctx, spill_ctx, oom_ctx,
+                    kv_mb_per_1k_tokens, break_even_ctx, pp_tok_s, tg_tok_s, peak_vram_mb,
+                    recall_pct, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    profile.node_id,
+                    profile.engine,
+                    profile.model,
+                    profile.recipe_label,
+                    int(profile.max_fit_ctx),
+                    profile.spill_ctx,
+                    profile.oom_ctx,
+                    float(profile.kv_mb_per_1k_tokens),
+                    profile.break_even_ctx,
+                    float(profile.pp_tok_s),
+                    float(profile.tg_tok_s),
+                    float(profile.peak_vram_mb),
+                    float(profile.recall_pct),
+                    float(profile.updated_at or time.time()),
+                ),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def _list_bench_profiles_sync(
+        self, node_id: str | None = None
+    ) -> list[KvBenchProfileSummary]:
+        conn = self._connect()
+        try:
+            if node_id:
+                rows = conn.execute(
+                    "SELECT * FROM bench_profiles WHERE node_id = ? ORDER BY updated_at DESC",
+                    (node_id,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM bench_profiles ORDER BY updated_at DESC"
+                ).fetchall()
+            return [
+                KvBenchProfileSummary(
+                    node_id=str(r["node_id"]),
+                    engine=str(r["engine"]),
+                    model=str(r["model"]),
+                    recipe_label=str(r["recipe_label"]),
+                    max_fit_ctx=int(r["max_fit_ctx"]),
+                    spill_ctx=int(r["spill_ctx"]) if r["spill_ctx"] is not None else None,
+                    oom_ctx=int(r["oom_ctx"]) if r["oom_ctx"] is not None else None,
+                    kv_mb_per_1k_tokens=float(r["kv_mb_per_1k_tokens"]),
+                    break_even_ctx=(
+                        int(r["break_even_ctx"]) if r["break_even_ctx"] is not None else None
+                    ),
+                    pp_tok_s=float(r["pp_tok_s"]),
+                    tg_tok_s=float(r["tg_tok_s"]),
+                    peak_vram_mb=float(r["peak_vram_mb"]),
+                    recall_pct=float(r["recall_pct"]),
+                    updated_at=float(r["updated_at"]),
+                )
+                for r in rows
+            ]
+        finally:
+            conn.close()
+
+    async def save_kv_bench_run(self, report: KvBenchReport) -> None:
+        await asyncio.to_thread(self._save_kv_bench_run_sync, report)
+
+    async def list_kv_bench_runs(self, limit: int = 25) -> list[KvBenchReport]:
+        return await asyncio.to_thread(self._list_kv_bench_runs_sync, limit)
+
+    async def upsert_bench_profile(self, profile: KvBenchProfileSummary) -> None:
+        await asyncio.to_thread(self._upsert_bench_profile_sync, profile)
+
+    async def list_bench_profiles(
+        self, node_id: str | None = None
+    ) -> list[KvBenchProfileSummary]:
+        return await asyncio.to_thread(self._list_bench_profiles_sync, node_id)

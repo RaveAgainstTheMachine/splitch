@@ -279,6 +279,33 @@ def build_kv_status_snapshot(m: Any) -> NodeKvCacheStatus:
     )
 
 
+def _kv_slot_io_timeout_s(size_bytes: int = 0) -> float:
+    """Dynamic I/O timeout for llama-server slot save/restore (60s..300s scaled by blob size)."""
+    size_gib = max(0.0, float(size_bytes) / (1024.0**3))
+    return round(max(60.0, min(300.0, 60.0 + size_gib * 25.0)), 1)
+
+
+def _advise_cold_disk_sync(kv_file: Path) -> bool:
+    """Evict `kv_file` from Linux OS page cache via POSIX_FADV_DONTNEED (no root required)."""
+    if not kv_file.is_file() or kv_file.is_symlink():
+        return False
+    fadvise = getattr(os, "posix_fadvise", None)
+    dontneed = getattr(os, "POSIX_FADV_DONTNEED", None)
+    if fadvise is None or dontneed is None:
+        return False
+    try:
+        fd = os.open(str(kv_file), os.O_RDONLY)
+        try:
+            with contextlib.suppress(OSError):
+                os.fsync(fd)
+            fadvise(fd, 0, 0, dontneed)
+            return True
+        finally:
+            os.close(fd)
+    except OSError:
+        return False
+
+
 async def save_slot_kv(
     m: Any,
     key: str,
@@ -313,7 +340,7 @@ async def save_slot_kv(
             f"{m.ENGINE_URL}/slots/{slot_id}",
             params=params,
             json=payload,
-            timeout=15.0,
+            timeout=180.0,
         )
     except httpx.HTTPError as exc:
         return KvSlotActionResponse(
@@ -370,7 +397,12 @@ async def save_slot_kv(
 
 
 async def restore_slot_kv(
-    m: Any, key: str, model: str = "", slot_id: int = 0
+    m: Any,
+    key: str,
+    model: str = "",
+    slot_id: int = 0,
+    *,
+    cold_disk: bool = False,
 ) -> KvSlotActionResponse:
     clean_key = validate_kv_key(key)
     st = m.state
@@ -416,13 +448,20 @@ async def restore_slot_kv(
         params["model"] = model
         payload["model"] = model
 
+    size_bytes_pre = await asyncio.to_thread(
+        lambda: kv_file.stat().st_size if kv_file.is_file() else 0
+    )
+    cold_disk_applied = False
+    if cold_disk:
+        cold_disk_applied = await asyncio.to_thread(_advise_cold_disk_sync, kv_file)
+
     t0 = time.perf_counter()
     try:
         resp = await st.client.post(
             f"{m.ENGINE_URL}/slots/{slot_id}",
             params=params,
             json=payload,
-            timeout=15.0,
+            timeout=_kv_slot_io_timeout_s(size_bytes_pre),
         )
     except httpx.HTTPError as exc:
         return KvSlotActionResponse(
@@ -467,6 +506,7 @@ async def restore_slot_kv(
         size_bytes=size_bytes,
         n_tokens=n_restored,
         elapsed_ms=elapsed_ms,
+        cold_disk_applied=cold_disk_applied,
     )
 
 
@@ -581,7 +621,13 @@ def build_kv_agent_router(main_getter: Callable[[], Any]) -> APIRouter:
     @router.post("/kv/restore", response_model=KvSlotActionResponse)
     async def kv_restore(req: KvSlotRestoreRequest) -> KvSlotActionResponse:
         m = main_getter()
-        return await restore_slot_kv(m, key=req.key, model=req.model, slot_id=req.slot_id)
+        return await restore_slot_kv(
+            m,
+            key=req.key,
+            model=req.model,
+            slot_id=req.slot_id,
+            cold_disk=req.cold_disk,
+        )
 
     @router.post("/kv/fork", response_model=KvSlotActionResponse)
     async def kv_fork(req: KvSlotForkRequest) -> KvSlotActionResponse:

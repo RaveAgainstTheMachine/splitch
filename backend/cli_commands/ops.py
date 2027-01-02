@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from backend.cli_commands.bench_kv_tui import parse_contexts_arg, run_kv_bench_cli
 from backend.router.telemetry import VERSION
 from backend.shared.bench import BenchRunRequest, format_bench_table, run_benchmark_suite
 from backend.shared.engines import (
@@ -16,6 +17,7 @@ from backend.shared.engines import (
     install_llama_service,
     install_or_update_engine,
 )
+from backend.shared.models.telemetry import KvBenchRequest
 from backend.shared.progress import TerminalProgress
 from backend.shared.updater import (
     fix_doctor_issues,
@@ -61,6 +63,36 @@ def _cmd_bench(args: argparse.Namespace) -> int:
     else:
         print(format_bench_table(report))
     return 0 if all(r.ok for r in report.results) else 1
+
+
+def _cmd_bench_kv(args: argparse.Namespace) -> int:
+    models: list[str] = []
+    for raw in args.model or []:
+        for part in str(raw).split(","):
+            cleaned = part.strip()
+            if cleaned and cleaned not in models:
+                models.append(cleaned)
+    req = KvBenchRequest(
+        node_id=args.node,
+        models=models,
+        preset=args.preset,
+        contexts=parse_contexts_arg(args.contexts),
+        cold_disk=not bool(args.no_cold_disk),
+        allow_engine_reconfigure=bool(args.reconfigure_engine),
+        keep_snapshots=bool(args.keep_snapshots),
+        needles_per_rung=int(args.needles),
+    )
+    api_key = (args.api_key or os.getenv("SPLITCH_API_KEY", "")).strip()
+    return run_kv_bench_cli(
+        router_url=args.router,
+        api_key=api_key,
+        req=req,
+        layout=args.layout,
+        ca_bundle=args.ca_bundle or "",
+        insecure=bool(args.insecure),
+        out_path=args.out or "",
+        timeline_path=args.emit_timeline or "",
+    )
 
 
 def _cmd_doctor(args: argparse.Namespace) -> int:

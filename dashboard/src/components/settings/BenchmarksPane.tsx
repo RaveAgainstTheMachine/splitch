@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
-import { Check, Copy, Gauge, RefreshCw } from "lucide-react";
-import type { BenchReport } from "../../types";
+import { Check, Copy, Gauge, Layers, RefreshCw } from "lucide-react";
+import type { BenchReport, DashboardSnapshot } from "../../types";
 import { truncateMiddle } from "../../utils/paths";
+import { LongContextBenchPane } from "./LongContextBenchPane";
 
 export function BenchmarksPane({
   availableModels,
@@ -9,7 +10,8 @@ export function BenchmarksPane({
   copiedKey,
   copyText,
   onStatusRefresh,
-  onLocalError
+  onLocalError,
+  snapshot
 }: {
   availableModels: string[];
   effectiveOrigin: string;
@@ -17,7 +19,9 @@ export function BenchmarksPane({
   copyText: (key: string, text: string) => Promise<void>;
   onStatusRefresh: () => Promise<void>;
   onLocalError: (msg: string | null) => void;
+  snapshot?: DashboardSnapshot | null;
 }) {
+  const [benchMode, setBenchMode] = useState<"throughput" | "kv">("throughput");
   const [benchModels, setBenchModels] = useState<string[]>(["fast"]);
   const [benchMaxTokens, setBenchMaxTokens] = useState<number>(64);
   const [benchConcurrency, setBenchConcurrency] = useState<number>(1);
@@ -88,7 +92,40 @@ export function BenchmarksPane({
 
   return (
     <div className="settings-stack">
-      <form className="settings-stack" onSubmit={runClusterBenchmark}>
+      <div className="bench-kv-tabs" role="tablist" aria-label="Benchmark Suite">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={benchMode === "throughput"}
+          className={`bench-kv-tab ${benchMode === "throughput" ? "is-active" : ""}`}
+          onClick={() => setBenchMode("throughput")}
+        >
+          <Gauge size={13} aria-hidden="true" />
+          Quick Cluster Throughput
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={benchMode === "kv"}
+          className={`bench-kv-tab ${benchMode === "kv" ? "is-active" : ""}`}
+          onClick={() => setBenchMode("kv")}
+        >
+          <Layers size={13} aria-hidden="true" />
+          Long-Context &amp; KV Profiler (8k–1M)
+        </button>
+      </div>
+
+      {benchMode === "kv" ? (
+        <LongContextBenchPane
+          snapshot={snapshot ?? null}
+          effectiveOrigin={effectiveOrigin}
+          copiedKey={copiedKey}
+          copyText={copyText}
+          onLocalError={onLocalError}
+        />
+      ) : (
+        <>
+          <form className="settings-stack" onSubmit={runClusterBenchmark}>
         <div className="panel-head">
           <div>
             <h3 style={{ margin: 0 }}>Cluster &amp; Model Benchmark Harness</h3>
@@ -367,6 +404,8 @@ export function BenchmarksPane({
             ))}
           </div>
         </div>
+      )}
+        </>
       )}
     </div>
   );

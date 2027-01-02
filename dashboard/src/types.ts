@@ -1028,11 +1028,26 @@ export interface DesktopConfigView {
   desktop_icon: boolean;
 }
 
+export type LlamaKvCacheType =
+  | "f16"
+  | "bf16"
+  | "f8_e4m3"
+  | "q8_0"
+  | "q5_0"
+  | "q5_1"
+  | "q4_0"
+  | "q4_1"
+  | "iq4_nl";
+
 export interface EngineRuntimeConfig {
   ctx_size: number;
-  cache_type_k: "f16" | "q8_0" | "q4_0";
-  cache_type_v: "f16" | "q8_0" | "q4_0";
+  cache_type_k: LlamaKvCacheType;
+  cache_type_v: LlamaKvCacheType;
   flash_attn: boolean;
+  fit_mode?: boolean;
+  kv_offload?: "vram" | "ram";
+  mlx_kv_bits?: 0 | 4 | 8;
+  mlx_quantized_kv_start?: number;
   models_max: number;
   sleep_idle_seconds: number;
   parallel: number;
@@ -1686,4 +1701,108 @@ export interface SandboxPosture {
 
 export interface ClusterPostureResponse {
   nodes: SandboxPosture[];
+}
+
+export interface KvRecipeSpec {
+  label: string;
+  cache_type_k: LlamaKvCacheType;
+  cache_type_v: LlamaKvCacheType;
+  kv_offload: "vram" | "ram";
+  mlx_kv_bits: 0 | 4 | 8;
+}
+
+export interface KvBenchRequest {
+  node_id: string;
+  models: string[];
+  preset: "ceiling" | "compression-shootout" | "multi-model";
+  contexts: number[];
+  kv_recipes: KvRecipeSpec[];
+  cold_disk: boolean;
+  allow_engine_reconfigure: boolean;
+  keep_snapshots: boolean;
+  needles_per_rung: number;
+}
+
+export interface KvNeedleCheck {
+  depth_pct: number;
+  expected: string;
+  matched: boolean;
+}
+
+export interface KvVramSample {
+  t_ms: number;
+  vram_used_mb: number;
+  gpu_util_pct: number;
+  phase: string;
+}
+
+export type KvBenchRungStatus =
+  | "ok"
+  | "oom"
+  | "spill"
+  | "truncated"
+  | "recall_collapse"
+  | "skipped_ctx_limit"
+  | "error";
+
+export interface KvBenchRungResult {
+  node_id: string;
+  engine: string;
+  model: string;
+  recipe_label: string;
+  target_ctx: number;
+  exact_prompt_tokens: number;
+  status: KvBenchRungStatus;
+  cold_ttft_ms: number | null;
+  pp_tok_s: number | null;
+  tg_tok_s: number | null;
+  kv_supported: boolean;
+  kv_save_ms: number | null;
+  kv_restore_ms: number | null;
+  warm_ttft_ms: number | null;
+  total_resume_ms: number | null;
+  speedup_x: number | null;
+  kv_blob_bytes: number;
+  nvme_read_mb_s: number | null;
+  cold_disk_applied: boolean;
+  vram_peak_mb: number;
+  vram_floor_mb: number;
+  vram_evicted_confirmed: boolean;
+  needles: KvNeedleCheck[];
+  needles_passed: number;
+  needles_total: number;
+  negative_ctrl_passed: boolean | null;
+  error: string | null;
+}
+
+export interface KvBenchProfileSummary {
+  node_id: string;
+  engine: string;
+  model: string;
+  recipe_label: string;
+  max_fit_ctx: number;
+  spill_ctx: number | null;
+  oom_ctx: number | null;
+  kv_mb_per_1k_tokens: number;
+  break_even_ctx: number | null;
+  pp_tok_s: number;
+  tg_tok_s: number;
+  peak_vram_mb: number;
+  recall_pct: number;
+  updated_at: number;
+}
+
+export interface KvBenchReport {
+  id: string;
+  timestamp: number;
+  node_id: string;
+  preset: string;
+  run_nonce: string;
+  splitch_version: string;
+  engine_build: string;
+  gpu_name: string;
+  rungs: KvBenchRungResult[];
+  profiles: KvBenchProfileSummary[];
+  recommended_recipe: string;
+  timeline: Array<Record<string, unknown>>;
 }

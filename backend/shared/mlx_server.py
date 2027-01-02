@@ -14,6 +14,7 @@ Executed inside the isolated `<data_root>/engines/mlx-lm/.venv` environment crea
 from __future__ import annotations
 
 import argparse
+import contextlib
 import gc
 import json
 import os
@@ -47,10 +48,12 @@ class MlxModelManager:
         self,
         models_dir: Path,
         kv_bits: int | None = None,
+        quantized_kv_start: int = 512,
         idle_timeout_s: float = 600.0,
     ) -> None:
         self.models_dir = models_dir
         self.kv_bits = kv_bits
+        self.quantized_kv_start = max(0, int(quantized_kv_start))
         self.idle_timeout_s = max(0.0, float(idle_timeout_s))
         self._lock = threading.Lock()
         self.active_model_id: str | None = None
@@ -203,6 +206,12 @@ class MlxModelManager:
         }
         if self.kv_bits in (4, 8):
             kwargs["kv_bits"] = self.kv_bits
+            import inspect
+
+            with contextlib.suppress(ValueError, TypeError):
+                sig = inspect.signature(stream_generate)
+                if "quantized_kv_start" in sig.parameters:
+                    kwargs["quantized_kv_start"] = self.quantized_kv_start
 
         with self._lock:
             if self.model is None or self.tokenizer is None:
@@ -447,13 +456,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--port", type=int, default=8081)
     parser.add_argument("--models-dir", default=str(Path.home() / "models" / "mlx"))
     parser.add_argument("--kv-bits", type=int, choices=[4, 8], default=None)
+    parser.add_argument("--quantized-kv-start", type=int, default=512)
     parser.add_argument("--sleep-idle-seconds", type=int, default=default_idle)
     args = parser.parse_args(argv)
 
     models_dir = Path(args.models_dir).expanduser()
     models_dir.mkdir(parents=True, exist_ok=True)
     manager = MlxModelManager(
-        models_dir, kv_bits=args.kv_bits, idle_timeout_s=float(args.sleep_idle_seconds)
+        models_dir,
+        kv_bits=args.kv_bits,
+        quantized_kv_start=args.quantized_kv_start,
+        idle_timeout_s=float(args.sleep_idle_seconds),
     )
     stop_idle = threading.Event()
     idle_thread: threading.Thread | None = None

@@ -81,6 +81,7 @@ def score_candidate(
     model: LoadedModel,
     *,
     perf_stats: dict[tuple[str, str], dict[str, float]] | None = None,
+    bench_profiles: dict[tuple[str, str], dict[str, float]] | None = None,
 ) -> tuple[float, str] | None:
     """Score a (node, model) candidate for a canonical alias role, or None if ineligible."""
     if not node.online or node.telemetry is None or not model.id:
@@ -137,6 +138,16 @@ def score_candidate(
         perf_weight = min(1.0, (float(perf["sample_count"]) - 2.0) / 6.0)
         err_penalty = 30.0 * float(perf.get("error_rate", 0.0)) * perf_weight
 
+    bench_bonus = 0.0
+    bprof = (bench_profiles or {}).get((node.node_id, model.id))
+    if bprof:
+        b_recall = float(bprof.get("recall_pct", 0.0))
+        b_ctx = int(bprof.get("max_fit_ctx", 0))
+        if b_recall >= 90.0 and b_ctx >= 65536 and role in ("coder", "heavy", "reasoning"):
+            bench_bonus = 6.0
+        elif 0.0 < b_recall < 50.0:
+            bench_bonus = -12.0
+
     if role == "embed":
         if "embed" not in caps and model.model_kind != "embed" and kind != "embed":
             return None
@@ -171,7 +182,7 @@ def score_candidate(
         if "coder" not in caps:
             return None
         size_pts = min(params_b or 14.0, 120.0) * 0.6
-        score = 45.0 + size_pts + quant * 15.0 + quality_loaded_bonus + fit_bonus + min(mem_gb, 128.0) * 0.15 - err_penalty
+        score = 45.0 + size_pts + quant * 15.0 + quality_loaded_bonus + fit_bonus + bench_bonus + min(mem_gb, 128.0) * 0.15 - err_penalty
         reason = f"coder cap; {params_b or '?'}B; {'loaded' if is_loaded else 'on-disk'}{fit_note}"
         return round(score, 2), reason
 
@@ -179,7 +190,7 @@ def score_candidate(
         size_pts = min(params_b or 8.0, 120.0) * 0.9
         tiny_penalty = -15.0 if (params_b is not None and params_b <= 5.0) else 0.0
         spec_bonus = 6.0 if ("coder" in caps or "reasoning" in caps) else 0.0
-        score = size_pts + tiny_penalty + quant * 20.0 + quality_loaded_bonus + fit_bonus + (8.0 if is_accel else 0.0) + min(mem_gb, 128.0) * 0.25 + spec_bonus - err_penalty
+        score = size_pts + tiny_penalty + quant * 20.0 + quality_loaded_bonus + fit_bonus + bench_bonus + (8.0 if is_accel else 0.0) + min(mem_gb, 128.0) * 0.25 + spec_bonus - err_penalty
         reason = f"{params_b or '?'}B; q={quant:.2f}; {'loaded' if is_loaded else 'on-disk'}; mem={mem_gb:.0f}GB{fit_note}"
         return round(score, 2), reason
 

@@ -797,7 +797,7 @@ def test_apply_engine_runtime_config_systemd_override_and_endpoints(
         json={
             "ctx_size": 16384,
             "cache_type_k": "f16",
-            "cache_type_v": "q4_0",
+            "cache_type_v": "f16",
             "flash_attn": False,
             "models_max": 1,
             "sleep_idle_seconds": 0,
@@ -817,7 +817,7 @@ def test_apply_engine_runtime_config_systemd_override_and_endpoints(
     g = r_get.json()
     assert g["ctx_size"] == 16384
     assert g["cache_type_k"] == "f16"
-    assert g["cache_type_v"] == "q4_0"
+    assert g["cache_type_v"] == "f16"
     assert g["flash_attn"] is False
     assert g["models_max"] == 1
     assert g["sleep_idle_seconds"] == 0

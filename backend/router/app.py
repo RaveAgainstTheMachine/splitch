@@ -84,6 +84,7 @@ from backend.router.auth import (
 from backend.router.auth import (
     verify_session_token as _verify_session_token,
 )
+from backend.router.bench_api import build_bench_router
 from backend.router.chat_api import build_chat_router
 from backend.router.chat_store import ChatStore
 from backend.router.colibri_api import build_colibri_router
@@ -110,14 +111,6 @@ from backend.router.strata_api import build_strata_router
 from backend.router.telemetry import VERSION, ClusterState
 from backend.router.vault_kb import build_vault_kb_router
 from backend.router.workspace_api import build_workspace_router
-from backend.shared.bench import (
-    BenchReport,
-    BenchRunRequest,
-    StreamingASGITransport,
-    append_bench_history,
-    load_bench_history,
-    run_benchmark_suite,
-)
 from backend.shared.cluster_join import convert_standalone_to_worker
 from backend.shared.engines import (
     EngineActionResult,
@@ -1428,28 +1421,15 @@ async def get_cluster_update_status() -> ClusterUpdateJob:
     return reconcile_cluster_update_job(_cluster_update_job, cluster.nodes)
 
 
-@app.get("/api/bench/history", response_model=list[BenchReport])
-async def get_bench_history() -> list[BenchReport]:
-    return await asyncio.to_thread(load_bench_history, DATA_DIR)
-
-
-@app.post("/api/bench/run", response_model=BenchReport)
-async def run_cluster_benchmark(req: BenchRunRequest) -> BenchReport:
-    transport = StreamingASGITransport(app=app)
-    async with httpx.AsyncClient(
-        transport=transport,
-        base_url="http://splitch.internal",
-        headers=_internal_loopback_auth_headers(),
-        timeout=httpx.Timeout(90.0, connect=5.0),
-    ) as client:
-        report = await run_benchmark_suite(
-            req,
-            router_url="http://splitch.internal",
-            api_key=API_KEY,
-            client=client,
-        )
-    await asyncio.to_thread(append_bench_history, DATA_DIR, report)
-    return report
+app.include_router(
+    build_bench_router(
+        lambda: app,
+        cluster,
+        DATA_DIR,
+        api_key_getter=lambda: API_KEY,
+        internal_auth_headers_getter=_internal_loopback_auth_headers,
+    )
+)
 
 
 @app.post("/api/control", response_model=ControlState)

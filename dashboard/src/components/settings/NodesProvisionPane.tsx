@@ -673,13 +673,19 @@ export function NodesProvisionPane({
                             })
                           }
                         >
-                          <option value="q8_0">q8_0</option>
+                          <option value="q8_0">q8_0 (balanced 8-bit)</option>
+                          <option value="iq4_nl">iq4_nl (4-bit non-linear)</option>
+                          <option value="f8_e4m3">f8_e4m3 (FP8)</option>
+                          <option value="q5_0">q5_0</option>
+                          <option value="q5_1">q5_1</option>
                           <option value="q4_0">q4_0</option>
-                          <option value="f16">f16</option>
+                          <option value="q4_1">q4_1</option>
+                          <option value="f16">f16 (uncompressed)</option>
+                          <option value="bf16">bf16</option>
                         </select>
                       </label>
                       <label className="media-field">
-                        <span>KV Cache V (--cache-type-v)</span>
+                        <span>KV Cache V (--cache-type-v · asymmetric ok)</span>
                         <select
                           value={engineCfg.cache_type_v}
                           onChange={(e) =>
@@ -690,8 +696,45 @@ export function NodesProvisionPane({
                           }
                         >
                           <option value="q8_0">q8_0</option>
+                          <option value="iq4_nl">iq4_nl (recommended w/ q8_0 K)</option>
+                          <option value="f8_e4m3">f8_e4m3 (FP8)</option>
+                          <option value="q5_0">q5_0</option>
+                          <option value="q5_1">q5_1</option>
                           <option value="q4_0">q4_0</option>
+                          <option value="q4_1">q4_1</option>
                           <option value="f16">f16</option>
+                          <option value="bf16">bf16</option>
+                        </select>
+                      </label>
+                      <label className="media-field">
+                        <span>KV Placement (--kv-offload / -nkvo)</span>
+                        <select
+                          value={engineCfg.kv_offload ?? "vram"}
+                          onChange={(e) =>
+                            setEngineCfg({
+                              ...engineCfg,
+                              kv_offload: e.target.value === "ram" ? "ram" : "vram"
+                            })
+                          }
+                        >
+                          <option value="vram">GPU VRAM (fastest)</option>
+                          <option value="ram">Host System RAM (-nkvo, large ctx)</option>
+                        </select>
+                      </label>
+                      <label className="media-field">
+                        <span>Apple Silicon MLX KV Quant</span>
+                        <select
+                          value={engineCfg.mlx_kv_bits ?? 0}
+                          onChange={(e) =>
+                            setEngineCfg({
+                              ...engineCfg,
+                              mlx_kv_bits: Number(e.target.value) as 0 | 4 | 8
+                            })
+                          }
+                        >
+                          <option value={0}>FP16 (default)</option>
+                          <option value={8}>8-bit KV</option>
+                          <option value={4}>4-bit KV (4x memory savings)</option>
                         </select>
                       </label>
                       <label className="media-field">

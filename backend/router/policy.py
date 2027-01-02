@@ -178,13 +178,56 @@ def is_splitch_recently_active(
     return node.last_splitch_work_ts > 0.0 and (time.time() - node.last_splitch_work_ts) < grace_s
 
 
-def estimate_node_model_vram_mb(node: NodeStatus, target_model: str) -> float:
+def _lookup_bench_profile(
+    bench_profiles: Any | None, node_id: str, target_model: str
+) -> Any | None:
+    if not bench_profiles:
+        return None
+    if isinstance(bench_profiles, dict):
+        return bench_profiles.get((node_id, target_model))
+    if isinstance(bench_profiles, (list, tuple)):
+        for item in bench_profiles:
+            nid = item.get("node_id") if isinstance(item, dict) else getattr(item, "node_id", "")
+            mid = item.get("model") if isinstance(item, dict) else getattr(item, "model", "")
+            if nid == node_id and mid == target_model:
+                return item
+    return None
+
+
+def estimate_node_model_vram_mb(
+    node: NodeStatus,
+    target_model: str,
+    *,
+    est_prompt_tokens: int = 0,
+    bench_profiles: Any | None = None,
+) -> float:
+    base_mb = 0.0
     if node.telemetry is not None:
         for m in (*node.telemetry.models, *node.telemetry.strata_models, *node.telemetry.mlx_models):
             if m.id == target_model and m.size_bytes and m.size_bytes > 0:
-                return round((float(m.size_bytes) / (1024**2)) * 1.12, 1)
-    est = estimate_model_vram_mb(target_model)
-    return float(est) if est is not None and est > 0 else 0.0
+                base_mb = round((float(m.size_bytes) / (1024**2)) * 1.12, 1)
+                break
+    if base_mb <= 0.0:
+        est = estimate_model_vram_mb(target_model)
+        base_mb = float(est) if est is not None and est > 0 else 0.0
+
+    kv_add_mb = 0.0
+    if est_prompt_tokens > 0:
+        kv_mb_per_1k = 0.0
+        prof = _lookup_bench_profile(bench_profiles, node.node_id, target_model)
+        if prof is not None:
+            raw_rate = (
+                prof.get("kv_mb_per_1k_tokens", 0.0)
+                if isinstance(prof, dict)
+                else getattr(prof, "kv_mb_per_1k_tokens", 0.0)
+            )
+            kv_mb_per_1k = max(0.0, float(raw_rate or 0.0))
+        if kv_mb_per_1k <= 0.0:
+            # Conservative default ~16 MB per 1k tokens (~1 GB at 64k) when unmeasured
+            kv_mb_per_1k = 16.0
+        kv_add_mb = round((float(est_prompt_tokens) / 1000.0) * kv_mb_per_1k, 1)
+
+    return round(base_mb + kv_add_mb, 1)
 
 
 def is_external_vram_busy(node: NodeStatus, guards: GuardConfig) -> bool:
@@ -224,6 +267,8 @@ def check_node_eligibility(
     exclude_nodes: set[str] | None = None,
     reserved_vram_mb: dict[tuple[str, str], float] | None = None,
     active_model_slots: dict[tuple[str, str], int] | None = None,
+    est_prompt_tokens: int = 0,
+    bench_profiles: dict[tuple[str, str], Any] | None = None,
 ) -> str | None:
     """Returns None if eligible, or a concise machine-readable block reason."""
     if node is None:
@@ -243,6 +288,20 @@ def check_node_eligibility(
         return "gaming_mode"
 
     t = node.telemetry
+    if est_prompt_tokens > 0:
+        node_ctx = int(t.context_length or 0)
+        if node_ctx > 0 and est_prompt_tokens > node_ctx:
+            return f"{node.node_id}_ctx_exceeds_limit"
+        prof = _lookup_bench_profile(bench_profiles, node.node_id, target_model)
+        if prof is not None:
+            oom_ctx = (
+                prof.get("oom_ctx")
+                if isinstance(prof, dict)
+                else getattr(prof, "oom_ctx", None)
+            )
+            if oom_ctx and int(oom_ctx) > 0 and est_prompt_tokens >= int(oom_ctx):
+                return f"{node.node_id}_ctx_exceeds_limit"
+
     model_loaded = any(
         m.id == target_model and m.status == "loaded"
         for m in (*t.models, *t.strata_models, *t.mlx_models)
@@ -260,7 +319,12 @@ def check_node_eligibility(
         if node.yield_on_gaming and node.yield_until_ts > time.time():
             return f"{node.node_id}_gpu_cooldown"
         if not model_loaded and not model_reserved and vram_total > 0:
-            est_vram_mb = estimate_node_model_vram_mb(node, target_model)
+            est_vram_mb = estimate_node_model_vram_mb(
+                node,
+                target_model,
+                est_prompt_tokens=est_prompt_tokens,
+                bench_profiles=bench_profiles,
+            )
             pending_other = sum(
                 v
                 for (nid, mid), v in (reserved_vram_mb or {}).items()
@@ -362,6 +426,7 @@ def resolve_route(
     active_model_slots: dict[tuple[str, str], int] | None = None,
     kv_affinity_keys: tuple[str, ...] = (),
     hot_kv_by_node: dict[str, tuple[str, str]] | None = None,
+    bench_profiles: dict[tuple[str, str], Any] | None = None,
 ) -> tuple[RouteDecision | None, list[str]]:
     """
     Resolve target (node, model) for an incoming OpenAI/infill request.
@@ -369,6 +434,7 @@ def resolve_route(
     """
     reasons: list[str] = []
     req = (requested_model or "auto").strip()
+    est_prompt_tokens = max(0, estimate_prompt_chars(body) // 4)
 
     # 1. Explicit node-prefixed model: "<node_id>/<model>"
     if "/" in req:
@@ -383,6 +449,8 @@ def resolve_route(
                 exclude_nodes=exclude_nodes,
                 reserved_vram_mb=reserved_vram_mb,
                 active_model_slots=active_model_slots,
+                est_prompt_tokens=est_prompt_tokens,
+                bench_profiles=bench_profiles,
             )
             if block is None:
                 _, kv_hit = _kv_affinity_rank(node, real_model, kv_affinity_keys, hot_kv_by_node)
@@ -415,6 +483,8 @@ def resolve_route(
             exclude_nodes=exclude_nodes,
             reserved_vram_mb=reserved_vram_mb,
             active_model_slots=active_model_slots,
+            est_prompt_tokens=est_prompt_tokens,
+            bench_profiles=bench_profiles,
         )
         if primary_block is None and primary_node is not None:
             is_vision_req = _request_has_images(body)
@@ -542,6 +612,8 @@ def resolve_route(
                 exclude_nodes=exclude_nodes,
                 reserved_vram_mb=reserved_vram_mb,
                 active_model_slots=active_model_slots,
+                est_prompt_tokens=est_prompt_tokens,
+                bench_profiles=bench_profiles,
             )
             if fb_block is None and fb_node is not None:
                 _, fb_kv_hit = _kv_affinity_rank(
@@ -577,6 +649,8 @@ def resolve_route(
             exclude_nodes=exclude_nodes,
             reserved_vram_mb=reserved_vram_mb,
             active_model_slots=active_model_slots,
+            est_prompt_tokens=est_prompt_tokens,
+            bench_profiles=bench_profiles,
         )
         if block is not None:
             reasons.append(f"{node.node_id}:{block}")
@@ -627,6 +701,8 @@ def resolve_route(
             exclude_nodes=exclude_nodes,
             reserved_vram_mb=reserved_vram_mb,
             active_model_slots=active_model_slots,
+            est_prompt_tokens=est_prompt_tokens,
+            bench_profiles=bench_profiles,
         )
         is None
     ]

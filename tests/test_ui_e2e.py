@@ -217,6 +217,17 @@ def _build_test_spa_app(tmp_path: Path) -> tuple[FastAPI, dict]:
     app.include_router(build_mcp_router(cluster, data_dir, mcp_dir))
     app.include_router(build_settings_router(cluster, data_dir, api_key_getter=lambda: ""))
     app.include_router(build_provision_router(cluster, jtm, api_key_getter=lambda: ""))
+    from backend.router.bench_api import build_bench_router
+
+    app.include_router(
+        build_bench_router(
+            app_getter=lambda: app,
+            cluster=cluster,
+            data_dir=data_dir,
+            api_key_getter=lambda: "",
+            internal_auth_headers_getter=dict,
+        )
+    )
 
     @app.get("/api/auth/status")
     async def auth_status():
@@ -2338,3 +2349,131 @@ async def test_ui_v081_logs_services_shortcuts_and_1280px_fit(tmp_path: Path) ->
             })()""")
             assert overflow["docOverflow"] <= 1, f"{label} doc overflow: {overflow}"
             assert not overflow["bad"], f"{label} table overflow: {overflow['bad']}"
+
+
+@pytest.mark.skipif(
+    not CHROMIUM_BIN or not (DIST_DIR / "index.html").exists(),
+    reason="Headless Chromium or built dashboard/dist not present",
+)
+@pytest.mark.asyncio
+async def test_ui_v092_long_context_kv_profiler_e2e(tmp_path: Path) -> None:
+    """Headless Chromium E2E: Settings -> Benchmarks -> Long-Context & KV Profiler tabs, visuals & 1280px fit."""
+    async with _chromium_session(tmp_path) as (_port, _client, cdp, eval_js, wait_until, app, _media_state):
+        await cdp(
+            "Emulation.setDeviceMetricsOverride",
+            {"width": 1280, "height": 800, "deviceScaleFactor": 1, "mobile": False},
+        )
+
+        # Seed a real KvBenchReport + profile in SQLite WAL so history & views render real data
+        from backend.shared.models import (
+            KvBenchProfileSummary,
+            KvBenchReport,
+            KvBenchRungResult,
+            KvNeedleCheck,
+        )
+
+        seeded_rung = KvBenchRungResult(
+            node_id="pc",
+            engine="llamacpp",
+            model="Qwen2.5-14B-Instruct-Q4_K_M.gguf",
+            recipe_label="q8_0/q8_0 (vram)",
+            target_ctx=32768,
+            exact_prompt_tokens=32700,
+            status="ok",
+            cold_ttft_ms=14200.0,
+            pp_tok_s=2302.8,
+            tg_tok_s=48.4,
+            kv_supported=True,
+            kv_save_ms=410.0,
+            kv_restore_ms=390.0,
+            warm_ttft_ms=180.0,
+            total_resume_ms=570.0,
+            speedup_x=24.9,
+            kv_blob_bytes=420 * 1024 * 1024,
+            nvme_read_mb_s=1076.9,
+            cold_disk_applied=True,
+            vram_peak_mb=18400.0,
+            vram_floor_mb=1100.0,
+            vram_evicted_confirmed=True,
+            needles=[
+                KvNeedleCheck(depth_pct=10, expected="N1", matched=True),
+                KvNeedleCheck(depth_pct=50, expected="N2", matched=True),
+                KvNeedleCheck(depth_pct=90, expected="N3", matched=True),
+            ],
+            needles_passed=3,
+            needles_total=3,
+            negative_ctrl_passed=True,
+        )
+        seeded_profile = KvBenchProfileSummary(
+            node_id="pc",
+            engine="llamacpp",
+            model="Qwen2.5-14B-Instruct-Q4_K_M.gguf",
+            recipe_label="q8_0/q8_0 (vram)",
+            max_fit_ctx=32768,
+            kv_mb_per_1k_tokens=12.8,
+            pp_tok_s=2302.8,
+            tg_tok_s=48.4,
+            peak_vram_mb=18400.0,
+            recall_pct=100.0,
+            updated_at=time.time(),
+        )
+        seeded_report = KvBenchReport(
+            id="kvbench-e2e-092",
+            timestamp=time.time(),
+            node_id="pc",
+            preset="ceiling",
+            run_nonce="deadbeef1234",
+            splitch_version="0.92.0",
+            engine_build="b13844",
+            gpu_name="RTX 4090",
+            rungs=[seeded_rung],
+            profiles=[seeded_profile],
+            recommended_recipe="q8_0/q8_0 (vram)",
+        )
+        await app.state.cluster.trace_store.save_kv_bench_run(seeded_report)
+        await app.state.cluster.trace_store.upsert_bench_profile(seeded_profile)
+
+        # Open Settings -> Benchmarks -> Long-Context & KV Profiler (8k–1M)
+        await eval_js("document.querySelector('button[aria-label=\"Settings\"]')?.click()")
+        await wait_until("Boolean(document.querySelector('dialog[open]'))")
+        await eval_js("""(() => {
+            const tabs = Array.from(document.querySelectorAll('dialog[open] [role="tab"]'));
+            const b = tabs.find(t => (t.textContent || '').includes('Benchmarks'));
+            b?.click();
+        })()""")
+        await wait_until(
+            "(document.querySelector('dialog[open]')?.textContent || '').includes('Long-Context & KV Profiler')"
+        )
+        await eval_js("""(() => {
+            const tabs = Array.from(document.querySelectorAll('dialog[open] [role="tab"]'));
+            const kv = tabs.find(t => (t.textContent || '').includes('Long-Context & KV Profiler'));
+            kv?.click();
+        })()""")
+        await wait_until(
+            "(document.querySelector('dialog[open]')?.textContent || '').includes('kvbench-e2e-092')"
+        )
+
+        # Inspect seeded receipt and verify all 3 views (Console, Matrix, Compare)
+        await eval_js("""(() => {
+            const btns = Array.from(document.querySelectorAll('dialog[open] button'));
+            const insp = btns.find(b => (b.textContent || '').trim() === 'Inspect');
+            insp?.click();
+        })()""")
+        await wait_until(
+            "(document.querySelector('dialog[open]')?.textContent || '').includes('24.9x')"
+        )
+
+        for view_label in ("Thermal Depth Matrix", "Cold vs Warm Compare", "Live Console"):
+            await eval_js(f"""(() => {{
+                const tabs = Array.from(document.querySelectorAll('dialog[open] [role="tab"]'));
+                const v = tabs.find(t => (t.textContent || '').includes({json.dumps(view_label)}));
+                v?.click();
+            }})()""")
+            await asyncio.sleep(0.1)
+
+        overflow = await eval_js("""(() => {
+            const dlg = document.querySelector('dialog[open]');
+            return dlg ? (dlg.scrollWidth - dlg.clientWidth) : 0;
+        })()""")
+        assert overflow <= 2, f"Settings KV Profiler horizontal overflow at 1280px: {overflow}"
+

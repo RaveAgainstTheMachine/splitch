@@ -353,7 +353,7 @@ def test_chat_rules_personas_and_send_injection_steps_compaction(
             engine="llama-server",
             engine_healthy=True,
             tools_enabled=True,
-            context_length=100,
+            context_length=4096,
             models=[LoadedModel(id="qwen-32b", status="loaded")],
         ),
     )

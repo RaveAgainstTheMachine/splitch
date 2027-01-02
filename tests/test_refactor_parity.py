@@ -692,6 +692,7 @@ def test_dashboard_css_imports_cascade_order_and_no_pills() -> None:
         "./styles/chat-swarm.css",
         "./styles/chat-workspace.css",
         "./styles/studio-settings.css",
+        "./styles/bench-kv.css",
     ]
     assert imports == expected
 

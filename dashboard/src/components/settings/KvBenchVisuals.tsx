@@ -1,0 +1,336 @@
+import { CheckCircle2, Cpu, Layers, TrendingUp } from "lucide-react";
+import type { KvBenchProfileSummary, KvBenchReport, KvBenchRungResult, KvVramSample } from "../../types";
+import { truncateMiddle } from "../../utils/paths";
+
+export type KvBenchVisualMode = "live" | "curves" | "matrix";
+
+function fmtCtx(n: number): string {
+  if (n >= 1048576 && n % 1048576 === 0) return `${n / 1048576}M`;
+  if (n >= 1024 && n % 1024 === 0) return `${n / 1024}k`;
+  return String(n);
+}
+
+function fmtMs(ms: number | null): string {
+  if (ms === null || ms === undefined) return "—";
+  return ms >= 1000 ? `${(ms / 1000).toFixed(2)}s` : `${Math.round(ms)}ms`;
+}
+
+function statusPillClass(status: KvBenchRungResult["status"]): string {
+  if (status === "ok") return "pill--ok";
+  if (status === "spill" || status === "truncated" || status === "skipped_ctx_limit") return "pill--warn";
+  return "pill--err";
+}
+
+export function KvBenchVisuals({
+  viewMode,
+  phaseLabel,
+  vramSamples,
+  rungs,
+  profiles,
+  report,
+  onApplyWinningConfig
+}: {
+  viewMode: KvBenchVisualMode;
+  phaseLabel: string;
+  vramSamples: KvVramSample[];
+  rungs: KvBenchRungResult[];
+  profiles: KvBenchProfileSummary[];
+  report: KvBenchReport | null;
+  onApplyWinningConfig?: (profile: KvBenchProfileSummary) => void;
+}) {
+  const latestRung = rungs.length > 0 ? rungs[rungs.length - 1] : null;
+
+  if (viewMode === "live") {
+    const totalBlocks = 72;
+    const needleIndices = new Map<number, { ok: boolean }>();
+    if (latestRung) {
+      for (const n of latestRung.needles) {
+        const idx = Math.max(0, Math.min(totalBlocks - 1, Math.round((n.depth_pct / 100) * (totalBlocks - 1))));
+        needleIndices.set(idx, { ok: n.matched });
+      }
+    }
+    const maxVram = Math.max(
+      4096,
+      ...vramSamples.map((s) => s.vram_used_mb),
+      latestRung?.vram_peak_mb ?? 0
+    );
+    const polyPoints = vramSamples
+      .slice(-80)
+      .map((s, i, arr) => {
+        const x = arr.length > 1 ? (i / (arr.length - 1)) * 380 + 10 : 10;
+        const y = 135 - (s.vram_used_mb / maxVram) * 115;
+        return `${x.toFixed(1)},${y.toFixed(1)}`;
+      })
+      .join(" ");
+
+    return (
+      <div className="bkv-stage" data-testid="bkv-view-live">
+        <div className="bkv-card">
+          <div className="bkv-card__head">
+            <span className="bkv-card__title">
+              <Layers size={12} aria-hidden="true" /> Memory Ribbon &amp; Wall-Clock Gain
+            </span>
+            <span className="pill pill--accent">{phaseLabel || "IDLE"}</span>
+          </div>
+
+          <div className="bkv-hero-row">
+            <div className="bkv-hero-num">
+              {latestRung?.speedup_x ? `${latestRung.speedup_x.toFixed(1)}x` : latestRung ? fmtMs(latestRung.cold_ttft_ms) : "—"}
+            </div>
+            <div className="muted" style={{ fontSize: "0.75rem" }}>
+              {latestRung
+                ? `Cold ${fmtMs(latestRung.cold_ttft_ms)} → Resume ${fmtMs(latestRung.total_resume_ms)} (${latestRung.exact_prompt_tokens.toLocaleString()} exact tok)`
+                : "Start a sweep to visualize live token prefill, VRAM eviction & cold NVMe restore."}
+            </div>
+          </div>
+
+          <div className="bkv-ribbon" aria-label="Token context memory ribbon">
+            {Array.from({ length: totalBlocks }).map((_, i) => {
+              const nd = needleIndices.get(i);
+              let cls = "bkv-ribbon__cell";
+              if (nd) cls += nd.ok ? " bkv-ribbon__cell--needle-ok" : " bkv-ribbon__cell--needle-fail";
+              else if (latestRung?.status === "ok" && latestRung.kv_supported) cls += " bkv-ribbon__cell--kv";
+              else if (latestRung) cls += " bkv-ribbon__cell--cold";
+              return <span key={i} className={cls} />;
+            })}
+          </div>
+
+          <div className="bkv-needle-grid">
+            {(latestRung?.needles ?? [
+              { depth_pct: 10, expected: "10% needle", matched: false },
+              { depth_pct: 50, expected: "50% needle", matched: false },
+              { depth_pct: 90, expected: "90% needle", matched: false }
+            ]).map((n) => (
+              <div
+                key={n.depth_pct}
+                className={`bkv-needle ${latestRung ? (n.matched ? "bkv-needle--ok" : "bkv-needle--err") : ""}`}
+              >
+                <span className="muted">{n.depth_pct}% depth</span>
+                <strong>{n.expected}</strong>
+                <span>{latestRung ? (n.matched ? "EXACT ✓" : "MISS ✗") : "pending"}</span>
+              </div>
+            ))}
+            <div
+              className={`bkv-needle ${
+                latestRung?.negative_ctrl_passed === true
+                  ? "bkv-needle--ok"
+                  : latestRung?.negative_ctrl_passed === false
+                    ? "bkv-needle--err"
+                    : ""
+              }`}
+            >
+              <span className="muted">NO-KV CTRL</span>
+              <strong>UNLOADED</strong>
+              <span>
+                {latestRung?.negative_ctrl_passed === true
+                  ? "NO LEAK ✓"
+                  : latestRung?.negative_ctrl_passed === false
+                    ? "LEAKED ✗"
+                    : "pending"}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <div className="bkv-card">
+          <div className="bkv-card__head">
+            <span className="bkv-card__title">
+              <Cpu size={12} aria-hidden="true" /> Live GPU VRAM Cliff &amp; Disk Proof
+            </span>
+            <span className={`pill ${latestRung?.vram_evicted_confirmed ? "pill--ok" : ""}`}>
+              {latestRung?.vram_evicted_confirmed ? "VRAM Evicted ✓" : "Awaiting Eviction"}
+            </span>
+          </div>
+
+          <div className="bkv-svg-wrap">
+            <svg viewBox="0 0 400 145" className="bkv-svg" role="img" aria-label="GPU VRAM telemetry waveform">
+              <line x1="10" y1="20" x2="390" y2="20" stroke="var(--border)" strokeDasharray="3 3" />
+              <line x1="10" y1="78" x2="390" y2="78" stroke="var(--border)" strokeDasharray="3 3" />
+              <line x1="10" y1="135" x2="390" y2="135" stroke="var(--border)" />
+              {polyPoints && (
+                <polyline
+                  fill="none"
+                  stroke="var(--accent)"
+                  strokeWidth="2.2"
+                  points={polyPoints}
+                />
+              )}
+            </svg>
+          </div>
+
+          <div className="probe-list">
+            <div className="probe-row">
+              <span className="muted">VRAM Cliff</span>
+              <code>
+                {latestRung
+                  ? `${(latestRung.vram_peak_mb / 1024).toFixed(1)} GB → ${(latestRung.vram_floor_mb / 1024).toFixed(1)} GB`
+                  : "—"}
+              </code>
+              <span className={`pill ${latestRung?.cold_disk_applied ? "pill--ok" : ""}`}>
+                {latestRung?.cold_disk_applied ? "COLD NVMe (fadvise)" : "OS Page Cache"}
+              </span>
+            </div>
+            <div className="probe-row">
+              <span className="muted">KV Snapshot</span>
+              <code>
+                {latestRung?.kv_blob_bytes
+                  ? `${(latestRung.kv_blob_bytes / (1024 ** 3)).toFixed(2)} GB`
+                  : "—"}
+              </code>
+              <span className="muted">
+                {latestRung?.nvme_read_mb_s ? `${latestRung.nvme_read_mb_s.toFixed(0)} MB/s read` : ""}
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (viewMode === "curves") {
+    const valid = rungs.filter((r) => r.cold_ttft_ms !== null);
+    const maxMs = Math.max(1000, ...valid.map((r) => r.cold_ttft_ms ?? 0));
+    const maxTg = Math.max(10, ...valid.map((r) => r.tg_tok_s ?? 0));
+    const coldPts = valid
+      .map((r, i) => {
+        const x = valid.length > 1 ? 36 + (i / (valid.length - 1)) * 520 : 36;
+        const y = 185 - ((r.cold_ttft_ms ?? 0) / maxMs) * 155;
+        return `${x.toFixed(1)},${y.toFixed(1)}`;
+      })
+      .join(" ");
+    const kvPts = valid
+      .map((r, i) => {
+        const x = valid.length > 1 ? 36 + (i / (valid.length - 1)) * 520 : 36;
+        const y = 185 - ((r.total_resume_ms ?? r.cold_ttft_ms ?? 0) / maxMs) * 155;
+        return `${x.toFixed(1)},${y.toFixed(1)}`;
+      })
+      .join(" ");
+    const tgPts = valid
+      .map((r, i) => {
+        const x = valid.length > 1 ? 36 + (i / (valid.length - 1)) * 520 : 36;
+        const y = 185 - ((r.tg_tok_s ?? 0) / maxTg) * 155;
+        return `${x.toFixed(1)},${y.toFixed(1)}`;
+      })
+      .join(" ");
+
+    return (
+      <div className="bkv-card" data-testid="bkv-view-curves">
+        <div className="bkv-card__head">
+          <span className="bkv-card__title">
+            <TrendingUp size={12} aria-hidden="true" /> Scaling &amp; Break-Even Curves (Cold Prefill vs NVMe Resume + Decode Decay)
+          </span>
+          <span className="muted" style={{ fontSize: "0.75rem" }}>
+            {valid.length} measured rung(s)
+          </span>
+        </div>
+        <div className="bkv-svg-wrap">
+          <svg viewBox="0 0 600 215" className="bkv-svg bkv-svg--tall" role="img" aria-label="Long-context scaling curve">
+            <line x1="36" y1="30" x2="560" y2="30" stroke="var(--border)" strokeDasharray="3 3" />
+            <line x1="36" y1="108" x2="560" y2="108" stroke="var(--border)" strokeDasharray="3 3" />
+            <line x1="36" y1="185" x2="560" y2="185" stroke="var(--border)" />
+            {coldPts && <polyline fill="none" stroke="var(--warn)" strokeWidth="2.5" points={coldPts} />}
+            {kvPts && <polyline fill="none" stroke="var(--ok)" strokeWidth="2.5" points={kvPts} />}
+            {tgPts && <polyline fill="none" stroke="var(--accent)" strokeWidth="1.8" strokeDasharray="5 3" points={tgPts} />}
+            {valid.map((r, i) => {
+              const x = valid.length > 1 ? 36 + (i / (valid.length - 1)) * 520 : 36;
+              return (
+                <text key={`${r.model}-${r.recipe_label}-${r.target_ctx}-${i}`} x={x} y="204" fill="var(--text-muted)" fontSize="10" textAnchor="middle">
+                  {fmtCtx(r.target_ctx)}
+                </text>
+              );
+            })}
+          </svg>
+        </div>
+        <div className="row-actions">
+          <span className="pill pill--warn">Cold Prefill (ms)</span>
+          <span className="pill pill--ok">NVMe KV Resume + TTFT (ms)</span>
+          <span className="pill pill--accent">Decode TG tok/s (dashed)</span>
+        </div>
+      </div>
+    );
+  }
+
+  // View 4: Node x Engine x Model x KV Decision Matrix
+  const winner = profiles.find((p) => p.max_fit_ctx > 0 && p.recall_pct >= 90) ?? profiles[0] ?? null;
+
+  return (
+    <div className="settings-stack" data-testid="bkv-view-matrix">
+      {winner && (
+        <div className="bkv-winner-bar">
+          <div>
+            <strong>
+              <CheckCircle2 size={13} aria-hidden="true" /> Recommended Config:{" "}
+              <code>{report?.recommended_recipe || `${winner.model} (${winner.recipe_label})`}</code>
+            </strong>
+            <div className="muted" style={{ fontSize: "0.75rem" }}>
+              Max fit {fmtCtx(winner.max_fit_ctx)} · Recall {winner.recall_pct.toFixed(0)}% ·{" "}
+              {winner.tg_tok_s.toFixed(1)} tg t/s · {winner.kv_mb_per_1k_tokens.toFixed(1)} MB/1k KV
+            </div>
+          </div>
+          {onApplyWinningConfig && winner.recipe_label.includes("/") && (
+            <button
+              type="button"
+              className="btn btn--sm btn--accent"
+              onClick={() => onApplyWinningConfig(winner)}
+            >
+              Apply Winning Config to Node
+            </button>
+          )}
+        </div>
+      )}
+
+      <div className="table-wrapper table-wrapper--fit">
+        <table className="data-table bkv-matrix-table">
+          <thead>
+            <tr>
+              <th scope="col">Model</th>
+              <th scope="col">KV Recipe</th>
+              <th scope="col">Ctx</th>
+              <th scope="col">Cold</th>
+              <th scope="col">Resume</th>
+              <th scope="col">Gain</th>
+              <th scope="col">PP / TG</th>
+              <th scope="col">Needles</th>
+              <th scope="col">Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rungs.length === 0 ? (
+              <tr>
+                <td colSpan={9} className="muted">
+                  No long-context rungs measured yet. Choose a preset above and click Run Sweep.
+                </td>
+              </tr>
+            ) : (
+              rungs.map((r, idx) => (
+                <tr key={`${r.model}-${r.recipe_label}-${r.target_ctx}-${idx}`}>
+                  <th scope="row" title={r.model}>
+                    <code className="code-truncate">{truncateMiddle(r.model, 22)}</code>
+                  </th>
+                  <td>
+                    <code>{r.recipe_label || "current"}</code>
+                  </td>
+                  <td>{fmtCtx(r.target_ctx)}</td>
+                  <td>{fmtMs(r.cold_ttft_ms)}</td>
+                  <td>{fmtMs(r.total_resume_ms)}</td>
+                  <td>
+                    <strong>{r.speedup_x ? `${r.speedup_x.toFixed(1)}x` : "—"}</strong>
+                  </td>
+                  <td>
+                    {r.pp_tok_s ? Math.round(r.pp_tok_s) : "—"} / {r.tg_tok_s ? r.tg_tok_s.toFixed(1) : "—"}
+                  </td>
+                  <td>
+                    {r.needles_total ? `${r.needles_passed}/${r.needles_total}` : "—"}
+                  </td>
+                  <td>
+                    <span className={`pill ${statusPillClass(r.status)}`}>{r.status.toUpperCase()}</span>
+                  </td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}

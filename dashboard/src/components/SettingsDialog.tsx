@@ -588,6 +588,7 @@ export function SettingsDialog({
                   copyText={copyText}
                   onStatusRefresh={onStatusRefresh}
                   onLocalError={setLocalError}
+                  snapshot={snapshot}
                 />
               </div>
             )}

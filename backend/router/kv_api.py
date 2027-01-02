@@ -27,7 +27,7 @@ from backend.shared.models import (
 )
 
 _KV_STREAM_CHUNK_BYTES = 256 * 1024
-_DEFAULT_KV_BUDGET_BYTES = 4 * 1024 * 1024 * 1024
+_DEFAULT_KV_BUDGET_BYTES = 16 * 1024 * 1024 * 1024
 _MIN_KV_BUDGET_BYTES = 64 * 1024 * 1024
 
 
@@ -70,7 +70,7 @@ async def migrate_kv_snapshot(
     key: str,
     target_key: str = "",
     model: str = "",
-    timeout_s: float = 20.0,
+    timeout_s: float = 310.0,
 ) -> KvMigrateResponse:
     """
     Safely stream-migrate a `.kv` snapshot from `source_node_id` to `target_node_id`.
@@ -297,7 +297,7 @@ def build_kv_router(cluster: ClusterState) -> APIRouter:
         node = _require_node(node_id)
         try:
             async with httpx.AsyncClient(
-                timeout=httpx.Timeout(20.0, connect=3.0),
+                timeout=httpx.Timeout(310.0, connect=3.0),
                 verify=cluster.httpx_verify,
             ) as client:
                 r = await client.post(
@@ -316,7 +316,7 @@ def build_kv_router(cluster: ClusterState) -> APIRouter:
         node = _require_node(node_id)
         try:
             async with httpx.AsyncClient(
-                timeout=httpx.Timeout(20.0, connect=3.0),
+                timeout=httpx.Timeout(310.0, connect=3.0),
                 verify=cluster.httpx_verify,
             ) as client:
                 r = await client.post(
@@ -335,7 +335,7 @@ def build_kv_router(cluster: ClusterState) -> APIRouter:
         node = _require_node(node_id)
         try:
             async with httpx.AsyncClient(
-                timeout=httpx.Timeout(20.0, connect=3.0),
+                timeout=httpx.Timeout(310.0, connect=3.0),
                 verify=cluster.httpx_verify,
             ) as client:
                 r = await client.post(

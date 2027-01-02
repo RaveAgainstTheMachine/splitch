@@ -3,6 +3,23 @@
 All notable changes to **Splitch** are documented in this file.
 This project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), enforced automatically across `backend/version.py`, `pyproject.toml`, and `dashboard/package.json` by `./scripts/preflight.sh` and GitHub Actions CI.
 
+## [0.92.0] - 2027-01-02
+
+### Long-Context (8k–1M), Native KV Compression & Anti-Cheat Benchmark Suite
+- **KV-1 — Native KV Cache Compression & 4-Tier `VRAM → RAM → NVMe` Overflow (`backend/shared/models/telemetry.py`, `backend/agent/engine_config_routes.py`, `backend/shared/mlx_server.py`, `backend/agent/mlx_routes.py`, `backend/agent/kv_routes.py`, `backend/router/kv_api.py`, `tests/test_long_context_bench.py`):**
+  - Expanded `EngineRuntimeConfig` `cache_type_k` / `cache_type_v` to all 9 `llama-server` types (`f16`, `bf16`, `f8_e4m3`, `q8_0`, `q5_0`, `q5_1`, `q4_0`, `q4_1`, `iq4_nl`), automatically enforcing `--flash-attn on` whenever a quantized V cache is selected.
+  - Added `fit_mode` (`--fit on|off`) and `kv_offload` (`vram` / `ram` → `--kv-offload` / `--no-kv-offload`) for explicit System-RAM KV spill control without OOM crashes.
+  - Wired Apple Silicon MLX native KV quantization (`mlx_kv_bits` `0|4|8` + `mlx_quantized_kv_start` default `512`) from `EngineRuntimeConfig` into `mlx_server.py` sidecar launches.
+  - Hardened long-context NVMe KV paging (`_DEFAULT_KV_BUDGET_BYTES = 16 GiB`, dynamic `60s–300s` save/restore timeouts, `310s` router→agent KV timeout, `900s`/`960s` long-prefill proxy timeouts) and added Linux `POSIX_FADV_DONTNEED` (`cold_disk=true`) page-cache eviction on `/kv/restore` for honest cold-NVMe resume measurement.
+- **ROUTE-1 — Context-Aware Routing & HTTP 400 Context-Overflow Failover (`backend/router/policy.py`, `backend/router/proxy.py`, `backend/router/chat_context.py`, `backend/router/auto_aliases.py`, `tests/test_long_context_bench.py`):**
+  - Added KV-aware VRAM estimation (`estimate_node_model_vram_mb(..., est_prompt_tokens, bench_profiles)`) using empirically measured `kv_mb_per_1k_tokens` profiles from SQLite and `{node_id}_ctx_exceeds_limit` eligibility gating in `check_node_eligibility` / `resolve_route`.
+  - Added automatic HTTP `400` context-overflow failover (`fallback_reason="ctx_overflow_failover"`) in both streaming and non-streaming proxy loops without tripping the source node's circuit breaker.
+  - Resolved target-node `ctx_budget` before falling back to router defaults in `chat_context.py`, and wired optional benchmark profile bonuses/penalties into `auto_aliases.py`.
+- **BENCH-1 — Anti-Cheat Long-Context & KV Benchmark Engine, Animated CLI, Dashboard UI & 60 FPS Replay (`backend/shared/bench_kv.py`, `backend/router/bench_api.py`, `backend/router/trace_store.py`, `backend/cli_commands/bench_kv_tui.py`, `dashboard/src/components/settings/LongContextBenchPane.tsx`, `dashboard/src/components/settings/KvBenchVisuals.tsx`, `scripts/render-kv-bench.py`, `tests/test_long_context_bench.py`, `tests/test_ui_e2e.py`):**
+  - Implemented `POST /api/bench/kv/stream` (NDJSON SSE), `POST /api/bench/kv/cancel/{run_id}`, `GET /api/bench/kv/history`, and `GET /api/bench/kv/profiles` backed by SQLite WAL (`bench_kv_runs` + `bench_profiles`).
+  - Built 6 anti-cheat verifiers per rung: cryptographic `run_nonce` needle-in-a-haystack (`10% / 50% / 90%`) + no-KV negative control, silent truncation detection, unload VRAM eviction proof, `POSIX_FADV_DONTNEED` cold-disk NVMe restore, early-stop ceiling guard on OOM/spill/recall collapse, and opt-in `allow_engine_reconfigure` with lease check + `finally:` snapshot restore.
+  - Added animated CLI (`splitch bench-kv`), Dashboard **Settings → Benchmarks → Long-Context & KV Profiler (8k–1M)** (Live Telemetry Console, Thermal Context-Depth Matrix, Side-by-Side Cold vs Warm Resume, and 1-click "Apply Recommended Recipe"), expanded **Settings → Nodes** KV/RAM/MLX controls, and standalone 60 FPS replay renderer (`scripts/render-kv-bench.py`).
+
 ## [0.91.0] - 2026-12-30
 
 ### Settings Overhaul — Grouped Scoped Navigation & Remote Node System Ops

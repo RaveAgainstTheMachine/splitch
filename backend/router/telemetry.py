@@ -471,7 +471,12 @@ class ClusterState:
             verify=verify,
         )
         self._proxy_client = httpx.AsyncClient(
-            timeout=httpx.Timeout(connect=5.0, read=300.0, write=30.0, pool=10.0),
+            timeout=httpx.Timeout(
+                connect=5.0,
+                read=max(60.0, float(os.getenv("SPLITCH_PROXY_READ_TIMEOUT_S", "900.0") or 900.0)),
+                write=30.0,
+                pool=10.0,
+            ),
             limits=httpx.Limits(max_keepalive_connections=16, max_connections=64),
             verify=verify,
         )
@@ -517,7 +522,12 @@ class ClusterState:
             verify=verify,
         )
         self._proxy_client = httpx.AsyncClient(
-            timeout=httpx.Timeout(connect=5.0, read=300.0, write=30.0, pool=10.0),
+            timeout=httpx.Timeout(
+                connect=5.0,
+                read=max(60.0, float(os.getenv("SPLITCH_PROXY_READ_TIMEOUT_S", "900.0") or 900.0)),
+                write=30.0,
+                pool=10.0,
+            ),
             limits=httpx.Limits(max_keepalive_connections=16, max_connections=64),
             verify=verify,
         )

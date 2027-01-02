@@ -379,6 +379,10 @@ Authenticated with `SPLITCH_AGENT_TOKEN` when configured:
 | `POST` | `/api/kv/nodes/{node_id}/clear` | Clear all saved KV-prefix snapshots on the target node. |
 | `POST` | `/api/bench/run` | Run multi-node latency/throughput benchmark across aliases or nodes. |
 | `GET` | `/api/bench/history` | List persisted benchmark run history. |
+| `POST` | `/api/bench/kv/stream` | Run long-context (`8k`–`1M`) & KV compression benchmark sweep over SSE (`text/event-stream`), enforcing nonce, VRAM eviction proof, `POSIX_FADV_DONTNEED`, and 3-depth needle verification. |
+| `POST` | `/api/bench/kv/cancel/{run_id}` | Cancel an active long-context KV benchmark run and restore any temporarily reconfigured `EngineRuntimeConfig`. |
+| `GET` | `/api/bench/kv/history` | List persisted long-context KV benchmark reports (`KvBenchReport`). |
+| `GET` | `/api/bench/kv/profiles` | List empirical per-node/engine/model/KV-recipe profiles (`KvBenchProfileSummary`) feeding Splitch routing and recommendations. |
 | `GET` / `POST` | `/api/schedules` | List or create GPU/Gaming-Mode aware scheduled tasks (`once`, `interval`, `cron`; read-only unattended default). |
 | `PATCH` / `DELETE` | `/api/schedules/{task_id}` | Update/pause/resume or delete a scheduled task (cascades run history). |
 | `POST` | `/api/schedules/{task_id}/run-now` | Trigger an immediate unattended read-only run for a scheduled task. |

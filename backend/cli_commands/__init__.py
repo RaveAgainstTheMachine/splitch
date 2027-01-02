@@ -16,7 +16,15 @@ from .common import (
     ensure_utf8_stdio,
 )
 from .desktop import _cmd_desktop, _cmd_launch, _cmd_tray
-from .ops import _cmd_bench, _cmd_doctor, _cmd_engine, _cmd_rollback, _cmd_update, _cmd_version
+from .ops import (
+    _cmd_bench,
+    _cmd_bench_kv,
+    _cmd_doctor,
+    _cmd_engine,
+    _cmd_rollback,
+    _cmd_update,
+    _cmd_version,
+)
 from .runtime import (
     _build_local_agent_cmd,
     _cmd_agent,
@@ -38,6 +46,7 @@ __all__ = [
     "_build_local_agent_cmd",
     "_cmd_agent",
     "_cmd_bench",
+    "_cmd_bench_kv",
     "_cmd_desktop",
     "_cmd_doctor",
     "_cmd_engine",

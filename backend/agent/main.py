@@ -1876,7 +1876,10 @@ async def proxy_local_engine(path: str, request: Request) -> Response:
             fwd_headers[hname] = val
 
     body = await request.body()
-    client = httpx.AsyncClient(timeout=httpx.Timeout(600.0, connect=5.0))
+    proxy_read_timeout = max(
+        60.0, float(os.getenv("SPLITCH_ENGINE_PROXY_TIMEOUT_S", "960.0") or 960.0)
+    )
+    client = httpx.AsyncClient(timeout=httpx.Timeout(proxy_read_timeout, connect=5.0))
     try:
         req_obj = client.build_request(
             request.method,

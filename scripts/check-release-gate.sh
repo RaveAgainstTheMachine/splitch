@@ -50,6 +50,8 @@ while IFS= read -r f; do
     backend/router/mcp_api.py|\
     backend/router/settings_api.py|\
     backend/router/system_ops_api.py|\
+    backend/router/bench_api.py|\
+    backend/shared/bench_kv.py|\
     backend/router/review_api.py|\
     backend/router/vault_kb.py|\
     backend/router/chat_context.py|\

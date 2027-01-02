@@ -78,6 +78,8 @@ def strip_llama_managed_flags(args: list[str]) -> list[str]:
         "-ctv",
         "--flash-attn",
         "-fa",
+        "--fit",
+        "-fit",
         "--models-max",
         "--sleep-idle-seconds",
         "--parallel",
@@ -86,11 +88,20 @@ def strip_llama_managed_flags(args: list[str]) -> list[str]:
         "--cache-ram",
         "-cram",
     }
+    booleans = {
+        "--kv-offload",
+        "-kvo",
+        "--no-kv-offload",
+        "-nkvo",
+    }
     out: list[str] = []
     i = 0
     while i < len(args):
         tok = args[i]
         flag_name = tok.split("=", 1)[0]
+        if flag_name in booleans:
+            i += 1
+            continue
         if flag_name in valued:
             if "=" not in tok and i + 1 < len(args):
                 i += 2
@@ -113,6 +124,10 @@ def apply_engine_runtime_config(
     saved["unit_name"] = name
     saved["override_path"] = str(target_path) if target_path else ""
 
+    # llama.cpp requires Flash Attention whenever Value cache is quantized.
+    eff_flash_attn = True if cfg.cache_type_v not in ("f16", "bf16", "f32") else cfg.flash_attn
+    saved["flash_attn"] = eff_flash_attn
+
     managed_flags = [
         "--ctx-size",
         str(cfg.ctx_size),
@@ -121,7 +136,10 @@ def apply_engine_runtime_config(
         "--cache-type-v",
         cfg.cache_type_v,
         "--flash-attn",
-        "on" if cfg.flash_attn else "off",
+        "on" if eff_flash_attn else "off",
+        "--fit",
+        "on" if cfg.fit_mode else "off",
+        "--kv-offload" if cfg.kv_offload == "vram" else "--no-kv-offload",
         "--models-max",
         str(cfg.models_max),
         "--sleep-idle-seconds",

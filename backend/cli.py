@@ -24,6 +24,7 @@ from backend.cli_commands import (
     _build_local_agent_cmd,
     _cmd_agent,
     _cmd_bench,
+    _cmd_bench_kv,
     _cmd_desktop,
     _cmd_doctor,
     _cmd_engine,
@@ -471,6 +472,40 @@ def main() -> None:
     p_bench.add_argument("--api-key", default="", help="Optional SPLITCH_API_KEY bearer token")
     p_bench.add_argument("--json", action="store_true", help="Emit JSON benchmark report")
     p_bench.set_defaults(func=_cmd_bench)
+
+    p_bkv = sub.add_parser(
+        "bench-kv",
+        help="Run long-context (8k-1M), KV compression shootout & anti-cheat NVMe KV resume benchmark",
+    )
+    p_bkv.add_argument(
+        "--router",
+        default=os.getenv("SPLITCH_ROUTER_URL", "https://127.0.0.1:8080"),
+        help="Splitch router base URL",
+    )
+    p_bkv.add_argument("--node", required=True, help="Target cluster node ID (e.g. pc, mac)")
+    p_bkv.add_argument("--model", "-m", action="append", help="Model ID(s) to benchmark")
+    p_bkv.add_argument(
+        "--preset",
+        choices=["ceiling", "compression-shootout", "multi-model"],
+        default="ceiling",
+        help="Benchmark preset",
+    )
+    p_bkv.add_argument(
+        "--contexts",
+        default="8k,32k,64k,128k,256k",
+        help="Comma-separated context ladder (e.g. 8k,32k,64k,128k,256k,512k,1M)",
+    )
+    p_bkv.add_argument("--no-cold-disk", action="store_true", help="Skip Linux POSIX_FADV_DONTNEED cold-NVMe flush")
+    p_bkv.add_argument("--reconfigure-engine", action="store_true", help="Allow temporary engine restart to sweep KV quants / ctx")
+    p_bkv.add_argument("--keep-snapshots", action="store_true", help="Retain temporary bench_kv_* NVMe snapshots")
+    p_bkv.add_argument("--needles", type=int, default=3, help="Number of depth needles per rung (1..5)")
+    p_bkv.add_argument("--layout", choices=["live", "matrix", "plain"], default="live", help="CLI TUI layout")
+    p_bkv.add_argument("--out", default="", help="Write full KvBenchReport JSON receipt to path")
+    p_bkv.add_argument("--emit-timeline", default="", help="Write phase timeline JSON for video rendering")
+    p_bkv.add_argument("--ca-bundle", default="", help="Path to Cluster Root CA PEM")
+    p_bkv.add_argument("--insecure", action="store_true", help="Skip TLS verification (dev only)")
+    p_bkv.add_argument("--api-key", default="", help="Router API key (or SPLITCH_API_KEY env)")
+    p_bkv.set_defaults(func=_cmd_bench_kv)
 
     p_launch = sub.add_parser("launch", help="Start Splitch if stopped, launch tray, and open Web UI")
     p_launch.add_argument("--url", default=None, help="Target Splitch router URL override")

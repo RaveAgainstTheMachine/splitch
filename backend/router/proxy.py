@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import json
 import time
 import uuid
@@ -23,6 +24,22 @@ from backend.router.policy import (
 from backend.router.telemetry import ClusterState, GpuSlotLease
 from backend.shared.models import TraceEntry
 from backend.shared.tasks import spawn_bg
+
+_CTX_OVERFLOW_MARKERS = (
+    "exceed_context_size",
+    "maximum context length",
+    "prompt is too long",
+    "exceeds the available context size",
+    "exceeds context",
+    "n_ctx",
+)
+
+
+def _is_context_overflow_error(status_code: int, body_text: str) -> bool:
+    if status_code != 400:
+        return False
+    low = (body_text or "").lower()
+    return any(m in low for m in _CTX_OVERFLOW_MARKERS)
 
 
 def _splitch_headers(decision: RouteDecision) -> dict[str, str]:
@@ -201,12 +218,18 @@ async def forward_inference(
         first_ttft_ms: float | None = None
         last_exc: Exception | None = None
         attempts_used = 0
+        pending_ctx_fallback = False
 
         for attempt in range(max_attempts):
             if attempt > 0:
                 fb_decision = _next_decision(attempted_nodes)
                 if fb_decision is None:
                     break
+                if pending_ctx_fallback and not fb_decision.fallback_reason:
+                    fb_decision = dataclasses.replace(
+                        fb_decision, fallback_reason="ctx_overflow_failover"
+                    )
+                pending_ctx_fallback = False
                 active_decision = fb_decision
 
             attempts_used += 1
@@ -228,6 +251,27 @@ async def forward_inference(
             cand_upstream: httpx.Response | None = None
             try:
                 cand_upstream = await client.send(req_obj, stream=True, auth=upstream_auth)
+                if cand_upstream.status_code == 400:
+                    err_bytes = await cand_upstream.aread()
+                    err_txt = err_bytes.decode("utf-8", errors="replace")
+                    if (
+                        _is_context_overflow_error(400, err_txt)
+                        and attempt + 1 < max_attempts
+                        and _next_decision(attempted_nodes) is not None
+                    ):
+                        await cand_upstream.aclose()
+                        active_lease.release()
+                        pending_ctx_fallback = True
+                        continue
+
+                    async def _single_chunk(data: bytes = err_bytes) -> AsyncIterator[bytes]:
+                        if data:
+                            yield data
+
+                    upstream = cand_upstream
+                    upstream_iter = _single_chunk()
+                    first_chunk = None
+                    break
                 if cand_upstream.status_code in (502, 503, 504):
                     state.record_node_failure(active_decision.node)
                     if attempt + 1 < max_attempts and _next_decision(attempted_nodes) is not None:
@@ -397,12 +441,18 @@ async def forward_inference(
     upstream_ns: httpx.Response | None = None
     last_ns_exc: httpx.HTTPError | None = None
     attempts_ns = 0
+    pending_ctx_fallback_ns = False
 
     for attempt in range(max_attempts):
         if attempt > 0:
             fb_decision = _next_decision(attempted_nodes_ns)
             if fb_decision is None:
                 break
+            if pending_ctx_fallback_ns and not fb_decision.fallback_reason:
+                fb_decision = dataclasses.replace(
+                    fb_decision, fallback_reason="ctx_overflow_failover"
+                )
+            pending_ctx_fallback_ns = False
             active_decision = fb_decision
 
         attempts_ns += 1
@@ -425,6 +475,13 @@ async def forward_inference(
                     headers=upstream_headers or None,
                     auth=upstream_auth,
                 )
+                if (
+                    _is_context_overflow_error(resp_cand.status_code, resp_cand.text)
+                    and attempt + 1 < max_attempts
+                    and _next_decision(attempted_nodes_ns) is not None
+                ):
+                    pending_ctx_fallback_ns = True
+                    continue
                 if resp_cand.status_code in (502, 503, 504):
                     state.record_node_failure(active_decision.node)
                     if attempt + 1 < max_attempts and _next_decision(attempted_nodes_ns) is not None:

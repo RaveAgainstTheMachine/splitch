@@ -1151,7 +1151,19 @@ async def prepare_chat_turn(
     uncompacted_msgs = [
         m for m in all_history if m.created_at > active_conv.compacted_through_ts
     ]
-    ctx_budget = next(
+    target_ctx = 0
+    conv_model = (active_conv.model or "").strip()
+    if "/" in conv_model:
+        pref_nid, _ = conv_model.split("/", 1)
+        pref_node = cluster.nodes.get(pref_nid)
+        if pref_node and pref_node.online and pref_node.telemetry and pref_node.telemetry.context_length:
+            target_ctx = int(pref_node.telemetry.context_length)
+    elif conv_model in cluster.aliases:
+        al = cluster.aliases[conv_model]
+        al_node = cluster.nodes.get(al.primary_node)
+        if al_node and al_node.online and al_node.telemetry and al_node.telemetry.context_length:
+            target_ctx = int(al_node.telemetry.context_length)
+    ctx_budget = target_ctx or next(
         (
             n.telemetry.context_length
             for n in cluster.nodes.values()
